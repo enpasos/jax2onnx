@@ -992,6 +992,7 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
             bias_val,
             alpha=1.0,
             beta=0.0,
+            transA=int(lhs_contract[0] == 0),
             _outputs=[desired_name],
         )
 
