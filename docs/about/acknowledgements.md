@@ -2,6 +2,8 @@
 
 ## Special Thanks
 
+✨ **[@danielkwalsh](https://github.com/danielkwalsh)** for tracing wrong `jax.vmap` results of `jnp.dot` and `jnp.matmul` to their batching rule and fixing them together with an axis error in the `lax.dot_general` lowering ([#318](https://github.com/enpasos/jax2onnx/pull/318)), which prompted an audit of `vmap` support across all plugins.
+
 ✨ **[@andife](https://github.com/andife)** for a thoughtful series of contributions strengthening export provenance, GitHub Actions security, and dependency maintenance.
 
 ✨ **[@clementpoiret](https://github.com/clementpoiret)** for initiating Equinox support, later returning to help harden the integration, for [Equimo](https://github.com/clementpoiret/equimo), which brings modern vision models—such as [DINOv3](https://ai.meta.com/dinov3/)—to JAX/Equinox, and for steering [#290](https://github.com/enpasos/jax2onnx/discussions/290) to model state as named inputs and to the bfloat16 and float16 fixes that followed.
@@ -25,7 +27,7 @@
 
 **Example contributions:** [@burakssen](https://github.com/burakssen), [@Cadynum](https://github.com/Cadynum), [@clementpoiret](https://github.com/clementpoiret), [@PVirie](https://github.com/PVirie), [@Artoriuz](https://github.com/Artoriuz)
 
-**Plugin contributions:** [@burakssen](https://github.com/burakssen), [@clementpoiret](https://github.com/clementpoiret), [@Clouder0](https://github.com/Clouder0), [@rakadam](https://github.com/rakadam), [@benmacadam64](https://github.com/benmacadam64), [@jakelee8](https://github.com/jakelee8)
+**Plugin contributions:** [@burakssen](https://github.com/burakssen), [@clementpoiret](https://github.com/clementpoiret), [@Clouder0](https://github.com/Clouder0), [@rakadam](https://github.com/rakadam), [@benmacadam64](https://github.com/benmacadam64), [@jakelee8](https://github.com/jakelee8), [@danielkwalsh](https://github.com/danielkwalsh)
 
 ## Community
 
