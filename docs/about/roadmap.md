@@ -58,6 +58,20 @@
   same parameter to map `lax.conv_general_dilated` over kernels, so
   convolutions with one kernel per sample or per ensemble member exported
   wrong values as well. The lowering now transposes before `Reshape`.
+* **Permute the axes of complex values:** `lax.transpose`, `jnp.transpose`,
+  `.T`, `jnp.swapaxes` and `jnp.moveaxis` wrote a permutation without the
+  trailing axis that holds the real and imaginary parts, so the exported model
+  failed to load or to run. The batching rules of `jnp.dot` and `jnp.matmul`
+  transpose their result, which made complex products under `jax.vmap` fail
+  in the same way.
+* **Export integer matrix products that ONNX Runtime can run:** A contraction
+  of two integer matrices through `lax.dot_general`, such as `a @ b` or
+  `jnp.tensordot`, was written as `Gemm`, for which ONNX Runtime has no INT32,
+  INT64 or UINT32 kernel. It now uses `MatMul`. See
+  [ONNX Runtime kernel gaps](dependencies.md#onnx-runtime-kernel-gaps).
+* **Export `jnp.dot` with a scalar operand:** It wrote a `MatMul` with a
+  rank-0 input, which is not a valid model. The product is now exported as
+  the multiplication that it is.
 * **Smaller fixes found on the way:** `jnp.add` of an operand that had gained
   an axis, as in `jnp.add(a[:, None, :], b)`, with an operand of lower rank
   declared the wrong shape for a model input. `jnp.select` now accepts

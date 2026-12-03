@@ -112,6 +112,22 @@ def _dot_shape(
             "input_shapes": [(3, 4), (4, 5)],
             "post_check_onnx_graph": EG(["MatMul:3x5"], no_unused_inputs=True),
         },
+        {
+            "testcase": "jnp_dot_scalar_vector",
+            "callable": lambda a, b: jnp.dot(a, b),
+            "input_shapes": [(), (4,)],
+            "post_check_onnx_graph": EG(
+                ["Einsum:4"], must_absent=["MatMul"], no_unused_inputs=True
+            ),
+        },
+        {
+            "testcase": "jnp_dot_matrix_scalar",
+            "callable": lambda a, b: jnp.dot(a, b),
+            "input_shapes": [(3, 4), ()],
+            "post_check_onnx_graph": EG(
+                ["Einsum:3x4"], must_absent=["MatMul"], no_unused_inputs=True
+            ),
+        },
     ],
 )
 class JnpDotPlugin(PrimitiveLeafPlugin):
@@ -226,7 +242,9 @@ class JnpDotPlugin(PrimitiveLeafPlugin):
                 a_arr = jnp.asarray(a)
                 b_arr = jnp.asarray(b)
 
-                if a_arr.ndim > 2 or b_arr.ndim > 2:
+                # MatMul takes vectors and matrices. A scalar operand makes
+                # the product an ordinary multiplication, which JAX emits.
+                if not (1 <= a_arr.ndim <= 2 and 1 <= b_arr.ndim <= 2):
                     return orig(
                         a_arr,
                         b_arr,

@@ -13,11 +13,13 @@ from jax2onnx._compat.jax import (
     batching,
 )
 import jax.numpy as jnp
+import numpy as np
 from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
+from jax2onnx.plugins._complex_utils import pack_for_transpose
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax._autodiff_utils import (
     register_allowlisted_original_rule_forwarding,
@@ -99,6 +101,24 @@ def _moveaxis_permutation(
             "input_shapes": [(3, 2, 4)],
             "post_check_onnx_graph": EG(["Transpose:3x4x2"], no_unused_inputs=True),
         },
+        {
+            "testcase": "jnp_moveaxis_complex64",
+            "callable": lambda x: jnp.moveaxis(x, 0, -1),
+            "input_values": [
+                np.arange(24, dtype=np.float32).reshape(2, 3, 4).astype(np.complex64)
+                * np.complex64(1 - 0.5j)
+            ],
+            "expected_output_dtypes": [np.float32],
+            "post_check_onnx_graph": EG(
+                [
+                    {
+                        "path": "Transpose:3x4x2x2",
+                        "attrs": {"Transpose": {"perm": [1, 2, 0, 3]}},
+                    }
+                ],
+                no_unused_inputs=True,
+            ),
+        },
     ],
 )
 class JnpMoveaxisPlugin(PrimitiveLeafPlugin):
@@ -137,17 +157,26 @@ class JnpMoveaxisPlugin(PrimitiveLeafPlugin):
         if callable(producer) and producer() is not None:
             desired_name = ctx.fresh_name("moveaxis_out")
 
+        arr_val, onnx_perm, trailing = pack_for_transpose(
+            ctx,
+            arr_val,
+            arr_var.aval.dtype,
+            permutation,
+            name_hint="moveaxis_complex",
+        )
         result = builder.Transpose(
             arr_val,
             _outputs=[desired_name],
-            perm=list(permutation),
+            perm=list(onnx_perm),
         )
-        if getattr(out_spec, "type", None) is not None:
-            result.type = out_spec.type
-        elif getattr(arr_val, "type", None) is not None:
-            result.type = arr_val.type
+        spec_type = getattr(out_spec, "type", None)
+        if trailing or spec_type is None:
+            if getattr(arr_val, "type", None) is not None:
+                result.type = arr_val.type
+        else:
+            result.type = spec_type
 
-        out_shape = tuple(arr_shape[i] for i in permutation)
+        out_shape = tuple(arr_shape[i] for i in permutation) + trailing
         _stamp_type_and_shape(result, out_shape)
         _ensure_value_metadata(ctx, result)
         ctx.bind_value_for_var(out_var, result)

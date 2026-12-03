@@ -162,6 +162,26 @@ def is_packed_complex_tensor(value: ir.Value) -> bool:
     return False
 
 
+def pack_for_transpose(
+    ctx: LoweringContextProtocol,
+    value: ir.Value,
+    source_dtype: object,
+    perm: tuple[int, ...],
+    *,
+    name_hint: str,
+) -> tuple[ir.Value, tuple[int, ...], tuple[int, ...]]:
+    """Return ``(value, perm, trailing)`` to transpose a value of ``source_dtype``.
+
+    A complex value is stored as real/imaginary pairs in a trailing axis that
+    the JAX permutation does not name. That axis stays last: ``perm`` gains it
+    and ``trailing`` holds its size for the result shape.
+    """
+    if not np.issubdtype(np.dtype(source_dtype), np.complexfloating):
+        return value, perm, ()
+    packed, _ = ensure_packed_real_pair(ctx, value, name_hint=name_hint)
+    return packed, (*perm, len(perm)), (2,)
+
+
 def cast_real_tensor(
     ctx: LoweringContextProtocol,
     value: ir.Value,

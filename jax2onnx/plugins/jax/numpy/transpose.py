@@ -7,6 +7,7 @@ from typing import Callable, ClassVar, Final, TypeAlias
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax2onnx._compat.jax import (
     AbstractValue,
     JaxprEqn,
@@ -15,6 +16,7 @@ from jax2onnx._compat.jax import (
 )
 from numpy.typing import ArrayLike
 
+from jax2onnx.plugins._complex_utils import pack_for_transpose
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
@@ -159,6 +161,24 @@ def _normalize_axes(axes: AxesArg, rank: int) -> tuple[int, ...]:
             "input_shapes": [(2, 3)],
             "run_only_f32_variant": True,
         },
+        {
+            "testcase": "jnp_transpose_complex64",
+            "callable": lambda x: jnp.transpose(x, (1, 0, 2)),
+            "input_values": [
+                np.arange(24, dtype=np.float32).reshape(2, 3, 4).astype(np.complex64)
+                * np.complex64(1 - 0.5j)
+            ],
+            "expected_output_dtypes": [np.float32],
+            "post_check_onnx_graph": EG(
+                [
+                    {
+                        "path": "Transpose:3x2x4x2",
+                        "attrs": {"Transpose": {"perm": [1, 0, 2, 3]}},
+                    }
+                ],
+                no_unused_inputs=True,
+            ),
+        },
     ],
 )
 class JnpTransposePlugin(PrimitiveLeafPlugin):
@@ -222,17 +242,25 @@ class JnpTransposePlugin(PrimitiveLeafPlugin):
         if callable(producer) and producer() is not None:
             desired_name = ctx.fresh_name("transpose_out")
 
+        arr_val, onnx_perm, trailing = pack_for_transpose(
+            ctx,
+            arr_val,
+            arr_var.aval.dtype,
+            tuple(map(int, axes_tuple)),
+            name_hint="transpose_complex",
+        )
         result = builder.Transpose(
             arr_val,
             _outputs=[desired_name],
-            perm=list(map(int, axes_tuple)),
+            perm=list(onnx_perm),
         )
         spec_type = getattr(out_spec, "type", None)
-        if spec_type is not None:
+        if trailing or spec_type is None:
+            if getattr(arr_val, "type", None) is not None:
+                result.type = arr_val.type
+        else:
             result.type = spec_type
-        elif getattr(arr_val, "type", None) is not None:
-            result.type = arr_val.type
-        out_shape = tuple(arr_shape[i] for i in axes_tuple)
+        out_shape = tuple(arr_shape[i] for i in axes_tuple) + trailing
         _stamp_type_and_shape(result, out_shape)
         _ensure_value_metadata(ctx, result)
         ctx.bind_value_for_var(out_var, result)

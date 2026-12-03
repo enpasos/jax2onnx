@@ -182,6 +182,22 @@ def _value_ir_dtype(value: ir.Value) -> ir.DataType | None:
             ),
         },
         {
+            "testcase": "dot_int32_matrices",
+            "callable": lambda x, y: jax.lax.dot_general(
+                x, y, (((0,), (1,)), ((), ()))
+            ),
+            "input_values": [
+                np.arange(6, dtype=np.int32).reshape(3, 2),
+                np.arange(12, dtype=np.int32).reshape(4, 3),
+            ],
+            "expected_output_dtypes": [np.int32],
+            "post_check_onnx_graph": EG(
+                ["Transpose:2x3 -> MatMul:2x4"],
+                must_absent=["Gemm"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
             "testcase": "dot_full_contract_scalar",
             "callable": lambda x, y: jax.lax.dot_general(
                 x, y, (((0, 1), (0, 1)), ((), ()))
@@ -883,7 +899,10 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         lhs_batch: tuple[int, ...],
         rhs_batch: tuple[int, ...],
     ) -> ir.Value | None:
-        if lhs_batch or rhs_batch:
+        # ONNX Runtime implements Gemm for floating-point types only, so an
+        # integer matrix product takes the MatMul form of the batched case.
+        integer = lhs_val.dtype is not None and lhs_val.dtype.is_integer()
+        if lhs_batch or rhs_batch or integer:
             if tuple(lhs_batch) != tuple(rhs_batch):
                 return None
             if len(lhs_contract) != 1 or len(rhs_contract) != 1:
@@ -969,7 +988,6 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
             return None
         if len(lhs_shape) != 2 or len(rhs_shape) != 2:
             return None
-
         rhs_contract_axis = rhs_contract[0]
         rhs_rank = len(rhs_shape)
         if rhs_contract_axis not in (0, rhs_rank - 1):
