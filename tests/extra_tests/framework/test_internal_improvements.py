@@ -26,6 +26,7 @@ from jax2onnx.converter.output_binding import _value_is_graph_connected
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins.plugin_system import (
     INSTANCE_MAP2,
+    _instance_key,
     PLUGIN_REGISTRY,
     FunctionPlugin,
     _IN_FUNCTION_BUILD,
@@ -357,13 +358,13 @@ def test_function_plugin_abstract_eval_uses_requested_instance() -> None:
         # call for block_a must still infer block_a's output shape.
         shape_a = jax.eval_shape(
             lambda x: plugin.primitive.bind(
-                x, instance_key=id(block_a), **trace_params
+                x, instance_key=_instance_key(block_a), **trace_params
             ),
             spec,
         )
         shape_b = jax.eval_shape(
             lambda x: plugin.primitive.bind(
-                x, instance_key=id(block_b), **trace_params
+                x, instance_key=_instance_key(block_b), **trace_params
             ),
             spec,
         )
@@ -398,10 +399,14 @@ def test_function_plugin_batching_uses_requested_instance() -> None:
         # most recent callable. Each captured key must keep its own weights.
         _, trace_params = _pack_function_arguments((), {})
         batched_a = jax.vmap(
-            lambda x: plugin.primitive.bind(x, instance_key=id(block_a), **trace_params)
+            lambda x: plugin.primitive.bind(
+                x, instance_key=_instance_key(block_a), **trace_params
+            )
         )(sample)
         batched_b = jax.vmap(
-            lambda x: plugin.primitive.bind(x, instance_key=id(block_b), **trace_params)
+            lambda x: plugin.primitive.bind(
+                x, instance_key=_instance_key(block_b), **trace_params
+            )
         )(sample)
 
     np.testing.assert_allclose(np.asarray(batched_a), np.asarray(sample) * 2.0)
