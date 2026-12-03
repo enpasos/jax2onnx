@@ -6,6 +6,7 @@ import functools
 import re
 import importlib
 import inspect
+import itertools
 import logging
 import os
 import pkgutil
@@ -102,6 +103,35 @@ ONNX_FUNCTION_PLUGIN_REGISTRY: Dict[str, "FunctionPlugin"] = {}
 
 # Store instance objects for class-based call targets
 INSTANCE_MAP2: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
+
+# id(instance) -> (weak reference to the instance, its key in INSTANCE_MAP2)
+_INSTANCE_KEYS: dict[int, tuple[weakref.ReferenceType[Any], int]] = {}
+_NEXT_INSTANCE_KEY: Iterator[int] = itertools.count(1)
+
+
+def _instance_key(instance: object) -> int:
+    """Register ``instance`` and return a key that no other object receives.
+
+    The key becomes a parameter of the function primitive, and JAX caches
+    abstract evaluation by primitive, input types and parameters. An ``id`` is
+    free for a new object once its owner dies, so a later instance at the same
+    address would be given the output type of the dead one.
+    """
+    address = id(instance)
+    entry = _INSTANCE_KEYS.get(address)
+    if entry is not None and entry[0]() is instance:
+        return entry[1]
+    key = next(_NEXT_INSTANCE_KEY)
+
+    def _forget(reference: weakref.ReferenceType[Any]) -> None:
+        current = _INSTANCE_KEYS.get(address)
+        if current is not None and current[0] is reference:
+            del _INSTANCE_KEYS[address]
+
+    _INSTANCE_KEYS[address] = (weakref.ref(instance, _forget), key)
+    INSTANCE_MAP2[key] = instance
+    return key
+
 
 # Track @onnx_function hits (optional)
 _ONNX_FN_HITS: ContextVar[frozenset[str]] = ContextVar(
@@ -778,8 +808,7 @@ class FunctionPlugin(PrimitivePlugin):
                 expects_self = is_class or (params and params[0] == "self")
                 if expects_self:
                     instance = args[0]
-                    instance_key = id(instance)
-                    INSTANCE_MAP2[instance_key] = instance
+                    instance_key = _instance_key(instance)
                     bound_orig = original_call.__get__(instance, type(instance))
                     prev_orig_fn = self._orig_fn
                     self._orig_fn = bound_orig
@@ -946,12 +975,12 @@ class FunctionPlugin(PrimitivePlugin):
         trace_context = _function_trace_context(params)
         invars, params = _unpack_function_arguments(eqn.invars, params)
         eqn = eqn.replace(invars=list(invars), params=params)
-        callee = self._resolve_lowering_callee(params)
+        callee, callee_key = self._resolve_lowering_callee(params)
         captures = self._capture_arguments(ctx, callee, params)
         registry = ctx.get_function_registry()
         if registry is None:
             raise RuntimeError("[onnx_function] Function registry missing")
-        key = self._function_key(callee, eqn, captures, trace_context)
+        key = self._function_key(callee, callee_key, eqn, captures, trace_context)
         definition = registry.get(key)
         if definition is None:
             with _restore_function_trace_context(trace_context):
@@ -961,16 +990,21 @@ class FunctionPlugin(PrimitivePlugin):
 
     def _resolve_lowering_callee(
         self, params: dict[str, object]
-    ) -> Callable[..., object]:
-        callee = self._orig_fn
+    ) -> tuple[Callable[..., object], int]:
+        """Return the callee and a key that tells it apart from other callees."""
         if "instance_key" in params:
             instance_key = params.pop("instance_key")
             if not isinstance(instance_key, int):
                 raise TypeError("[onnx_function] instance_key must be an integer")
-            callee = INSTANCE_MAP2.get(instance_key)
+            instance = INSTANCE_MAP2.get(instance_key)
+            if instance is None:
+                raise RuntimeError("[onnx_function] Cannot resolve callee")
+            return instance, instance_key
+        # A function target lives as long as its module, so its id stays its own.
+        callee = self._orig_fn
         if callee is None:
             raise RuntimeError("[onnx_function] Cannot resolve callee")
-        return callee
+        return callee, id(callee)
 
     def _capture_spec(
         self, ctx: ConverterContext, var: Var | Literal
@@ -1087,6 +1121,7 @@ class FunctionPlugin(PrimitivePlugin):
     def _function_key(
         self,
         callee: Callable[..., object],
+        callee_key: int,
         eqn: JaxprEqn,
         captures: FunctionCaptures,
         trace_context: _FunctionTraceContext,
@@ -1098,7 +1133,7 @@ class FunctionPlugin(PrimitivePlugin):
         capture_signature = (
             self._build_unique_signature(callee, captures.signature)
             if self.unique
-            else (id(callee), captures.signature)
+            else (callee_key, captures.signature)
         )
         return FunctionKey(
             self.name,
