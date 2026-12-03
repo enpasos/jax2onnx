@@ -2,7 +2,7 @@
 
 ## Special Thanks
 
-✨ **[@danielkwalsh](https://github.com/danielkwalsh)** for tracing wrong `jax.vmap` results of `jnp.dot` and `jnp.matmul` to their batching rule and fixing them together with an axis error in the `lax.dot_general` lowering ([#318](https://github.com/enpasos/jax2onnx/pull/318)), which prompted an audit of `vmap` support across all plugins.
+✨ **[@danielkwalsh](https://github.com/danielkwalsh)** for finding and fixing a correctness bug in `jax.vmap` exports ([#318](https://github.com/enpasos/jax2onnx/pull/318)).
 
 ✨ **[@andife](https://github.com/andife)** for a thoughtful series of contributions strengthening export provenance, GitHub Actions security, and dependency maintenance.
 
