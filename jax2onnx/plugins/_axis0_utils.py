@@ -487,11 +487,14 @@ def maybe_expand_binary_axis0(
     rhs0 = rhs_shape0[0] if len(rhs_shape0) > 0 else None
     lhs0_int = _static_dim_as_int(lhs0)
     rhs0_int = _static_dim_as_int(rhs0)
+    # NumPy-style broadcasting aligns trailing axes, so axis 0 of the operand
+    # with the lower rank is not axis 0 of the result.
+    aligned_rank = max(len(lhs_shape0), len(rhs_shape0))
 
     def _needs_expand(dim_int: int | None, rank: int) -> bool:
         if override is None or override <= 1:
             return False
-        if rank == 0:
+        if rank == 0 or rank < aligned_rank:
             return False
         if dim_int is None:
             return True
@@ -536,8 +539,13 @@ def maybe_expand_binary_axis0(
     if lhs_override == override or rhs_override == override:
         return lhs, rhs, override
 
-    fallback_lhs = ensure_axis0_extent(ctx, lhs, override, reference=out_val)
-    fallback_rhs = ensure_axis0_extent(ctx, rhs, override, reference=out_val)
+    def _expand_aligned(value: Any, reference: Any) -> Any:
+        if len(_shape_dims(value)) < aligned_rank:
+            return value
+        return ensure_axis0_extent(ctx, value, override, reference=reference)
+
+    fallback_lhs = _expand_aligned(lhs, out_val)
+    fallback_rhs = _expand_aligned(rhs, out_val)
     lhs2_override = get_axis0_override(fallback_lhs)
     rhs2_override = get_axis0_override(fallback_rhs)
     if lhs2_override == override or rhs2_override == override:
@@ -550,8 +558,8 @@ def maybe_expand_binary_axis0(
     if out_var is not None:
         if out_shape:
             fake_ref = SimpleNamespace(shape=SimpleNamespace(dims=out_shape))
-            lhs_alt = ensure_axis0_extent(ctx, lhs, override, reference=fake_ref)
-            rhs_alt = ensure_axis0_extent(ctx, rhs, override, reference=fake_ref)
+            lhs_alt = _expand_aligned(lhs, fake_ref)
+            rhs_alt = _expand_aligned(rhs, fake_ref)
             lhs3_override = get_axis0_override(lhs_alt)
             rhs3_override = get_axis0_override(rhs_alt)
             if lhs3_override == override or rhs3_override == override:

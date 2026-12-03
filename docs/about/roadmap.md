@@ -18,6 +18,57 @@
   gaps.
 
 
+## Upcoming Version
+
+### **jax2onnx 0.19.2**
+
+* **Export `jnp.dot` and `jnp.matmul` correctly under `jax.vmap`:** Their
+  batching rule treated the mapped axis as an axis of the operands. A mapped
+  product returned wrong values when the batch size equalled a contracted
+  size, and otherwise failed to export or to run. On its `Gemm` path
+  `lax.dot_general` also ignored a contraction over the first axis of the left
+  matrix, as in `jnp.tensordot(a, b, axes=((0,), (0,)))`. Both were fixed in
+  [#318](https://github.com/enpasos/jax2onnx/pull/318).
+* **Export outer products under `jax.vmap`:** `lax.dot_general` with batch
+  dimensions and no contraction, which a mapped
+  `jnp.tensordot(a, b, axes=0)` produces, wrote an `Einsum` equation that
+  repeats an output subscript. ONNX Runtime rejects such a model.
+* **Broadcast operands of different rank correctly under `jax.vmap`:** When
+  the samples of two operands differ in rank, for example a vector and a
+  matrix, NumPy aligns their trailing axes. The mapped export aligned the
+  vector with the leading sample axis instead. It returned wrong values when
+  the sizes matched, as for shapes `(3,)` and `(3, 3)`, and failed to export
+  otherwise. This affected `jnp.add`, `divide`, `maximum`, `minimum`, `power`,
+  `arctan2`, `copysign`, `fmod`, `floor_divide`, `ldexp`, the comparison,
+  bitwise and shift functions, `jnp.where`, `jnp.clip`, `jnp.select` and
+  `jax.nn.squareplus`. Operators such as `a + b` were not affected.
+* **Map Equinox `Linear`, `LayerNorm` and `RMSNorm` over any axis:** With
+  `jax.vmap(layer, in_axes=1)` the layer was applied along the mapped axis
+  instead of the feature axis: wrong values when the batch size equalled the
+  feature size, a runtime error otherwise. The `SpectralNorm` and `WeightNorm`
+  wrappers of a `Linear` layer were affected in the same way.
+* **Standardize each sample under `jax.vmap`:** `jax.nn.standardize` read its
+  `axis` argument against the mapped array, so that
+  `jax.vmap(lambda x: jax.nn.standardize(x, axis=(0, 1), epsilon=0.0))`
+  reduced over the batch axis instead of the second sample axis.
+* **Honor `dimensions` in `lax.reshape`:** The lowering ignored the order in
+  which the input axes are read. Fortran-order reshapes such as
+  `jnp.ravel(x, order="F")`, `x.flatten(order="F")` and
+  `x.reshape(shape, order="F")` exported the C-order result. JAX uses the
+  same parameter to map `lax.conv_general_dilated` over kernels, so
+  convolutions with one kernel per sample or per ensemble member exported
+  wrong values as well. The lowering now transposes before `Reshape`.
+* **Smaller fixes found on the way:** `jnp.add` of an operand that had gained
+  an axis, as in `jnp.add(a[:, None, :], b)`, with an operand of lower rank
+  declared the wrong shape for a model input. `jnp.select` now accepts
+  `default` as a positional argument and falls back to 0 without it.
+  `jnp.clip` reports the broadcast shape when the bounds have a higher rank
+  than the clipped value, which a mapped bound needs.
+* **Guard `jax.vmap` across all primitives:** A test wraps every primitive
+  testcase in `jax.vmap` over the last axis, with a batch size that already
+  occurs in the sample, and requires the export to be refused or to match
+  JAX. It lists the three defects that remain.
+
 ## Current Version
 
 ### **jax2onnx 0.19.1**

@@ -72,6 +72,21 @@ from jax2onnx.plugins.plugin_system import (
             ),
         },
         {
+            "testcase": "layer_norm_vmap_last_axis",
+            "normalization_mode": "prefer_native",
+            "callable": jax.vmap(eqx.nn.LayerNorm(32, eps=1e-5), in_axes=1),
+            "input_shapes": [(32, 32)],
+            "post_check_onnx_graph": expect_graph(
+                [
+                    {
+                        "path": "Transpose:32x32 -> LayerNormalization:32x32",
+                        "attrs": {"Transpose": {"perm": [1, 0]}},
+                    }
+                ],
+                no_unused_inputs=True,
+            ),
+        },
+        {
             "testcase": "layer_norm_no_bias_no_scale",
             "normalization_mode": "prefer_native",
             "callable": eqx.nn.LayerNorm(32, use_bias=False, use_weight=False),
@@ -311,15 +326,19 @@ def _layer_norm_batch_rule(
     batch_dims: tuple[int | None, int | None, int | None],
     *,
     epsilon: float,
-) -> tuple[jax.Array, int | None]:
+) -> tuple[jax.Array, int]:
     x, scale, bias = batched_args
     x_bdim, scale_bdim, bias_bdim = batch_dims
-    if scale_bdim is not None or bias_bdim is not None:
+    if x_bdim is None or scale_bdim is not None or bias_bdim is not None:
         raise NotImplementedError(
             "Batching over LayerNorm parameters is not supported."
         )
+    # The primitive normalizes the trailing axes that ``scale`` covers and
+    # treats the leading ones as batch axes, so the mapped axis has to lead.
+    if x_bdim != 0:
+        x = jnp.moveaxis(x, x_bdim, 0)
     out = LayerNormPlugin._PRIM.bind(x, scale, bias, epsilon=epsilon)
-    return out, x_bdim
+    return out, 0
 
 
 batching.primitive_batchers[LayerNormPlugin._PRIM] = _layer_norm_batch_rule
