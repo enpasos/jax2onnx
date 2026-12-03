@@ -72,6 +72,13 @@
 * **Export `jnp.dot` with a scalar operand:** It wrote a `MatMul` with a
   rank-0 input, which is not a valid model. The product is now exported as
   the multiplication that it is.
+* **Keep the output type of each `@onnx_function` instance:** A class
+  decorated with `@onnx_function` told its instances apart by their `id`,
+  which a new object can take over once the earlier one is gone. When several
+  instances of one class were converted in one process, an instance could
+  receive the output type of an earlier one that took the same input type.
+  The exported model then declared the wrong output shape, or the conversion
+  failed. Fixed in [#320](https://github.com/enpasos/jax2onnx/pull/320).
 * **Smaller fixes found on the way:** `jnp.add` of an operand that had gained
   an axis, as in `jnp.add(a[:, None, :], b)`, with an operand of lower rank
   declared the wrong shape for a model input. `jnp.select` now accepts
