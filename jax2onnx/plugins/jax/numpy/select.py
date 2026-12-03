@@ -107,6 +107,35 @@ _SELECT_PRIM: Final = make_jnp_primitive("jax.numpy.select")
             "input_shapes": [(3, 4)],
         },
         {
+            "testcase": "select_vmap_lower_rank_default",
+            "callable": lambda x, d: jax.vmap(lambda y, z: jnp.select([y > 0], [y], z))(
+                x, d
+            ),
+            "input_shapes": [(3, 3, 3), (3, 3)],
+            "post_check_onnx_graph": EG(
+                ["Greater:3x3x3 -> Where:3x3x3 -> Identity:3x3x3"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "select_positional_default",
+            "callable": lambda x: jnp.select([x > 0], [x], -x),
+            "input_shapes": [(3, 4)],
+            "post_check_onnx_graph": EG(
+                ["Greater:3x4 -> Where:3x4 -> Identity:3x4"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "select_default_omitted",
+            "callable": lambda x: jnp.select([x > 0], [x]),
+            "input_shapes": [(3, 4)],
+            "post_check_onnx_graph": EG(
+                ["Greater:3x4 -> Where:3x4 -> Identity:3x4"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
             "testcase": "select_grad_issue_batch_diff_rules",
             "callable": lambda x: jax.grad(
                 lambda y: jnp.sum(jnp.select([y > 0], [y], default=0.0))
@@ -225,8 +254,7 @@ class JnpSelectPlugin(PrimitiveLeafPlugin):
             def _patched(
                 condlist: Sequence[ArrayLike],
                 choicelist: Sequence[ArrayLike],
-                *,
-                default: ArrayLike | None = None,
+                default: ArrayLike = 0,
             ) -> jax.Array:
                 return cls._PRIM.bind(
                     *condlist,

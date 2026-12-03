@@ -8,6 +8,7 @@ import os
 
 import numpy as np
 import jax
+import jax.numpy as jnp
 from jax import lax
 
 import onnx_ir as ir
@@ -193,6 +194,46 @@ def _reshape_flatten_trailing(x: Any) -> Any:
             ),
         },
         {
+            "testcase": "reshape_dimensions_permute_before_merge",
+            "callable": lambda x: lax.reshape(x, (6, 5), dimensions=(1, 0, 2)),
+            "input_shapes": [(2, 3, 5)],
+            "post_check_onnx_graph": EG(
+                [
+                    {
+                        "path": "Transpose:3x2x5 -> Reshape:6x5",
+                        "attrs": {"Transpose": {"perm": [1, 0, 2]}},
+                    }
+                ],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "reshape_dimensions_fortran_ravel",
+            "callable": lambda x: jnp.ravel(x, order="F"),
+            "input_shapes": [(2, 3, 5)],
+            "post_check_onnx_graph": EG(
+                ["Transpose:5x3x2 -> Reshape:30"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "reshape_dimensions_symbolic_batch",
+            "callable": lambda x: lax.reshape(
+                x, (x.shape[1] * 3, 5), dimensions=(1, 0, 2)
+            ),
+            "input_shapes": [(3, "B", 5)],
+            "post_check_onnx_graph": EG(
+                [
+                    {
+                        "path": "Transpose:Bx3x5 -> Reshape:Cx5",
+                        "attrs": {"Transpose": {"perm": [1, 0, 2]}},
+                    }
+                ],
+                symbols={"B": None, "C": None},
+                no_unused_inputs=True,
+            ),
+        },
+        {
             "testcase": "reshape_valid_flatten_trailing",
             "callable": _reshape_flatten_leading,
             "input_shapes": [(201, 1, 5)],
@@ -277,6 +318,25 @@ class ReshapePlugin(PrimitiveLeafPlugin):
         if is_shape_all_unknown(getattr(x_val, "shape", None)):
             if any(d is not None for d in x_shape):
                 _stamp_type_and_shape(x_val, x_shape)
+
+        # ``dimensions`` names the order in which the input axes are read. JAX
+        # uses it for Fortran-order reshapes and in its batching rules, for
+        # example to merge a mapped kernel axis into the feature axis of a
+        # convolution. ONNX Reshape always reads in the stored order.
+        dimensions = eqn.params.get("dimensions")
+        if dimensions is not None:
+            permutation = tuple(int(axis) for axis in dimensions)
+            if permutation != tuple(range(len(x_shape))):
+                permuted = ctx.builder.op(
+                    "Transpose",
+                    [x_val],
+                    {"perm": ir.AttrInt64s("perm", permutation)},
+                )
+                permuted.type = x_val.type
+                x_shape = tuple(x_shape[axis] for axis in permutation)
+                _stamp_type_and_shape(permuted, x_shape)
+                _ensure_value_metadata(ctx, permuted)
+                x_val = permuted
 
         # Helpers to make INT64 constants
         def const_i64_vec(vals: np.ndarray) -> ir.Value:

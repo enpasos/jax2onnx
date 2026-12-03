@@ -105,6 +105,23 @@ def _aval_shape(value: object) -> tuple[DimInput, ...]:
             ),
         },
         {
+            "testcase": "rms_norm_vmap_last_axis",
+            "callable": jax.vmap(eqx.nn.RMSNorm(16, eps=1e-5), in_axes=1),
+            "input_shapes": [(16, 16)],
+            "normalization_mode": "prefer_native",
+            "post_check_onnx_graph": expect_graph(
+                [
+                    {
+                        "path": "Transpose:16x16 -> RMSNormalization:16x16 -> "
+                        "Add:16x16 -> Identity:16x16",
+                        "attrs": {"Transpose": {"perm": [1, 0]}},
+                    }
+                ],
+                must_absent=["ReduceMean"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
             "testcase": "rms_norm_prefer_native_opset22",
             "callable": eqx.nn.RMSNorm(16, eps=1e-5),
             "input_shapes": [(16,)],
@@ -402,11 +419,15 @@ def _rms_norm_batch_rule(
     *,
     epsilon: float,
     result_dtype: np.dtype[Any],
-) -> tuple[jax.Array, int | None]:
+) -> tuple[jax.Array, int]:
     x, scale, bias = batched_args
     x_bdim, scale_bdim, bias_bdim = batch_dims
-    if scale_bdim is not None or bias_bdim is not None:
+    if x_bdim is None or scale_bdim is not None or bias_bdim is not None:
         raise NotImplementedError("Batching over RMSNorm parameters is not supported.")
+    # The primitive normalizes the trailing axes that ``scale`` covers and
+    # treats the leading ones as batch axes, so the mapped axis has to lead.
+    if x_bdim != 0:
+        x = jnp.moveaxis(x, x_bdim, 0)
     result = cast(
         jax.Array,
         RMSNormPlugin._PRIM.bind(
@@ -417,7 +438,7 @@ def _rms_norm_batch_rule(
             result_dtype=result_dtype,
         ),
     )
-    return result, x_bdim
+    return result, 0
 
 
 batching.primitive_batchers[RMSNormPlugin._PRIM] = _rms_norm_batch_rule

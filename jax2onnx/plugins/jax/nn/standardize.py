@@ -14,6 +14,7 @@ from jax2onnx._compat.jax import (
     JaxprEqn,
     Primitive,
     ShapedArray,
+    batching,
 )
 from numpy.typing import ArrayLike
 
@@ -21,7 +22,6 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax.nn._builder_utils import register_unary_elementwise_batch_rule
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -81,6 +81,26 @@ def _normalize_axes(axis: int | Sequence[int] | None, rank: int) -> tuple[int, .
             "post_check_onnx_graph": EG(
                 ["MeanVarianceNormalization:Bx3x4x5"],
                 symbols={"B": None},
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "jaxnn_standardize_vmap_axis_tuple_eps0",
+            "callable": lambda x: jax.vmap(
+                lambda y: jax.nn.standardize(y, axis=(0, 1), epsilon=0.0), in_axes=2
+            )(x),
+            "input_shapes": [(3, 4, 3)],
+            "run_only_f32_variant": True,
+            "post_check_onnx_graph": EG(
+                [
+                    {
+                        "path": "Transpose:3x3x4 -> MeanVarianceNormalization:3x3x4",
+                        "attrs": {
+                            "Transpose": {"perm": [2, 0, 1]},
+                            "MeanVarianceNormalization": {"axes": [1, 2]},
+                        },
+                    }
+                ],
                 no_unused_inputs=True,
             ),
         },
@@ -240,7 +260,30 @@ def _standardize_impl(
     return orig(x, axis=axis, mean=None, variance=None, epsilon=epsilon, where=None)
 
 
-register_unary_elementwise_batch_rule(StandardizePlugin._PRIM)
+def _standardize_batch_rule(
+    batched_args: tuple[jax.Array],
+    batch_dims: tuple[int],
+    *,
+    axis: tuple[int, ...] | None = None,
+    epsilon: float = 0.0,
+) -> tuple[jax.Array, int]:
+    """Standardize each sample over its own axes, never over the mapped axis."""
+    (x,) = batched_args
+    (bdim,) = batch_dims
+    if bdim != 0:
+        x = jnp.moveaxis(x, bdim, 0)
+    sample_axes = _normalize_axes(axis, x.ndim - 1)
+    if not sample_axes:
+        raise NotImplementedError(
+            "jax.nn.standardize under vmap needs at least one axis per sample"
+        )
+    out = StandardizePlugin._PRIM.bind(
+        x, axis=tuple(a + 1 for a in sample_axes), epsilon=epsilon
+    )
+    return out, 0
+
+
+batching.primitive_batchers[StandardizePlugin._PRIM] = _standardize_batch_rule
 
 
 register_jvp_via_jax_jvp(StandardizePlugin._PRIM, _standardize_impl)

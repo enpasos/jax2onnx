@@ -221,6 +221,18 @@ def _flatten_leading_dim_label(
             ),
         },
         {
+            "testcase": "eqx_linear_vmap_last_axis",
+            "callable": lambda x, _mod=_eqx_linear_symbolic: jax.vmap(_mod, in_axes=1)(
+                x
+            ),
+            "input_shapes": [(128, "B")],
+            "post_check_onnx_graph": expect_graph(
+                ["Transpose:Bx128 -> Gemm:Bx64"],
+                no_unused_inputs=True,
+                must_absent=["Expand"],
+            ),
+        },
+        {
             "testcase": "eqx_linear_no_bias_symbolic_batch",
             "callable": lambda x, _mod=_eqx_linear_no_bias: jax.vmap(_mod)(x),
             "input_shapes": [("B", 128)],
@@ -514,13 +526,17 @@ def _linear_impl(x: jax.Array, weight: jax.Array, bias: jax.Array) -> jax.Array:
 def _linear_batch_rule(
     batched_args: tuple[jax.Array, jax.Array, jax.Array],
     batch_dims: tuple[int | None, int | None, int | None],
-) -> tuple[jax.Array, int | None]:
+) -> tuple[jax.Array, int]:
     x, weight, bias = batched_args
     x_bdim, w_bdim, b_bdim = batch_dims
-    if w_bdim is not None or b_bdim is not None:
+    if x_bdim is None or w_bdim is not None or b_bdim is not None:
         raise NotImplementedError("Batching over Linear parameters is not supported.")
+    # The primitive contracts the last axis of ``x`` and treats the leading ones
+    # as batch axes, so the mapped axis has to lead.
+    if x_bdim != 0:
+        x = jnp.moveaxis(x, x_bdim, 0)
     out = LinearPlugin._PRIM.bind(x, weight, bias)
-    return out, x_bdim
+    return out, 0
 
 
 batching.primitive_batchers[LinearPlugin._PRIM] = _linear_batch_rule

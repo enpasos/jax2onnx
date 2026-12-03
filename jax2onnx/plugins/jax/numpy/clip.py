@@ -173,6 +173,15 @@ _CLIP_PRIM: Final = make_jnp_primitive("jax.numpy.clip")
             ),
         },
         {
+            "testcase": "clip_vmap_scalar_input_mapped_bound",
+            "callable": lambda x, lo, hi: jax.vmap(lambda h: jnp.clip(x, lo, h))(hi),
+            "input_shapes": [(), (2, 4), (3, 2, 4)],
+            "post_check_onnx_graph": EG(
+                ["Max:2x4 -> Min:3x2x4"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
             "testcase": "clip_grad_issue_batch_diff_rules",
             "callable": lambda x: jax.grad(lambda y: jnp.sum(jnp.clip(y, -0.2, 0.3)))(
                 x
@@ -220,7 +229,8 @@ class JnpClipPlugin(PrimitiveLeafPlugin):
         a_max: AbstractValue,
         **_: object,
     ) -> ShapedArray:
-        return ShapedArray(x.shape, x.dtype)
+        shape = jax.lax.broadcast_shapes(x.shape, a_min.shape, a_max.shape)
+        return ShapedArray(shape, x.dtype)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         x_var, lo_var, hi_var = eqn.invars
@@ -264,7 +274,7 @@ class JnpClipPlugin(PrimitiveLeafPlugin):
                 _outputs=[ctx.fresh_name("clip_max_tmp")],
             )
             max_val.type = ir.TensorType(dtype_enum)
-            _stamp_type_and_shape(max_val, x_shape)
+            _stamp_type_and_shape(max_val, jax.lax.broadcast_shapes(x_shape, lo_shape))
             _ensure_value_metadata(ctx, max_val)
             result = ctx.builder.Min(
                 max_val,

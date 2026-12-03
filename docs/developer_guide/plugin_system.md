@@ -203,6 +203,13 @@ Guidelines:
 - Do not call the patched public function from `abstract_eval`; that can recurse
   back into the same primitive.
 - Register batching rules explicitly for custom primitives used under `vmap`.
+- A batching rule must keep the mapped axis apart from the axes of each sample.
+  Rebind the primitive unchanged only when it is elementwise and its operands
+  share one shape. Otherwise move the mapped axis to the front and shift axis
+  parameters, align operands of lower rank behind that axis, or delegate to
+  `jax.vmap` of the original implementation; then report batch axis 0.
+  `tests/extra_tests/test_vmap_consistency_guard.py` wraps every primitive
+  testcase in `jax.vmap` and compares the export with JAX.
 - Use helpers from `jax2onnx/plugins/jax/_autodiff_utils.py` for JVP and
   transpose rules instead of writing directly into JAX AD registries.
 - Conversion-time AD backfill is allowlisted. Use

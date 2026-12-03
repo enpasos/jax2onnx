@@ -166,6 +166,22 @@ def _value_ir_dtype(value: ir.Value) -> ir.DataType | None:
             ),
         },
         {
+            "testcase": "dot_batched_outer_product",
+            "callable": lambda x, y: jax.lax.dot_general(
+                x, y, (((), ()), ((0,), (0,)))
+            ),
+            "input_shapes": [(3, 4), (3, 5)],
+            "post_check_onnx_graph": EG(
+                [
+                    {
+                        "path": "Einsum:3x4x5",
+                        "attrs": {"Einsum": {"equation": "za,zb->zab"}},
+                    }
+                ],
+                no_unused_inputs=True,
+            ),
+        },
+        {
             "testcase": "dot_full_contract_scalar",
             "callable": lambda x, y: jax.lax.dot_general(
                 x, y, (((0, 1), (0, 1)), ((), ()))
@@ -1227,9 +1243,6 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
             rhs_out_order.append(lhs_lbl[axis])
         for axis in rhs_free:
             rhs_out_order.append(rhs_lbl[axis])
-
-        if not lhs_contract and not rhs_contract:
-            rhs_out_order = lhs_lbl + rhs_lbl
 
         if not lhs_free and not rhs_free:
             if lhs_batch:

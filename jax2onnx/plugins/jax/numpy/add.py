@@ -83,6 +83,24 @@ _ADD_PRIM: Final = make_jnp_primitive("jax.numpy.add")
             "input_shapes": [(3, 4)],
         },
         {
+            "testcase": "add_vmap_lower_rank_operand",
+            "callable": lambda a, b: jax.vmap(lambda x, y: jnp.add(x, y))(a, b),
+            "input_shapes": [(3, 3), (3, 3, 3)],
+            "post_check_onnx_graph": EG(
+                ["Reshape:3x1x3 -> Expand:3x1x3 -> Add:3x3x3"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "add_lower_rank_operand_after_expand_dims",
+            "callable": lambda a, b: jnp.add(a[:, None, :], b),
+            "input_shapes": [(3, 4), (2, 4)],
+            "post_check_onnx_graph": EG(
+                ["Reshape:3x1x4 -> Expand:3x1x4 -> Add:3x2x4"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
             "testcase": "add_grad_issue_batch_diff_rules",
             "callable": lambda x: jax.grad(lambda y: jnp.sum(jnp.add(y, 1.0)))(x),
             "input_shapes": [(2, 3)],

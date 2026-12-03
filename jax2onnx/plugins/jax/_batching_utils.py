@@ -17,19 +17,31 @@ from jax2onnx._compat.jax import (
 ensure_batching_not_mapped_attr()
 
 
-def _handle_scalar_broadcasting(ndim: int, x: Any, dim: Any) -> Any:
-    if dim is NOT_MAPPED or ndim == np.ndim(x):
+def _batch_axis_first(ndim: int, x: Any, dim: Any) -> Any:
+    """Move the mapped axis of ``x`` to the front and give ``x`` rank ``ndim``.
+
+    NumPy broadcasting aligns the trailing axes of each sample. Once the mapped
+    axis leads, an operand of lower rank therefore needs its missing axes right
+    after that axis, not at the end. Unmapped operands keep their shape: their
+    trailing axes already line up with the sample axes.
+    """
+    if dim is NOT_MAPPED:
         return x
-    return lax.expand_dims(x, tuple(range(np.ndim(x), ndim)))
+    x = batching.bdim_at_front(x, dim, 1)
+    missing = ndim - np.ndim(x)
+    if missing == 0:
+        return x
+    return lax.expand_dims(x, tuple(range(1, 1 + missing)))
 
 
 def broadcast_batcher_compat(
     prim: Any, args: Sequence[Any], dims: Sequence[Any], **params: Any
 ) -> Any:
-    """Batch elementwise broadcasting primitives without JAX's internal helper.
+    """Batch elementwise primitives that broadcast their operands like NumPy.
 
-    This does not preserve contraction or reduction axes; those primitives need
-    operation-specific batching rules.
+    Operands may differ in rank per sample, which JAX's own helper for ``lax``
+    primitives does not allow. This does not preserve contraction or reduction
+    axes; those primitives need operation-specific batching rules.
     """
     if len(args) <= 1:
         raise ValueError("broadcast_batcher_compat requires at least two arguments")
@@ -43,10 +55,7 @@ def broadcast_batcher_compat(
         out = prim.bind(*args, **params)
         return (out, (dim,) * len(out)) if prim.multiple_results else (out, dim)
 
-    args = [
-        batching.bdim_at_front(x, d, 1) if np.ndim(x) else x for x, d in zip(args, dims)
-    ]
-    ndim = max(np.ndim(x) for x in args)
-    args = [_handle_scalar_broadcasting(ndim, x, d) for x, d in zip(args, dims)]
+    ndim = 1 + max(np.ndim(x) - (d is not NOT_MAPPED) for x, d in zip(args, dims))
+    args = [_batch_axis_first(ndim, x, d) for x, d in zip(args, dims)]
     out = prim.bind(*args, **params)
     return (out, (0,) * len(out)) if prim.multiple_results else (out, 0)
