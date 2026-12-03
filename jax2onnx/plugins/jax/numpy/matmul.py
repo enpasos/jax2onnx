@@ -34,7 +34,6 @@ from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
-from jax2onnx.plugins.jax._batching_utils import broadcast_batcher_compat
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins.plugin_system import (
@@ -86,6 +85,27 @@ def _matmul_shape(
     context="primitives.jnp",
     component="matmul",
     testcases=[
+        {
+            "testcase": "matmul_vmap_vector_equal_batch",
+            "callable": lambda a, b: jax.vmap(lambda row: jnp.matmul(a, row))(b),
+            "input_values": [
+                np.array([1.0, 10.0], dtype=np.float32),
+                np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32),
+            ],
+            "expected_output_shapes": [(2,)],
+        },
+        {
+            "testcase": "matmul_vmap_vector_unequal_batch",
+            "callable": lambda a, b: jax.vmap(lambda row: jnp.matmul(a, row))(b),
+            "input_shapes": [(2,), (3, 2)],
+            "expected_output_shapes": [(3,)],
+        },
+        {
+            "testcase": "matmul_vmap_vector_dynamic_batch",
+            "callable": lambda a, b: jax.vmap(lambda row: jnp.matmul(a, row))(b),
+            "input_shapes": [(2,), ("B", 2)],
+            "expected_output_shapes": [("B",)],
+        },
         {
             "testcase": "matmul_1d",
             "callable": lambda a, b: jnp.matmul(a, b),
@@ -486,7 +506,10 @@ JnpMatmulPlugin._PRIM.def_abstract_eval(JnpMatmulPlugin.abstract_eval)
 def _matmul_batch_rule(
     args: tuple[Any, ...], dims: tuple[Any, ...], **params: Any
 ) -> Any:
-    return broadcast_batcher_compat(JnpMatmulPlugin._PRIM, args, dims, **params)
+    # Let JAX distinguish mapped axes from vector/matrix dimensions, including
+    # shared operands and any pre-existing matmul batch dimensions.
+    result = jax.vmap(lambda *xs: _matmul_impl(*xs, **params), in_axes=dims)(*args)
+    return result, 0
 
 
 batching.primitive_batchers[JnpMatmulPlugin._PRIM] = _matmul_batch_rule

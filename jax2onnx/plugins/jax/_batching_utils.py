@@ -26,7 +26,11 @@ def _handle_scalar_broadcasting(ndim: int, x: Any, dim: Any) -> Any:
 def broadcast_batcher_compat(
     prim: Any, args: Sequence[Any], dims: Sequence[Any], **params: Any
 ) -> Any:
-    """Broadcasting batch rule that avoids relying on JAX's internal helper."""
+    """Batch elementwise broadcasting primitives without JAX's internal helper.
+
+    This does not preserve contraction or reduction axes; those primitives need
+    operation-specific batching rules.
+    """
     if len(args) <= 1:
         raise ValueError("broadcast_batcher_compat requires at least two arguments")
 

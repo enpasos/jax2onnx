@@ -14,6 +14,7 @@ from jax2onnx._compat.jax import (
 )
 import jax.numpy as jnp
 import onnx_ir as ir
+import numpy as np
 from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
@@ -23,7 +24,6 @@ from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
-from jax2onnx.plugins.jax._batching_utils import broadcast_batcher_compat
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -73,6 +73,27 @@ def _dot_shape(
     context="primitives.jnp",
     component="dot",
     testcases=[
+        {
+            "testcase": "dot_vmap_vector_equal_batch",
+            "callable": lambda a, b: jax.vmap(lambda row: jnp.dot(a, row))(b),
+            "input_values": [
+                np.array([1.0, 10.0], dtype=np.float32),
+                np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32),
+            ],
+            "expected_output_shapes": [(2,)],
+        },
+        {
+            "testcase": "dot_vmap_vector_unequal_batch",
+            "callable": lambda a, b: jax.vmap(lambda row: jnp.dot(a, row))(b),
+            "input_shapes": [(2,), (3, 2)],
+            "expected_output_shapes": [(3,)],
+        },
+        {
+            "testcase": "dot_vmap_vector_dynamic_batch",
+            "callable": lambda a, b: jax.vmap(lambda row: jnp.dot(a, row))(b),
+            "input_shapes": [(2,), ("B", 2)],
+            "expected_output_shapes": [("B",)],
+        },
         {
             "testcase": "jnp_dot_vector_vector",
             "callable": lambda a, b: jnp.dot(a, b),
@@ -273,7 +294,10 @@ def _dot_batch_rule(
     dims: tuple[Any, ...],
     **params: Any,
 ) -> Any:
-    return broadcast_batcher_compat(JnpDotPlugin._PRIM, args, dims, **params)
+    # Batch the original contraction, not the custom primitive: a mapped axis
+    # must remain separate from the per-sample contracting dimensions.
+    result = jax.vmap(lambda *xs: _dot_impl(*xs, **params), in_axes=dims)(*args)
+    return result, 0
 
 
 batching.primitive_batchers[JnpDotPlugin._PRIM] = _dot_batch_rule
