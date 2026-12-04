@@ -1128,6 +1128,33 @@ if MAXTEXT_PKG_PATH is not None and MAXTEXT_PKG_PATH.exists():
         tokamax_splash_pkg.splash_attention_kernel = tokamax_splash_kernel
         tokamax_splash_pkg.splash_attention_mask = tokamax_splash_mask
 
+    def _ensure_pallas_gpu_ops_stub() -> None:
+        # MaxText imports the Triton kernels of its GPU flash attention at
+        # module level. JAX 0.12.1 removed them. The export never calls them.
+        package_name = "jax.experimental.pallas.ops.gpu"
+        package = importlib.import_module(package_name)
+        for module_attr, kernel in (("attention", "mha"), ("decode_attention", "gqa")):
+            module_name = f"{package_name}.{module_attr}"
+            try:
+                importlib.import_module(module_name)
+                continue
+            except ImportError:
+                pass
+
+            def _removed_kernel(
+                *args: object, _module_name: str = module_name, **kwargs: object
+            ) -> None:
+                raise ImportError(
+                    f"{_module_name} is not part of the installed JAX; "
+                    "MaxText needs it for flash attention on GPU."
+                )
+
+            stub_mod = types.ModuleType(module_name)
+            stub_mod.__spec__ = importlib.machinery.ModuleSpec(module_name, loader=None)
+            setattr(stub_mod, kernel, _removed_kernel)
+            sys.modules[module_name] = stub_mod
+            setattr(package, module_attr, stub_mod)
+
     _prefer_explicit_maxtext_src_on_syspath()
     try:
         _ensure_google_cloud_storage_stub()
@@ -1143,6 +1170,7 @@ if MAXTEXT_PKG_PATH is not None and MAXTEXT_PKG_PATH.exists():
         _ensure_qwix_stub()
         _ensure_aqt_stub()
         _ensure_tokamax_stub()
+        _ensure_pallas_gpu_ops_stub()
         _pyconfig: types.ModuleType = cast(
             types.ModuleType,
             _import_first_available(

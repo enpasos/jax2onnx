@@ -1,5 +1,23 @@
 # Past Versions
 
+- **0.19.1**: Kept bfloat16 exports valid at the target opset: operators that
+  ONNX admits for bfloat16 only from a later opset compute in float32 between
+  bfloat16 values, and cases that casts cannot fix raise `NotImplementedError`
+  with the required opset (see
+  [bfloat16 and the ONNX operator schemas](dependencies.md#bfloat16-and-the-onnx-operator-schemas));
+  exported bfloat16 window maxima and minima; made float16 LayerNorm exports
+  load on ONNX Runtime before 1.30 by adapting parameter dtypes with `Cast`
+  instead of `CastLike` (see
+  [the float16 initializer optimizer](dependencies.md#the-float16-initializer-optimizer-before-onnx-runtime-130));
+  exported `jax.nn.one_hot` as the comparison that defines it in JAX, so that
+  indices outside the class range give rows of zeros; rejected `jnp.cumprod`
+  and `lax.cumprod` below opset 26; typed `jax.random.bits` by the requested
+  width; exported window minima taken with `lax.min`; kept
+  `jax.nn.hard_swish` valid at opset 13 and RMSNorm valid below opset 18;
+  documented that ONNX Runtime has no kernels for the opset-22 random
+  operators; restored `scripts/emit_expect_graph.py`; and refreshed locked
+  dependencies, including ONNX Runtime 1.32.0, with unchanged JAX, Flax,
+  Equinox, ONNX and ONNX IR versions.
 - **0.19.0**: Added `to_onnx(..., state=...)`, `StateInput` and
   `StateCaptureError` to export chosen weights and buffers as named graph
   inputs with saved defaults and caller-defined tensor metadata, with tied
