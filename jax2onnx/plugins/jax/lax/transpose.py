@@ -5,8 +5,10 @@ from typing import Any, List
 
 from jax2onnx._compat.jax import JaxprEqn
 from jax import lax
+import numpy as np
 
 import onnx_ir as ir
+from jax2onnx.plugins._complex_utils import pack_for_transpose
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -95,6 +97,24 @@ from jax2onnx.plugins._ir_shapes import (
                 no_unused_inputs=True,
             ),
         },
+        {
+            "testcase": "transpose_complex64",
+            "callable": lambda x: lax.transpose(x, (2, 0, 1)),
+            "input_values": [
+                np.arange(24, dtype=np.float32).reshape(2, 3, 4).astype(np.complex64)
+                * np.complex64(1 - 0.5j)
+            ],
+            "expected_output_dtypes": [np.float32],
+            "post_check_onnx_graph": EG(
+                [
+                    {
+                        "path": "Transpose:4x2x3x2",
+                        "attrs": {"Transpose": {"perm": [2, 0, 1, 3]}},
+                    }
+                ],
+                no_unused_inputs=True,
+            ),
+        },
     ],
 )
 class TransposePlugin(PrimitiveLeafPlugin):
@@ -124,9 +144,16 @@ class TransposePlugin(PrimitiveLeafPlugin):
         if callable(producer) and producer() is not None:
             desired_name = ctx.fresh_name("Transpose")
 
+        x_val, onnx_perm, trailing = pack_for_transpose(
+            ctx,
+            x_val,
+            x_var.aval.dtype,
+            perm,
+            name_hint="transpose_complex",
+        )
         result = ctx.builder.Transpose(
             x_val,
-            perm=list(perm),
+            perm=list(onnx_perm),
             _outputs=[desired_name],
         )
 
@@ -140,7 +167,7 @@ class TransposePlugin(PrimitiveLeafPlugin):
             result.type = ir.TensorType(result_dtype)
 
         if in_shape:
-            out_dims: List[Any] = [in_shape[i] for i in perm]
+            out_dims: List[Any] = [in_shape[i] for i in perm] + list(trailing)
             _stamp_type_and_shape(
                 result, tuple(_to_ir_dim_for_shape(d) for d in out_dims)
             )
