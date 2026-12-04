@@ -1,6 +1,7 @@
 # tests/extra_tests/converter/test_exact_dtype_casts.py
 
 from collections.abc import Callable, Iterator
+import re
 
 import jax
 import jax.numpy as jnp
@@ -523,8 +524,8 @@ def test_low_precision_masked_attention_retains_dtype_under_x64(
         # BF16 MatMul is not implemented by the tested CPU runtime.
         x = np.random.default_rng(0).standard_normal((1, 4, 2, 8)).astype(np.float16)
         expected = np.asarray(attention(jnp.asarray(x)))
-        # This retains eager/ORT coverage. Compiled-reference qualification is
-        # unavailable because fresh CPU JIT compilation fails as diagnosed below.
+        # This retains eager/ORT coverage. Before JAX 0.12.1 there is no
+        # compiled reference, because CPU JIT compilation fails; see below.
         for optimization in (
             ort.GraphOptimizationLevel.ORT_DISABLE_ALL,
             ort.GraphOptimizationLevel.ORT_ENABLE_ALL,
@@ -542,7 +543,7 @@ def test_low_precision_masked_attention_retains_dtype_under_x64(
             np.testing.assert_allclose(actual, expected, rtol=2e-3, atol=2e-3)
 
 
-def test_float16_masked_attention_cpu_jit_reports_unsupported_precision() -> None:
+def test_float16_masked_attention_cpu_jit_compiles_or_reports_precision() -> None:
     mask = np.tril(np.ones((1, 1, 4, 4), dtype=bool))
     mask[..., 0, :] = False  # a fully masked query row
 
@@ -550,13 +551,21 @@ def test_float16_masked_attention_cpu_jit_reports_unsupported_precision() -> Non
         return jax.nn.dot_product_attention(x, x, x, mask=mask)
 
     x = np.random.default_rng(0).standard_normal((1, 4, 2, 8)).astype(np.float16)
-    # A successful diagnostic records unsupported fresh compilation. It is not
-    # a numerical JIT reference, and no warmed reference exists after this error.
-    with pytest.raises(
-        ValueError,
-        match=r"\AThe precision 'F16_F16_F32' is not supported by dot_general on CPU(?:\n|\Z)",
-    ):
-        jax.jit(attention, backend="cpu")(jnp.asarray(x))
+    try:
+        compiled = jax.jit(attention, backend="cpu")(jnp.asarray(x))
+    except ValueError as error:
+        # Before JAX 0.12.1 the CPU backend has no F16_F16_F32 dot_general.
+        # The diagnostic records unsupported fresh compilation. It is not a
+        # numerical JIT reference, and no warmed reference exists after it.
+        assert re.match(
+            r"\AThe precision 'F16_F16_F32' is not supported by dot_general on CPU(?:\n|\Z)",
+            str(error),
+        )
+        return
+    # From JAX 0.12.1 the CPU backend compiles it and agrees with eager execution.
+    expected = np.asarray(attention(jnp.asarray(x)))
+    assert compiled.dtype == np.float16
+    np.testing.assert_allclose(np.asarray(compiled), expected, rtol=2e-3, atol=2e-3)
 
 
 def test_layout_outputs_preserve_float32_value_shared_with_double_consumer() -> None:

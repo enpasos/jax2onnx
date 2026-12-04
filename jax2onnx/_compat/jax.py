@@ -101,8 +101,11 @@ def polynomial_decomposition(*args: Any, **params: Any) -> Any:
 
     from jax._src.lax import lax as lax_internal
 
-    decomposition = cast(Callable[..., Any], getattr(lax_internal, "_polynomial_lower"))
-    return decomposition(*args, **params)
+    # JAX 0.12.1 renamed the private ``_polynomial_lower``.
+    decomposition = getattr(lax_internal, "polynomial_lower", None)
+    if decomposition is None:
+        decomposition = getattr(lax_internal, "_polynomial_lower")
+    return cast(Callable[..., Any], decomposition)(*args, **params)
 
 
 def _resolve_literal_type() -> type[Any]:

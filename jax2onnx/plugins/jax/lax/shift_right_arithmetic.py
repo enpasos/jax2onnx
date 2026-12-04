@@ -78,6 +78,34 @@ _INTEGER_DTYPES: frozenset[np.dtype[Any]] = frozenset(
                 no_unused_inputs=True,
             ),
         },
+        {
+            "testcase": "shift_right_arithmetic_scalar_shift",
+            "callable": lambda x, s: jax.lax.shift_right_arithmetic(x, s),
+            "input_values": [
+                np.array([-16, -1, 16, 31], dtype=np.int32),
+                np.array(2, dtype=np.int32),
+            ],
+            "expected_output_shapes": [(4,)],
+            "expected_output_dtypes": [np.int32],
+            "post_check_onnx_graph": EG(
+                ["Cast:4 -> BitShift:4 -> Add:4 -> Cast:4"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "shift_right_arithmetic_scalar_value",
+            "callable": lambda x, s: jax.lax.shift_right_arithmetic(x, s),
+            "input_values": [
+                np.array(-33, dtype=np.int32),
+                np.array([0, 1, 4, 31], dtype=np.int32),
+            ],
+            "expected_output_shapes": [(4,)],
+            "expected_output_dtypes": [np.int32],
+            "post_check_onnx_graph": EG(
+                ["Cast -> BitShift:4 -> Add:4 -> Cast:4"],
+                no_unused_inputs=True,
+            ),
+        },
     ],
 )
 class ShiftRightArithmeticPlugin(PrimitiveLeafPlugin):
@@ -205,7 +233,7 @@ class ShiftRightArithmeticPlugin(PrimitiveLeafPlugin):
             direction="RIGHT",
             _outputs=[ctx.fresh_name("sra_shifted")],
         )
-        self._stamp_like(shifted, x_unsigned, dtype=unsigned_enum)
+        self._stamp_like(shifted, out_spec, dtype=unsigned_enum)
 
         n_minus_s = ctx.builder.Sub(
             bit_width_unsigned,
@@ -220,41 +248,41 @@ class ShiftRightArithmeticPlugin(PrimitiveLeafPlugin):
             direction="LEFT",
             _outputs=[ctx.fresh_name("sra_sign_mask_raw")],
         )
-        self._stamp_like(mask_raw, shifted, dtype=unsigned_enum)
+        self._stamp_like(mask_raw, rhs_val, dtype=unsigned_enum)
 
         is_zero_shift = ctx.builder.Equal(
             s_clamped,
             zero_unsigned,
             _outputs=[ctx.fresh_name("sra_is_zero_shift")],
         )
-        self._stamp_like(is_zero_shift, shifted, dtype=ir.DataType.BOOL)
+        self._stamp_like(is_zero_shift, rhs_val, dtype=ir.DataType.BOOL)
 
         nonzero_shift = ctx.builder.Not(
             is_zero_shift,
             _outputs=[ctx.fresh_name("sra_nonzero_shift")],
         )
-        self._stamp_like(nonzero_shift, shifted, dtype=ir.DataType.BOOL)
+        self._stamp_like(nonzero_shift, rhs_val, dtype=ir.DataType.BOOL)
 
         nonzero_shift_u = ctx.builder.Cast(
             nonzero_shift,
             to=int(unsigned_enum.value),
             _outputs=[ctx.fresh_name("sra_nonzero_shift_u")],
         )
-        self._stamp_like(nonzero_shift_u, shifted, dtype=unsigned_enum)
+        self._stamp_like(nonzero_shift_u, rhs_val, dtype=unsigned_enum)
 
         sign_mask = ctx.builder.Mul(
             mask_raw,
             nonzero_shift_u,
             _outputs=[ctx.fresh_name("sra_sign_mask")],
         )
-        self._stamp_like(sign_mask, shifted, dtype=unsigned_enum)
+        self._stamp_like(sign_mask, rhs_val, dtype=unsigned_enum)
 
         neg_shifted = ctx.builder.BitwiseOr(
             shifted,
             sign_mask,
             _outputs=[ctx.fresh_name("sra_neg_shifted")],
         )
-        self._stamp_like(neg_shifted, shifted, dtype=unsigned_enum)
+        self._stamp_like(neg_shifted, out_spec, dtype=unsigned_enum)
 
         is_negative = ctx.builder.Less(
             lhs_val,
@@ -268,28 +296,28 @@ class ShiftRightArithmeticPlugin(PrimitiveLeafPlugin):
             to=int(unsigned_enum.value),
             _outputs=[ctx.fresh_name("sra_is_negative_u")],
         )
-        self._stamp_like(is_negative_u, shifted, dtype=unsigned_enum)
+        self._stamp_like(is_negative_u, lhs_val, dtype=unsigned_enum)
 
         delta = ctx.builder.Sub(
             neg_shifted,
             shifted,
             _outputs=[ctx.fresh_name("sra_delta")],
         )
-        self._stamp_like(delta, shifted, dtype=unsigned_enum)
+        self._stamp_like(delta, out_spec, dtype=unsigned_enum)
 
         correction = ctx.builder.Mul(
             delta,
             is_negative_u,
             _outputs=[ctx.fresh_name("sra_correction")],
         )
-        self._stamp_like(correction, shifted, dtype=unsigned_enum)
+        self._stamp_like(correction, out_spec, dtype=unsigned_enum)
 
         selected = ctx.builder.Add(
             shifted,
             correction,
             _outputs=[ctx.fresh_name("sra_selected_u")],
         )
-        self._stamp_like(selected, shifted, dtype=unsigned_enum)
+        self._stamp_like(selected, out_spec, dtype=unsigned_enum)
 
         result = ctx.builder.Cast(
             selected,

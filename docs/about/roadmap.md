@@ -79,6 +79,18 @@
   receive the output type of an earlier one that took the same input type.
   The exported model then declared the wrong output shape, or the conversion
   failed. Fixed in [#320](https://github.com/enpasos/jax2onnx/pull/320).
+* **Support JAX 0.12.1:** The lockfile now resolves JAX 0.12.1 on Python 3.13
+  and 3.14. That release evaluates floating-point polynomials with the new
+  `lax.fmuladd` and renamed the internal helper that the `lax.polynomial`
+  lowering reuses, so `jnp.polyval`, `jnp.sinc` and other functions built on
+  `lax.polynomial` failed to convert. `lax.fmuladd` now exports as `Mul` and
+  `Add`; JAX leaves it to the backend whether the product is rounded before
+  the addition. From JAX 0.12.1 `jnp.modf` needs `opset=26`; see
+  [Known Limitations](../user_guide/known_limitations.md#sign-bit-functions-from-opset-26).
+* **Shift a signed integer by a scalar amount:** `lax.shift_right_arithmetic`
+  with an array and a scalar operand declared the wrong shape for intermediate
+  values, so the model failed the ONNX checker. This affected `x >> 3` on a
+  signed integer array and `jnp.signbit`.
 * **Smaller fixes found on the way:** `jnp.add` of an operand that had gained
   an axis, as in `jnp.add(a[:, None, :], b)`, with an operand of lower rank
   declared the wrong shape for a model input. `jnp.select` now accepts
