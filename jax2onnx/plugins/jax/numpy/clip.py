@@ -39,6 +39,11 @@ from jax2onnx.plugins.plugin_system import (
 ScalarBound = bool | int | float | np.generic
 JaxValue: TypeAlias = Var | Literal
 
+# The bounds under their former keyword names. JAX no longer accepts them and
+# its stubs stopped declaring them with 0.12.1, so the testcase passes them as
+# a mapping to the patched ``jnp.clip``, which still takes them during export.
+_LEGACY_BOUND_KEYWORDS: Final[dict[str, float]] = {"a_min": -0.5, "a_max": 0.25}
+
 
 def _np_dtype(x: DTypeLike) -> np.dtype[Any]:
     return x if isinstance(x, np.dtype) else np.dtype(x)
@@ -206,7 +211,7 @@ _CLIP_PRIM: Final = make_jnp_primitive("jax.numpy.clip")
         },
         {
             "testcase": "clip_keyword_legacy_a_min_a_max_aliases",
-            "callable": lambda x: jnp.clip(x, a_min=-0.5, a_max=0.25),
+            "callable": lambda x: jnp.clip(x, **_LEGACY_BOUND_KEYWORDS),
             "input_values": [np.array([-1.0, 0.0, 2.0], dtype=np.float32)],
             "expected_output_dtypes": [with_requested_dtype()],
             # Native JAX 0.10 no longer accepts these legacy keywords; this case

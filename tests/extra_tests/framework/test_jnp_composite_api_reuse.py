@@ -6,11 +6,16 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from jax2onnx import allclose, to_onnx
+
+
+def _traces_bit_cast(fn: Callable[..., Any], inputs: list[np.ndarray]) -> bool:
+    return "bitcast_convert_type" in str(jax.make_jaxpr(fn)(*inputs))
 
 
 @pytest.mark.parametrize(
@@ -256,7 +261,12 @@ def test_jnp_composite_api_reuse_exports_and_runs(
     pytest.importorskip("onnxruntime")
 
     model_path = tmp_path / f"{case_id}.onnx"
-    to_onnx(fn, inputs=inputs, return_mode="file", output_path=model_path)
+    options: dict[str, Any] = {}
+    if case_id == "modf" and _traces_bit_cast(fn, inputs):
+        # From JAX 0.12.1 jnp.modf takes the sign of an infinite input from
+        # its sign bit. That exports as BitCast, which needs opset 26.
+        options["opset"] = 26
+    to_onnx(fn, inputs=inputs, return_mode="file", output_path=model_path, **options)
 
     matches, message = allclose(fn, str(model_path), inputs, atol=1e-5, rtol=1e-4)
     assert matches, message

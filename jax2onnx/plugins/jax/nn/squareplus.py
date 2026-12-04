@@ -59,7 +59,12 @@ _JAX_SQUAREPLUS_ORIG: Final = jax.nn.squareplus
         {
             "testcase": "jaxnn_squareplus_broadcast_b",
             "callable": lambda x, b: jax.nn.squareplus(x, b=b),
-            "input_shapes": [(2, 5), (1, 5)],
+            # ``b`` must not be negative: from JAX 0.12.1 a negative ``b``
+            # gives NaN for every ``x``, before only where ``x * x + b < 0``.
+            "input_values": [
+                np.linspace(-3.0, 3.0, 10, dtype=np.float32).reshape(2, 5),
+                np.asarray([[0.5, 1.0, 2.0, 4.0, 8.0]], dtype=np.float32),
+            ],
             "post_check_onnx_graph": EG(
                 ["Mul:2x5 -> Add:2x5 -> Sqrt:2x5 -> Add:2x5 -> Mul:2x5"],
                 no_unused_inputs=True,

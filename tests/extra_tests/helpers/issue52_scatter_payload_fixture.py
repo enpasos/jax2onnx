@@ -166,6 +166,8 @@ def _deserialize_eqn(
         # Nested scans are evaluated by JAX itself, which reads the params off the
         # equation rather than going through the bind wrapper, so translate here.
         params = _scan_params_for_running_jax(params, len(invars))
+    else:
+        params = _indexing_params_for_running_jax(primitive.name, params)
     eqn = jax_compat.new_jaxpr_eqn(
         invars,
         outvars,
@@ -244,6 +246,49 @@ def _scan_params_for_running_jax(
     translated["ft_in"] = FTTuple(nones(num_consts), nones(num_carry), nones(num_xs))
     translated["ft_out"] = FTTuple(nones(num_carry), nones(num_ys))
     return translated
+
+
+@lru_cache(maxsize=1)
+def _unset_indexing_params_of_running_jax() -> Dict[str, frozenset[str]]:
+    """Params that the running JAX leaves at ``None`` on indexing equations."""
+
+    def probe(x: jax.Array) -> tuple[jax.Array, ...]:
+        index = jnp.asarray([0])
+        return (
+            x[index],
+            x.at[index].set(1.0),
+            x.at[index].add(1.0),
+            x.at[index].multiply(2.0),
+            x.at[index].min(0.0),
+            x.at[index].max(0.0),
+        )
+
+    closed = jax.make_jaxpr(probe)(jnp.zeros(2))
+    return {
+        eqn.primitive.name: frozenset(
+            key for key, value in eqn.params.items() if value is None
+        )
+        for eqn in closed.jaxpr.eqns
+        if eqn.primitive.name == "gather" or eqn.primitive.name.startswith("scatter")
+    }
+
+
+def _indexing_params_for_running_jax(
+    primitive_name: str, params: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Add params that the payload predates, such as JAX 0.12.1's ``out_sharding``.
+
+    The bind wrapper below adds them for an equation it binds itself. An
+    equation inside a scan body is evaluated by JAX, which needs them here.
+    """
+
+    if not isinstance(params, dict):
+        return params
+    missing = _unset_indexing_params_of_running_jax().get(primitive_name, frozenset())
+    missing = missing - params.keys()
+    if not missing:
+        return params
+    return {**params, **dict.fromkeys(missing)}
 
 
 def _wrap_primitive_bind(primitive: _PrimitiveType) -> None:

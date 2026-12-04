@@ -1,10 +1,10 @@
 # Dependencies
 
-**Major dependency versions in the lockfiles (updated 2026-11-16):**
+**Major dependency versions in the lockfiles (updated 2026-12-04):**
 
 | Library       | Version |
 |:--------------|:--------|
-| [`JAX / JAXLIB`](https://github.com/jax-ml/jax) | 0.10.2 (Python 3.11/3.12); 0.12.0.1 (Python 3.13/3.14) |
+| [`JAX / JAXLIB`](https://github.com/jax-ml/jax) | 0.10.2 (Python 3.11/3.12); 0.12.1 (Python 3.13/3.14) |
 | [`Flax`](https://github.com/google/flax) | 0.12.8 (Python 3.11/3.12); 0.12.12 (Python 3.13/3.14) |
 | [`Equinox`](https://github.com/patrick-kidger/equinox) | 0.13.8 |
 | [`onnx-ir`](https://github.com/onnx/ir-py) | 1.1.0 |

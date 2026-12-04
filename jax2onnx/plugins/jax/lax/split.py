@@ -54,7 +54,9 @@ from jax2onnx.plugins.plugin_system import (
         },
         {
             "testcase": "lax_split_single_output",
-            "callable": lambda x: jax.lax.split(x, (6,), axis=1),
+            # From JAX 0.12.1 ``lax.split`` returns its operand for a single
+            # section, so the primitive is bound directly.
+            "callable": lambda x: jax.lax.split_p.bind(x, sizes=(6,), axis=1),
             "input_shapes": [(4, 6)],
             "post_check_onnx_graph": EG(
                 [

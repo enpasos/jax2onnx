@@ -102,6 +102,15 @@ ONNX introduced `CumProd` in opset 26. `jnp.cumprod` and `lax.cumprod` export
 as that operator, so they need `opset=26` or newer. At the default opset 23 the
 export raises `NotImplementedError` and names the required opset.
 
+### Sign-Bit Functions from Opset 26
+
+`jnp.signbit` reads the sign bit of a floating-point value with
+`lax.bitcast_convert_type`, which exports as `BitCast` and needs `opset=26` or
+newer. From JAX 0.12.1 `jnp.modf` does the same to return a signed zero as the
+fractional part of an infinite input, so it needs opset 26 with that JAX
+version; with earlier versions it exports at the default opset 23. Below opset
+26 the export raises `NotImplementedError` and names the required opset.
+
 ### FP16 State before ONNX Runtime 1.30
 
 ONNX Runtime before 1.30.0 can crash while it creates a session for a file
@@ -215,16 +224,19 @@ at `65504` or change the supported dependency floors.
 ### FP16 attention on JAX CPU
 
 For the masked `jax.nn.dot_product_attention` regression with input shape
-`(1, 4, 2, 8)`, eager JAX works on both official JAX/jaxlib 0.10.2 and 0.12.0.1.
-Fresh CPU JIT compilation raises `ValueError` with
-`The precision 'F16_F16_F32' is not supported by dot_general on CPU`.
-No warmed executable is available after that compilation failure.
+`(1, 4, 2, 8)`, eager JAX works on official JAX/jaxlib 0.10.2, 0.12.0.1 and
+0.12.1. On 0.10.2 and 0.12.0.1, fresh CPU JIT compilation raises `ValueError`
+with `The precision 'F16_F16_F32' is not supported by dot_general on CPU`, and
+no warmed executable is available after that failure. JAX 0.12.1 compiles the
+function on CPU, and the compiled result agrees with eager execution at
+`rtol=atol=2e-3`.
 
 The original eager-JAX/ONNX Runtime comparison remains at `rtol=atol=2e-3`,
-with runtime graph optimizations disabled and enabled. Qualification against
-all three native references—eager, freshly compiled, and warmed—remains
-**unverified** for this case. The compiler error is recorded separately and is
-not a successful numerical comparison.
+with runtime graph optimizations disabled and enabled. The ONNX result is not
+compared with a compiled reference, so qualification against all three native
+references—eager, freshly compiled, and warmed—remains **unverified** for this
+case. Where compilation fails, the compiler error is recorded separately and
+is not a successful numerical comparison.
 
 ### Explicit matrix multiplication algorithms
 
@@ -236,8 +248,8 @@ combinations currently raise `NotImplementedError`.
 
 The checked `(2, 2)` matrix result with contraction length 2 agrees with eager,
 freshly compiled, and warmed JAX and both ONNX Runtime optimization settings
-on official JAX 0.10.2/0.12.0.1 CPU. A `(1, 1)` result with the same products
-and `F64_F64_F64` fails in both official CPU emitters with
+on official JAX 0.10.2, 0.12.0.1 and 0.12.1 CPU. A `(1, 1)` result with the
+same products and `F64_F64_F64` fails in the CPU emitter of each of them with
 `ALG_DOT_F64_F64_F64`. Native execution **failed** and no warmed executable is
 available. The exporter can represent the arithmetic; JAX/ONNX numerical parity
 for that shape remains **unverified**.
@@ -429,7 +441,7 @@ The limits were set from measurements with ONNX Runtime 1.29 on an AMD Ryzen 9
 9950X3D CPU using JAX 0.10.2 and 0.11.1, then rounded up to two significant
 digits. The current lockfile's CPU accuracy jobs target Python 3.12 with JAX
 and JAXLIB 0.10.2, Flax 0.12.8, and NumPy 2.4.6; and Python 3.13 with JAX and
-JAXLIB 0.12.0.1, Flax 0.12.12, and NumPy 2.5.5. Both use Equinox 0.13.8, ONNX
+JAXLIB 0.12.1, Flax 0.12.12, and NumPy 2.5.5. Both use Equinox 0.13.8, ONNX
 1.23.2, ONNX IR 1.1.0, and ONNX Runtime 1.32.0. Each GitHub Actions accuracy
 job records its actual dependency versions, runner image, and CPU hardware in
 its job summary; use that record when interpreting a run. The CPU jobs are the

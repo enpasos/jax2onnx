@@ -3,6 +3,7 @@
 """Matrix precision parameters own operand rounding, work and result types."""
 
 from contextlib import nullcontext
+import re
 
 import jax
 import jax.numpy as jnp
@@ -102,16 +103,17 @@ def _original_scalar_f64_case(api, scoped):
 @pytest.mark.parametrize("scoped", [False, True], ids=["argument", "local-default"])
 def test_scalar_f64_algorithm_cpu_reference_unavailable(api, scoped, record_property):
     source, inputs = _original_scalar_f64_case(api, scoped)
-    expected_error = (
-        "INVALID_ARGUMENT: Algorithm not supported by the ElementalIrEmitter: "
-        "ALG_DOT_F64_F64_F64"
+    # JAX 0.12.1 renamed the emitter from ElementalIrEmitter.
+    expected_error = re.compile(
+        "INVALID_ARGUMENT: Algorithm not supported by the "
+        "Elemental(?:Ir|Dot)Emitter: ALG_DOT_F64_F64_F64"
     )
     with jax.enable_x64():
         native_inputs = [jnp.asarray(value) for value in inputs]
         for execution in (source, jax.jit(source)):
             with pytest.raises(RuntimeError) as error:
                 execution(*native_inputs)
-            assert str(error.value).splitlines()[0] == expected_error
+            assert expected_error.fullmatch(str(error.value).splitlines()[0])
     # This is a compiler diagnostic, not a successful numerical reference.
     # Neither attempt creates an executable that could supply a warmed result.
     record_property("native_execution", "FAILED")
