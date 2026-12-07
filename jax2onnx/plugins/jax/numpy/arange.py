@@ -39,6 +39,17 @@ _OPSET27_NATIVE_RANGE_DTYPES: Final[frozenset[np.dtype[Any]]] = frozenset(
 )
 
 
+# Integer dtypes accepted by ONNX ``Range``; other integer results are computed
+# in int64 and cast, which wraps like JAX's integer arithmetic.
+_NATIVE_RANGE_INT_DTYPES: Final[frozenset[np.dtype[Any]]] = frozenset(
+    {
+        np.dtype(np.int16),
+        np.dtype(np.int32),
+        np.dtype(np.int64),
+    }
+)
+
+
 def _resolve_symbolic_dynamic_dim() -> Any | None:
     try:
         return jax.export.symbolic_shape(_DYNAMIC_DIM_LABEL)[0]
@@ -253,6 +264,117 @@ def _maybe_cast_value(
     _stamp_type_and_shape(cast_val, tuple(dims) if dims is not None else ())
     _ensure_value_metadata(ctx, cast_val)
     return cast_val
+
+
+def _emit_typed(
+    ctx: LoweringContextProtocol,
+    value: ir.Value,
+    dtype_enum: ir.DataType,
+    shape: tuple[int | ir.SymbolicDim | None | str, ...],
+) -> ir.Value:
+    value.type = ir.TensorType(dtype_enum)
+    _stamp_type_and_shape(value, shape)
+    _ensure_value_metadata(ctx, value)
+    return value
+
+
+def _integer_sequence_from_float_bounds(
+    ctx: LoweringContextProtocol,
+    start: ir.Value,
+    limit: ir.Value,
+    delta: ir.Value,
+    result_dtype: np.dtype[Any],
+    output_name: str,
+    final_shape: tuple[int | ir.SymbolicDim | None | str, ...],
+) -> ir.Value:
+    """Build ``start + delta * iota(n)`` in int64 from float64 bounds.
+
+    Mirrors ``jnp.arange`` for an integer dtype with non-integer bounds: the
+    length ``ceil((limit - start) / delta)`` comes from the original bounds, and
+    ``start`` and ``delta`` are converted to the result dtype (saturating, then
+    truncating toward zero) before the arithmetic. Casting the bounds before
+    ``Range`` would instead truncate ``limit`` and shorten the sequence.
+    """
+    builder = ctx.builder
+    f64 = ir.DataType.DOUBLE
+    i64 = ir.DataType.INT64
+    scalar: tuple[int | ir.SymbolicDim | None | str, ...] = ()
+
+    span = _emit_typed(
+        ctx,
+        builder.Sub(limit, start, _outputs=[ctx.fresh_name("arange_span")]),
+        f64,
+        scalar,
+    )
+    ratio = _emit_typed(
+        ctx,
+        builder.Div(span, delta, _outputs=[ctx.fresh_name("arange_ratio")]),
+        f64,
+        scalar,
+    )
+    count_f = _emit_typed(
+        ctx,
+        builder.Ceil(ratio, _outputs=[ctx.fresh_name("arange_count_f")]),
+        f64,
+        scalar,
+    )
+    count = _emit_typed(
+        ctx,
+        builder.Cast(
+            count_f,
+            _outputs=[ctx.fresh_name("arange_count")],
+            to=int(i64.value),
+        ),
+        i64,
+        scalar,
+    )
+
+    def _to_int64(value: ir.Value, tag: str) -> ir.Value:
+        if result_dtype.itemsize < 8:
+            info = np.iinfo(result_dtype)
+            lo = ctx.bind_const_for_var(object(), np.asarray(info.min, np.float64))
+            hi = ctx.bind_const_for_var(object(), np.asarray(info.max, np.float64))
+            value = _emit_typed(
+                ctx,
+                builder.Clip(
+                    value, lo, hi, _outputs=[ctx.fresh_name(f"arange_{tag}_clip")]
+                ),
+                f64,
+                scalar,
+            )
+        return _emit_typed(
+            ctx,
+            builder.Cast(
+                value,
+                _outputs=[ctx.fresh_name(f"arange_{tag}_i64")],
+                to=int(i64.value),
+            ),
+            i64,
+            scalar,
+        )
+
+    start_i = _to_int64(start, "start")
+    delta_i = _to_int64(delta, "delta")
+    zero = ctx.bind_const_for_var(object(), np.asarray(0, np.int64))
+    one = ctx.bind_const_for_var(object(), np.asarray(1, np.int64))
+    iota = _emit_typed(
+        ctx,
+        builder.Range(zero, count, one, _outputs=[ctx.fresh_name("arange_iota")]),
+        i64,
+        final_shape,
+    )
+    scaled = _emit_typed(
+        ctx,
+        builder.Mul(iota, delta_i, _outputs=[ctx.fresh_name("arange_scaled")]),
+        i64,
+        final_shape,
+    )
+    return _emit_typed(
+        ctx,
+        builder.Add(start_i, scaled, _outputs=[output_name]),
+        i64,
+        final_shape,
+    )
 
 
 def _with_ir_shape_dims(shape: Sequence[object]) -> tuple[object, ...]:
@@ -605,6 +727,52 @@ def _with_ir_shape_dims(shape: Sequence[object]) -> tuple[object, ...]:
                 no_unused_inputs=True,
             ),
         },
+        {
+            "testcase": "arange_static_stop_only_uint8",
+            "callable": lambda: jnp.arange(4, dtype=jnp.uint8),
+            "input_values": [],
+            "expected_output_shapes": [(4,)],
+            "expected_output_dtypes": [np.uint8],
+            "post_check_onnx_graph": EG(
+                ["Range:4 -> Cast:4"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "arange_dynamic_stop_uint8_wraps",
+            "callable": lambda stop: jnp.arange(stop, dtype=jnp.uint8),
+            "input_values": [np.array(258, dtype=np.int32)],
+            "expected_output_shapes": [(_DYNAMIC_DIM_LABEL,)],
+            "expected_output_dtypes": [np.uint8],
+            "post_check_onnx_graph": EG(
+                ["Range:B -> Cast:B"],
+                symbols={"B": None},
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "arange_static_float_stop_int32_keeps_length",
+            "callable": lambda: jnp.arange(3.5, dtype=jnp.int32),
+            "input_values": [],
+            "expected_output_shapes": [(4,)],
+            "expected_output_dtypes": [np.int32],
+            "post_check_onnx_graph": EG(
+                ["Range:4 -> Mul:4 -> Add:4 -> Cast:4"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "arange_dynamic_float_stop_uint8_keeps_length",
+            "callable": lambda stop: jnp.arange(stop, dtype=jnp.uint8),
+            "input_values": [np.array(3.5, dtype=np.float32)],
+            "expected_output_shapes": [(_DYNAMIC_DIM_LABEL,)],
+            "expected_output_dtypes": [np.uint8],
+            "post_check_onnx_graph": EG(
+                ["Range:B -> Mul:B -> Add:B -> Cast:B"],
+                symbols={"B": None},
+                no_unused_inputs=True,
+            ),
+        },
     ],
 )
 class JnpArangePlugin(PrimitiveLeafPlugin):
@@ -647,12 +815,20 @@ class JnpArangePlugin(PrimitiveLeafPlugin):
             int(getattr(builder, "opset", 0) or 0) >= 27
             and result_dtype in _OPSET27_NATIVE_RANGE_DTYPES
         )
-        range_dtype = (
-            result_dtype
-            if result_dtype not in _OPSET27_NATIVE_RANGE_DTYPES
-            or use_native_range_dtype
-            else np.dtype(np.float32)
+        integer_result = np.issubdtype(result_dtype, np.integer)
+        float_bounds = integer_result and any(
+            np.issubdtype(np.dtype(var.aval.dtype), np.inexact) for var in eqn.invars
         )
+        if float_bounds:
+            # Keep the bounds in float64 so the length follows the original
+            # (non-integer) bounds; see _integer_sequence_from_float_bounds.
+            range_dtype: np.dtype[Any] = np.dtype(np.float64)
+        elif integer_result and result_dtype not in _NATIVE_RANGE_INT_DTYPES:
+            range_dtype = np.dtype(np.int64)
+        elif result_dtype not in _OPSET27_NATIVE_RANGE_DTYPES or use_native_range_dtype:
+            range_dtype = result_dtype
+        else:
+            range_dtype = np.dtype(np.float32)
         range_enum: ir.DataType = numpy_dtype_to_ir(range_dtype)
 
         literal_args: list[float | int] | None = []
@@ -690,6 +866,21 @@ class JnpArangePlugin(PrimitiveLeafPlugin):
                 f"jnp.arange lowering expects 1 to 3 inputs, got {len(input_vals)}"
             )
 
+        static_bounds = params.get("static_args")
+        if (
+            float_bounds
+            and static_bounds is not None
+            and all(val is not None for val in static_bounds)
+        ):
+            # Literals carry float32 under default JAX settings; JAX sizes the
+            # sequence from the original Python scalars, so use those.
+            start_val, limit_val, delta_val = (
+                _const(val, tag)
+                for val, tag in zip(
+                    _normalize_args(static_bounds), ("start", "limit", "delta")
+                )
+            )
+
         start_val = _maybe_cast_value(ctx, start_val, range_enum, "arange_start")
         limit_val = _maybe_cast_value(ctx, limit_val, range_enum, "arange_limit")
         delta_val = _maybe_cast_value(ctx, delta_val, range_enum, "arange_delta")
@@ -699,17 +890,6 @@ class JnpArangePlugin(PrimitiveLeafPlugin):
             name_hint=ctx.fresh_name("arange_out"),
         )
         out_name = getattr(out_spec, "name", None) or ctx.fresh_name("arange_out")
-        range_output_name = (
-            out_name if range_enum == target_enum else ctx.fresh_name("arange_range")
-        )
-        result = builder.Range(
-            start_val,
-            limit_val,
-            delta_val,
-            _outputs=[range_output_name],
-        )
-        result.type = ir.TensorType(range_enum)
-
         length_hint: int | None = None
         if literal_args is not None:
             try:
@@ -734,6 +914,30 @@ class JnpArangePlugin(PrimitiveLeafPlugin):
                 tuple[int | ir.SymbolicDim | None | str, ...],
                 _with_ir_shape_dims(out_shape),
             )
+
+        if float_bounds:
+            range_enum = ir.DataType.INT64
+        range_output_name = (
+            out_name if range_enum == target_enum else ctx.fresh_name("arange_range")
+        )
+        if float_bounds:
+            result = _integer_sequence_from_float_bounds(
+                ctx,
+                start_val,
+                limit_val,
+                delta_val,
+                result_dtype,
+                range_output_name,
+                final_shape,
+            )
+        else:
+            result = builder.Range(
+                start_val,
+                limit_val,
+                delta_val,
+                _outputs=[range_output_name],
+            )
+            result.type = ir.TensorType(range_enum)
 
         _stamp_type_and_shape(result, final_shape)
         _ensure_value_metadata(ctx, result)
