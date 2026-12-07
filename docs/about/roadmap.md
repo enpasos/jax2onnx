@@ -18,6 +18,27 @@
   gaps.
 
 
+## Upcoming Version
+
+### **jax2onnx 0.19.3**
+
+* **Export `jnp.arange` for every integer dtype:** ONNX `Range` accepts only
+  `int16`, `int32`, `int64`, `float` and `double`. `jnp.arange` with `int8`,
+  `uint8`, `uint16`, `uint32` or `uint64` wrote a `Range` in that dtype, which
+  ONNX Runtime refuses to load. Such a sequence is now computed in `int64` and
+  cast, which wraps as in JAX. Reported and fixed in
+  [#326](https://github.com/enpasos/jax2onnx/pull/326).
+* **Keep the length and the values of an integer `jnp.arange`:** The bounds
+  were cast to the dtype before `Range`. With a non-integer bound, as in
+  `jnp.arange(3.5, dtype=jnp.int32)`, the model declared four elements and
+  returned three, which #326 fixed as well. With a bound outside the dtype, as
+  in `jnp.arange(40000, dtype=jnp.int16)`, it returned an empty array. The
+  export now takes the length from the original bounds and converts start and
+  step as JAX does: an integer bound wraps, a float bound saturates. JAX 0.8.1
+  computes some of these sequences differently, see
+  [Known Limitations](../user_guide/known_limitations.md#integer-arange-on-jax-081).
+
+
 ## Current Version
 
 ### **jax2onnx 0.19.2**

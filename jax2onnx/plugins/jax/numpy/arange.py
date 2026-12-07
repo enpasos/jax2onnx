@@ -39,8 +39,9 @@ _OPSET27_NATIVE_RANGE_DTYPES: Final[frozenset[np.dtype[Any]]] = frozenset(
 )
 
 
-# Integer dtypes accepted by ONNX ``Range``; other integer results are computed
-# in int64 and cast, which wraps like JAX's integer arithmetic.
+# Integer dtypes accepted by ONNX ``Range``. Other integer results, and results
+# with a bound that does not fit the dtype, are computed in int64 and cast,
+# which wraps like JAX's integer arithmetic.
 _NATIVE_RANGE_INT_DTYPES: Final[frozenset[np.dtype[Any]]] = frozenset(
     {
         np.dtype(np.int16),
@@ -48,6 +49,8 @@ _NATIVE_RANGE_INT_DTYPES: Final[frozenset[np.dtype[Any]]] = frozenset(
         np.dtype(np.int64),
     }
 )
+# Largest float64 below 2**63; a larger value has no defined Cast to int64.
+_INT64_CAST_MAX: Final[float] = float(np.nextafter(np.float64(2.0**63), 0.0))
 
 
 def _resolve_symbolic_dynamic_dim() -> Any | None:
@@ -230,6 +233,43 @@ def _determine_length(values: Sequence[float | int]) -> int | None:
     return int(arr.size)
 
 
+def _static_bounds(
+    invars: Sequence[Any],
+    static_args: Sequence[float | int | None] | None,
+) -> tuple[float | int | None, ...]:
+    """Return the bounds known at export time, ``None`` for traced ones.
+
+    A scalar passed to ``jnp.arange`` comes back as passed and takes precedence
+    over its traced literal, which is float32 under default JAX settings.
+    """
+    declared: Sequence[float | int | None] = (None,) * len(invars)
+    if static_args is not None and len(static_args) == len(invars):
+        declared = static_args
+    return tuple(
+        (
+            static
+            if static is not None
+            else _as_scalar(var) if isinstance(var, Literal) else None
+        )
+        for var, static in zip(invars, declared)
+    )
+
+
+def _fits_integer_dtype(
+    var: Any, static: float | int | None, dtype: np.dtype[Any]
+) -> bool:
+    """Whether converting this integer bound to ``dtype`` keeps its value."""
+    if static is not None:
+        info = np.iinfo(dtype)
+        return bool(info.min <= static <= info.max)
+    return bool(np.can_cast(np.dtype(var.aval.dtype), dtype, casting="safe"))
+
+
+def _wrapped_int64(value: float | int) -> int:
+    """Wrap a Python integer into the int64 range, like an ONNX ``Cast``."""
+    return (int(value) + 2**63) % 2**64 - 2**63
+
+
 def _maybe_cast_value(
     ctx: LoweringContextProtocol,
     value: ir.Value,
@@ -283,6 +323,8 @@ def _integer_sequence_from_float_bounds(
     start: ir.Value,
     limit: ir.Value,
     delta: ir.Value,
+    start_integer: ir.Value | None,
+    delta_integer: ir.Value | None,
     result_dtype: np.dtype[Any],
     output_name: str,
     final_shape: tuple[int | ir.SymbolicDim | None | str, ...],
@@ -291,9 +333,15 @@ def _integer_sequence_from_float_bounds(
 
     Mirrors ``jnp.arange`` for an integer dtype with non-integer bounds: the
     length ``ceil((limit - start) / delta)`` comes from the original bounds, and
-    ``start`` and ``delta`` are converted to the result dtype (saturating, then
-    truncating toward zero) before the arithmetic. Casting the bounds before
-    ``Range`` would instead truncate ``limit`` and shorten the sequence.
+    ``start`` and ``delta`` are converted to the result dtype before the
+    arithmetic. Casting the bounds before ``Range`` would instead truncate
+    ``limit`` and shorten the sequence.
+
+    JAX converts each bound by its own type. A float bound saturates and is
+    truncated toward zero. An integer bound wraps; ``start_integer`` and
+    ``delta_integer`` carry such a bound in its integer dtype and are ``None``
+    for a float bound. A float bound at or beyond 2**63 is clipped just below
+    it, where JAX saturates at the largest value of a 64-bit dtype.
     """
     builder = ctx.builder
     f64 = ir.DataType.DOUBLE
@@ -329,19 +377,25 @@ def _integer_sequence_from_float_bounds(
         scalar,
     )
 
-    def _to_int64(value: ir.Value, tag: str) -> ir.Value:
-        if result_dtype.itemsize < 8:
-            info = np.iinfo(result_dtype)
-            lo = ctx.bind_const_for_var(object(), np.asarray(info.min, np.float64))
-            hi = ctx.bind_const_for_var(object(), np.asarray(info.max, np.float64))
-            value = _emit_typed(
-                ctx,
-                builder.Clip(
-                    value, lo, hi, _outputs=[ctx.fresh_name(f"arange_{tag}_clip")]
-                ),
-                f64,
-                scalar,
-            )
+    def _to_int64(
+        value: ir.Value, integer_value: ir.Value | None, tag: str
+    ) -> ir.Value:
+        if integer_value is not None:
+            # The final Cast to the result dtype wraps this bound.
+            return _maybe_cast_value(ctx, integer_value, i64, f"arange_{tag}_i64")
+        info = np.iinfo(result_dtype)
+        lo = ctx.bind_const_for_var(object(), np.asarray(info.min, np.float64))
+        hi = ctx.bind_const_for_var(
+            object(), np.asarray(min(float(info.max), _INT64_CAST_MAX), np.float64)
+        )
+        value = _emit_typed(
+            ctx,
+            builder.Clip(
+                value, lo, hi, _outputs=[ctx.fresh_name(f"arange_{tag}_clip")]
+            ),
+            f64,
+            scalar,
+        )
         return _emit_typed(
             ctx,
             builder.Cast(
@@ -353,8 +407,8 @@ def _integer_sequence_from_float_bounds(
             scalar,
         )
 
-    start_i = _to_int64(start, "start")
-    delta_i = _to_int64(delta, "delta")
+    start_i = _to_int64(start, start_integer, "start")
+    delta_i = _to_int64(delta, delta_integer, "delta")
     zero = ctx.bind_const_for_var(object(), np.asarray(0, np.int64))
     one = ctx.bind_const_for_var(object(), np.asarray(1, np.int64))
     iota = _emit_typed(
@@ -391,7 +445,14 @@ def _with_ir_shape_dims(shape: Sequence[object]) -> tuple[object, ...]:
         {
             "component": "Range",
             "doc": "https://onnx.ai/onnx/operators/onnx__Range.html",
-        }
+        },
+        {"component": "Cast", "doc": "https://onnx.ai/onnx/operators/onnx__Cast.html"},
+        {"component": "Add", "doc": "https://onnx.ai/onnx/operators/onnx__Add.html"},
+        {"component": "Ceil", "doc": "https://onnx.ai/onnx/operators/onnx__Ceil.html"},
+        {"component": "Clip", "doc": "https://onnx.ai/onnx/operators/onnx__Clip.html"},
+        {"component": "Div", "doc": "https://onnx.ai/onnx/operators/onnx__Div.html"},
+        {"component": "Mul", "doc": "https://onnx.ai/onnx/operators/onnx__Mul.html"},
+        {"component": "Sub", "doc": "https://onnx.ai/onnx/operators/onnx__Sub.html"},
     ],
     since="0.5.2",
     context="primitives.jnp",
@@ -751,6 +812,18 @@ def _with_ir_shape_dims(shape: Sequence[object]) -> tuple[object, ...]:
             ),
         },
         {
+            "testcase": "arange_dynamic_stop_int16_wraps",
+            "callable": lambda stop: jnp.arange(stop, dtype=jnp.int16),
+            "input_values": [np.array(40000, dtype=np.int32)],
+            "expected_output_shapes": [(_DYNAMIC_DIM_LABEL,)],
+            "expected_output_dtypes": [np.int16],
+            "post_check_onnx_graph": EG(
+                ["Range:B -> Cast:B"],
+                symbols={"B": None},
+                no_unused_inputs=True,
+            ),
+        },
+        {
             "testcase": "arange_static_float_stop_int32_keeps_length",
             "callable": lambda: jnp.arange(3.5, dtype=jnp.int32),
             "input_values": [],
@@ -816,14 +889,24 @@ class JnpArangePlugin(PrimitiveLeafPlugin):
             and result_dtype in _OPSET27_NATIVE_RANGE_DTYPES
         )
         integer_result = np.issubdtype(result_dtype, np.integer)
-        float_bounds = integer_result and any(
+        statics = _static_bounds(eqn.invars, params.get("static_args"))
+        bound_is_float = tuple(
             np.issubdtype(np.dtype(var.aval.dtype), np.inexact) for var in eqn.invars
         )
+        float_bounds = integer_result and any(bound_is_float)
         if float_bounds:
             # Keep the bounds in float64 so the length follows the original
             # (non-integer) bounds; see _integer_sequence_from_float_bounds.
             range_dtype: np.dtype[Any] = np.dtype(np.float64)
-        elif integer_result and result_dtype not in _NATIVE_RANGE_INT_DTYPES:
+        elif integer_result and not (
+            result_dtype in _NATIVE_RANGE_INT_DTYPES
+            and all(
+                _fits_integer_dtype(var, static, result_dtype)
+                for var, static in zip(eqn.invars, statics)
+            )
+        ):
+            # Casting a bound that does not fit would change the length:
+            # jnp.arange(40000, dtype=int16) has 40000 elements that wrap.
             range_dtype = np.dtype(np.int64)
         elif result_dtype not in _OPSET27_NATIVE_RANGE_DTYPES or use_native_range_dtype:
             range_dtype = result_dtype
@@ -831,26 +914,44 @@ class JnpArangePlugin(PrimitiveLeafPlugin):
             range_dtype = np.dtype(np.float32)
         range_enum: ir.DataType = numpy_dtype_to_ir(range_dtype)
 
+        def _const(value: float | int, tag: str) -> ir.Value:
+            arr = np.asarray(value, dtype=range_dtype)
+            const_value: ir.Value = ctx.bind_const_for_var(object(), arr)
+            return const_value
+
+        def _int64_const(value: float | int) -> ir.Value:
+            const_value: ir.Value = ctx.bind_const_for_var(
+                object(), np.asarray(_wrapped_int64(value), dtype=np.int64)
+            )
+            return const_value
+
         literal_args: list[float | int] | None = []
         input_vals: list[ir.Value] = []
+        # With float_bounds: each integer bound in its own dtype, else None.
+        integer_vals: list[ir.Value | None] = []
         for idx, var in enumerate(eqn.invars):
-            val = ctx.get_value_for_var(
-                var,
-                name_hint=ctx.fresh_name("arange_arg"),
-            )
-            input_vals.append(
-                _maybe_cast_value(ctx, val, range_enum, f"arange_cast_{idx}")
-            )
+            static = statics[idx] if float_bounds else None
+            if static is not None:
+                # JAX sizes the sequence from the scalars it was given, so
+                # these replace the traced literals.
+                input_vals.append(_const(static, f"arg{idx}"))
+                integer_vals.append(
+                    None if bound_is_float[idx] else _int64_const(static)
+                )
+            else:
+                val = ctx.get_value_for_var(
+                    var,
+                    name_hint=ctx.fresh_name("arange_arg"),
+                )
+                input_vals.append(
+                    _maybe_cast_value(ctx, val, range_enum, f"arange_cast_{idx}")
+                )
+                integer_vals.append(None if bound_is_float[idx] else val)
             if literal_args is not None and isinstance(var, Literal):
                 literal_value = cast(float | int, np.asarray(var.val).item())
                 literal_args.append(literal_value)
             else:
                 literal_args = None
-
-        def _const(value: float | int, tag: str) -> ir.Value:
-            arr = np.asarray(value, dtype=range_dtype)
-            const_value: ir.Value = ctx.bind_const_for_var(object(), arr)
-            return const_value
 
         if len(input_vals) == 1:
             start_val = _const(0, "start")
@@ -866,20 +967,11 @@ class JnpArangePlugin(PrimitiveLeafPlugin):
                 f"jnp.arange lowering expects 1 to 3 inputs, got {len(input_vals)}"
             )
 
-        static_bounds = params.get("static_args")
-        if (
-            float_bounds
-            and static_bounds is not None
-            and all(val is not None for val in static_bounds)
-        ):
-            # Literals carry float32 under default JAX settings; JAX sizes the
-            # sequence from the original Python scalars, so use those.
-            start_val, limit_val, delta_val = (
-                _const(val, tag)
-                for val, tag in zip(
-                    _normalize_args(static_bounds), ("start", "limit", "delta")
-                )
-            )
+        start_integer: ir.Value | None = None
+        delta_integer: ir.Value | None = None
+        if float_bounds:
+            start_integer = integer_vals[0] if len(input_vals) >= 2 else _int64_const(0)
+            delta_integer = integer_vals[2] if len(input_vals) == 3 else _int64_const(1)
 
         start_val = _maybe_cast_value(ctx, start_val, range_enum, "arange_start")
         limit_val = _maybe_cast_value(ctx, limit_val, range_enum, "arange_limit")
@@ -926,6 +1018,8 @@ class JnpArangePlugin(PrimitiveLeafPlugin):
                 start_val,
                 limit_val,
                 delta_val,
+                start_integer,
+                delta_integer,
                 result_dtype,
                 range_output_name,
                 final_shape,
