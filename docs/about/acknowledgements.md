@@ -2,6 +2,8 @@
 
 ## Special Thanks
 
+✨ **[@yutomi7a](https://github.com/yutomi7a)** for finding and fixing an export bug in `jnp.arange` with integer dtypes ([#326](https://github.com/enpasos/jax2onnx/pull/326)).
+
 ✨ **[@danielkwalsh](https://github.com/danielkwalsh)** for finding and fixing a correctness bug in `jax.vmap` exports ([#318](https://github.com/enpasos/jax2onnx/pull/318)).
 
 ✨ **[@andife](https://github.com/andife)** for a thoughtful series of contributions strengthening export provenance, GitHub Actions security, and dependency maintenance.
@@ -27,7 +29,7 @@
 
 **Example contributions:** [@burakssen](https://github.com/burakssen), [@Cadynum](https://github.com/Cadynum), [@clementpoiret](https://github.com/clementpoiret), [@PVirie](https://github.com/PVirie), [@Artoriuz](https://github.com/Artoriuz)
 
-**Plugin contributions:** [@burakssen](https://github.com/burakssen), [@clementpoiret](https://github.com/clementpoiret), [@Clouder0](https://github.com/Clouder0), [@rakadam](https://github.com/rakadam), [@benmacadam64](https://github.com/benmacadam64), [@jakelee8](https://github.com/jakelee8), [@danielkwalsh](https://github.com/danielkwalsh)
+**Plugin contributions:** [@burakssen](https://github.com/burakssen), [@clementpoiret](https://github.com/clementpoiret), [@Clouder0](https://github.com/Clouder0), [@rakadam](https://github.com/rakadam), [@benmacadam64](https://github.com/benmacadam64), [@jakelee8](https://github.com/jakelee8), [@danielkwalsh](https://github.com/danielkwalsh), [@yutomi7a](https://github.com/yutomi7a)
 
 ## Community
 

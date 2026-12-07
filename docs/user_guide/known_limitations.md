@@ -477,6 +477,23 @@ therefore fall back to the explicit graph even in `"prefer_native"` mode. If a
 symbolic dimension may become zero at runtime, export with
 `normalization_mode="force_decomposed"`.
 
+### Integer arange on JAX 0.8.1
+
+For an integer `dtype`, the exported `jnp.arange` follows the rule that JAX
+uses from 0.8.2 on. The length comes from the original bounds, and the values
+are `start + step * i` with `start` and `step` converted to the dtype first: an
+integer bound wraps, a float bound saturates and is truncated toward zero.
+
+JAX 0.8.1, the minimum supported version, passes such a call to NumPy, which
+takes the step from the first two elements and rejects a bound outside the
+dtype. With JAX 0.8.1 installed, `jnp.arange(0.5, 4, 0.5, dtype=jnp.int32)` is
+`[0, 1, 2, 3, 4, 5, 6]` in JAX and seven zeros in the exported model, and
+`jnp.arange(-3, 3.5, dtype=jnp.uint8)` raises `OverflowError` in JAX while the
+model returns `[253, 254, 255, 0, 1, 2, 3]`.
+
+On every JAX version, NaN bounds and float bounds at or beyond 2^63 are not
+reproduced.
+
 ## Training Is Out of Scope
 
 `jax2onnx` exports ONNX artifacts for inference-style execution. It does not
