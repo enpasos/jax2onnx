@@ -37,6 +37,25 @@
   step as JAX does: an integer bound wraps, a float bound saturates. JAX 0.8.1
   computes some of these sequences differently, see
   [Known Limitations](../user_guide/known_limitations.md#integer-arange-on-jax-081).
+* **Export `jax.image.resize` with `cubic` and with antialias:** A cubic
+  resize was written as one `Resize` node on the original layout. ONNX Runtime
+  runs cubic `Resize` only on 2-D inputs or on 4-D inputs that keep the first
+  two axes, so an `(H, W, C)` image exported but failed to run. Where the
+  runtime accepted it, the border values differed from JAX by up to 0.1,
+  because `exclude_outside` was not set. `antialias=True` was rejected for
+  `linear` and `cubic`, even when upsampling, and `area` and `cubic-pytorch`
+  were limited to small tensors. Up to two resized axes are now moved last and
+  resized as `(1, C, H, W)`, with the `antialias` and `exclude_outside`
+  attributes that match JAX. Opsets that lack these attributes, three or more
+  resized axes, `area`, float64 inputs and precision overrides use one exact
+  `MatMul` per resized axis instead. The same layout fixes linear resizes that
+  the runtime refused, such as rank-1 inputs or resized leading axes.
+* **Pick the same pixels as JAX in a `nearest` `jax.image.resize`:** JAX
+  takes input pixel `floor((i + 0.5) * in / out)`. The `Resize` node rounded
+  ties down instead, and the opset 9 `Upsample` node used other coordinates,
+  so about a third of the size pairs returned shifted pixels, for example
+  `(4, 4) -> (6, 6)`. Each resized axis is now a `Gather` with the indices JAX
+  selects.
 
 
 ## Current Version
