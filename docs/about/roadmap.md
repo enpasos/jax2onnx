@@ -60,6 +60,11 @@
   so about a third of the size pairs returned shifted pixels, for example
   `(4, 4) -> (6, 6)`. Each resized axis is now a `Gather` with the indices JAX
   selects.
+* **Return a floating result for an integer image in `jax.image.resize`:** JAX
+  resizes integer and boolean images in floating point, as `float32` or, for
+  `int64` with x64 enabled, `float64`. Only `nearest` keeps the input dtype.
+  The export declared the input dtype instead, so its output type differed
+  from JAX.
 
 
 ## Current Version

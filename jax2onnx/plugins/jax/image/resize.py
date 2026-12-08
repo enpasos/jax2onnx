@@ -21,6 +21,7 @@ from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx._compat.jax import AbstractValue, JaxprEqn, ShapedArray
 from jax2onnx.plugins.jax.image._common import get_orig_impl, make_image_primitive
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
+from jax2onnx.plugins.jax.numpy._common import abstract_eval_via_jax
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -302,14 +303,10 @@ def _emit_separable_resize(
     method: str,
     antialias: bool,
     precision: object,
-    input_dtype: np.dtype[Any],
-    result_dtype: ir.DataType,
+    result_dtype: np.dtype[Any],
 ) -> ir.Value:
     """Apply JAX's per-axis weight matrices with one MatMul per resized axis."""
-    weight_dtype = (
-        input_dtype if np.issubdtype(input_dtype, np.floating) else np.dtype(np.float32)
-    )
-    work_dtype = numpy_dtype_to_ir(weight_dtype)
+    work_dtype = numpy_dtype_to_ir(result_dtype)
     value = cast_value_to_dtype(ctx, image, work_dtype, name_hint="resize_work")
     current = [int(dim) for dim in input_shape]
     value_shape = list(current)
@@ -325,7 +322,7 @@ def _emit_separable_resize(
             output_size=size_out,
             method=method,
             antialias=antialias,
-            dtype=weight_dtype,
+            dtype=result_dtype,
             precision=precision,
         )
         if after == 1:
@@ -359,7 +356,7 @@ def _emit_separable_resize(
 
     if value_shape != list(output_shape):
         value = _emit_reshape(ctx, value, output_shape, name_hint="resize_out")
-    return cast_value_to_dtype(ctx, value, result_dtype, name_hint="resize_result")
+    return value
 
 
 @register_native_primitive(
@@ -710,6 +707,56 @@ def _emit_separable_resize(
             "run_only_f64_variant": True,
         },
         {
+            "testcase": "resize_cubic_int32_image",
+            "callable": lambda x: jimage.resize(
+                x, (6, 6), method="cubic", antialias=False
+            ),
+            "input_values": [np.arange(16, dtype=np.int32).reshape(4, 4)],
+            "expected_output_shapes": [(6, 6)],
+            "expected_output_dtypes": [np.float32],
+            "post_check_onnx_graph": EG(
+                ["Cast:4x4 -> Reshape:1x1x4x4 -> Resize:1x1x6x6 -> Reshape:6x6"],
+                no_unused_inputs=True,
+            ),
+            "run_only_f32_variant": True,
+        },
+        {
+            "testcase": "resize_area_uint8_image",
+            "callable": lambda x: jimage.resize(
+                x, (2, 2, 3), method="area", antialias=True
+            ),
+            "input_values": [np.arange(48, dtype=np.uint8).reshape(4, 4, 3)],
+            "expected_output_shapes": [(2, 2, 3)],
+            "expected_output_dtypes": [np.float32],
+            "post_check_onnx_graph": EG(
+                ["Cast:4x4x3 -> Reshape:4x12 -> MatMul:2x12"],
+                no_unused_inputs=True,
+            ),
+            "run_only_f32_variant": True,
+        },
+        {
+            "testcase": "resize_int32_image_unchanged_shape",
+            "callable": lambda x: jimage.resize(x, (4, 4), method="linear"),
+            "input_values": [np.arange(16, dtype=np.int32).reshape(4, 4)],
+            "expected_output_shapes": [(4, 4)],
+            "expected_output_dtypes": [np.float32],
+            "post_check_onnx_graph": EG(["Cast:4x4"], no_unused_inputs=True),
+            "run_only_f32_variant": True,
+        },
+        {
+            "testcase": "resize_nearest_int32_image",
+            "callable": lambda x: jimage.resize(x, (6, 6), method="nearest"),
+            "input_values": [np.arange(16, dtype=np.int32).reshape(4, 4)],
+            "expected_output_shapes": [(6, 6)],
+            "expected_output_dtypes": [np.int32],
+            "post_check_onnx_graph": EG(
+                ["Gather:6x4 -> Gather:6x6"],
+                must_absent=["Cast"],
+                no_unused_inputs=True,
+            ),
+            "run_only_f32_variant": True,
+        },
+        {
             "testcase": "resize_compile_time_eval",
             "callable": lambda x: x
             + _resize_at_compile_time(np.arange(4.0, dtype=np.float32).reshape(2, 2)),
@@ -748,7 +795,8 @@ class ImageResizePlugin(PrimitiveLeafPlugin):
         *,
         shape: Sequence[int | np.integer],
         method: str | jimage.ResizeMethod = "linear",
-        **params: object,
+        antialias: bool = True,
+        precision: object = None,
     ) -> ShapedArray:
         if shape is None:
             raise TypeError("resize requires a target shape")
@@ -756,10 +804,13 @@ class ImageResizePlugin(PrimitiveLeafPlugin):
             out_shape = tuple(int(dim) for dim in shape)
         except TypeError as exc:  # pragma: no cover - defensive
             raise TypeError("resize shape must be a sequence of integers") from exc
-        dtype = getattr(image, "dtype", None)
-        if dtype is None:
-            raise TypeError("resize abstract value is missing dtype")
-        return ShapedArray(out_shape, dtype)
+        # JAX returns a floating dtype for integer and boolean images, except
+        # with nearest, and the width depends on the input and x64 setting.
+        jax_resize_impl = _jax_resize_impl()
+        return abstract_eval_via_jax(
+            lambda x: jax_resize_impl(x, out_shape, method, antialias, precision),
+            image,
+        )
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         image_var = eqn.invars[0]
@@ -795,18 +846,22 @@ class ImageResizePlugin(PrimitiveLeafPlugin):
         if all(shape[axis] >= input_shape[axis] for axis in resized_axes):
             antialias = False
 
+        result_dtype = np.dtype(out_var.aval.dtype)
+        result_ir_dtype = numpy_dtype_to_ir(result_dtype)
         if not resized_axes:
-            dtype = image_val.dtype
-            if dtype is None:
-                raise TypeError("resize operand is missing its dtype")
-            result = _emit(
-                ctx,
-                "Identity",
-                [image_val],
-                name_hint="resize_identity",
-                dtype=dtype,
-                shape=shape,
-            )
+            if image_val.dtype == result_ir_dtype:
+                result = _emit(
+                    ctx,
+                    "Identity",
+                    [image_val],
+                    name_hint="resize_identity",
+                    dtype=result_ir_dtype,
+                    shape=shape,
+                )
+            else:
+                result = cast_value_to_dtype(
+                    ctx, image_val, result_ir_dtype, name_hint="resize_promoted"
+                )
         elif method == "nearest":
             result = _emit_nearest_gather(
                 ctx,
@@ -819,13 +874,15 @@ class ImageResizePlugin(PrimitiveLeafPlugin):
             method != "area"
             and len(resized_axes) <= 2
             # ONNX Runtime has no float64 Resize kernel.
-            and image_val.dtype != ir.DataType.DOUBLE
+            and result_ir_dtype != ir.DataType.DOUBLE
             and opset >= (18 if antialias else 11)
             and precision in (None, jax.lax.Precision.DEFAULT)
         ):
             result = _emit_canonical_resize(
                 ctx,
-                image_val,
+                cast_value_to_dtype(
+                    ctx, image_val, result_ir_dtype, name_hint="resize_promoted"
+                ),
                 input_shape=input_shape,
                 output_shape=shape,
                 resized_axes=resized_axes,
@@ -842,8 +899,7 @@ class ImageResizePlugin(PrimitiveLeafPlugin):
                 method=method,
                 antialias=antialias,
                 precision=precision,
-                input_dtype=np.dtype(image_var.aval.dtype),
-                result_dtype=numpy_dtype_to_ir(out_var.aval.dtype),
+                result_dtype=result_dtype,
             )
         ctx.bind_value_for_var(out_var, result)
 
