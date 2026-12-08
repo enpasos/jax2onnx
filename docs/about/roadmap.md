@@ -50,6 +50,10 @@
   resized axes, `area`, float64 inputs and precision overrides use one exact
   `MatMul` per resized axis instead. The same layout fixes linear resizes that
   the runtime refused, such as rank-1 inputs or resized leading axes.
+* **Evaluate `jax.image.resize` at conversion time:** Under
+  `jax.ensure_compile_time_eval()`, the call failed with `Original
+  implementation for jax.image.resize not captured`, because the original
+  function was stored under a different name than the one read back.
 * **Pick the same pixels as JAX in a `nearest` `jax.image.resize`:** JAX
   takes input pixel `floor((i + 0.5) * in / out)`. The `Resize` node rounded
   ties down instead, and the opset 9 `Upsample` node used other coordinates,

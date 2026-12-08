@@ -28,6 +28,13 @@ from jax2onnx.plugins.plugin_system import (
 
 
 _RESIZE_PRIM: Final = make_image_primitive("jax.image.resize")
+
+
+def _resize_at_compile_time(image: np.ndarray) -> jax.Array:
+    with jax.ensure_compile_time_eval():
+        return jimage.resize(image, (3, 3), method="linear", antialias=True)
+
+
 _CUBIC_ATTRS: Final[dict[str, object]] = {
     "mode": "cubic",
     "coordinate_transformation_mode": "half_pixel",
@@ -703,6 +710,14 @@ def _emit_separable_resize(
             "run_only_f64_variant": True,
         },
         {
+            "testcase": "resize_compile_time_eval",
+            "callable": lambda x: x
+            + _resize_at_compile_time(np.arange(4.0, dtype=np.float32).reshape(2, 2)),
+            "input_shapes": [(3, 3)],
+            "expected_output_shapes": [(3, 3)],
+            "run_only_f32_variant": True,
+        },
+        {
             "testcase": "resize_linear_antialias_opset17",
             "callable": lambda x: jimage.resize(
                 x, (5, 5), method="linear", antialias=True
@@ -834,7 +849,8 @@ class ImageResizePlugin(PrimitiveLeafPlugin):
 
     @classmethod
     def binding_specs(cls) -> list[AssignSpec | MonkeyPatchSpec]:
-        storage_slot = f"__orig_impl__{cls._FUNC_NAME}"
+        # get_orig_impl reads "<store_attr>_<func_name>".
+        storage_slot = f"__orig_impl___{cls._FUNC_NAME}"
 
         def _make_value(
             orig: Callable[..., jax.Array] | None,
