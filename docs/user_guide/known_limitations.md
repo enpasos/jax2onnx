@@ -24,6 +24,28 @@ Not every JAX shape-polymorphic expression can necessarily be represented
 directly in ONNX. For validation and debugging, prefer starting with concrete
 input shapes and then introducing symbolic dimensions where needed.
 
+### Resizing an axis of unknown size
+
+`jax.image.resize` accepts symbolic dimensions in the input and in the target
+shape. An axis that keeps its size may be unknown at export for every method.
+
+An axis that is resized may have an unknown input size or an unknown target
+size under these conditions:
+
+- `nearest` needs opset 11 or later when the target size is unknown.
+- `linear`, `cubic` and `cubic-pytorch` need opset 11 or later, at most two
+  resized axes, and a result that is not float64, because ONNX Runtime has no
+  float64 `Resize`.
+- With `antialias=True`, which is the default, these three methods need opset
+  18 or later. This does not apply when the target is provably at least as
+  large as the input, as in `2 * x.shape[1]`, because antialias only acts on
+  an axis that shrinks.
+- `area`, `lanczos3` and `lanczos5` need static sizes on the resized axes. The
+  export computes their weights with JAX from these sizes.
+
+In the other cases the export raises `NotImplementedError` and names the
+reason.
+
 ## Inference Behavior
 
 The exported ONNX model represents the traced callable behavior.
