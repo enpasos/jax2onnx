@@ -63,7 +63,7 @@ def test_dynamic_arange_bfloat16_opset27_range_is_graph_output() -> None:
     assert model.graph.output[0].type.tensor_type.elem_type == TensorProto.BFLOAT16
 
 
-def test_resize_area_static_exact_matrix_path() -> None:
+def test_resize_area_applies_one_matrix_per_axis() -> None:
     model = to_onnx(
         lambda x: jimage.resize(x, (2, 2), method="area", antialias=False),
         [jax.ShapeDtypeStruct((4, 4), np.float32)],
@@ -71,13 +71,13 @@ def test_resize_area_static_exact_matrix_path() -> None:
     )
 
     onnx.checker.check_model(model)
-    assert _node_types(model) == ["Reshape", "MatMul", "Reshape"]
+    assert _node_types(model) == ["MatMul", "MatMul"]
     assert tuple(
         dim.dim_value for dim in model.graph.output[0].type.tensor_type.shape.dim
     ) == (2, 2)
 
 
-def test_resize_cubic_pytorch_static_exact_matrix_path() -> None:
+def test_resize_cubic_pytorch_uses_nchw_resize() -> None:
     model = to_onnx(
         lambda x: jimage.resize(x, (3, 5), method="cubic-pytorch", antialias=False),
         [jax.ShapeDtypeStruct((2, 2), np.float32)],
@@ -85,7 +85,7 @@ def test_resize_cubic_pytorch_static_exact_matrix_path() -> None:
     )
 
     onnx.checker.check_model(model)
-    assert _node_types(model) == ["Reshape", "MatMul", "Reshape"]
+    assert _node_types(model) == ["Reshape", "Resize", "Reshape"]
     assert tuple(
         dim.dim_value for dim in model.graph.output[0].type.tensor_type.shape.dim
     ) == (3, 5)
