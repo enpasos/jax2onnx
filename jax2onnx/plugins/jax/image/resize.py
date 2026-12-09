@@ -20,12 +20,13 @@ from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx._compat.jax import AbstractValue, JaxprEqn, ShapedArray
 from jax2onnx.plugins.jax.image._common import get_orig_impl, make_image_primitive
-from jax2onnx.plugins.jax.lax._index_utils import _const_i64
+from jax2onnx.plugins.jax.lax._index_utils import _const_i64, _lower_i64_vector
 from jax2onnx.plugins.jax.numpy._common import abstract_eval_via_jax
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
 )
+from jax2onnx.utils.shape_poly import dim_expr_constant_value
 
 
 _RESIZE_PRIM: Final = make_image_primitive("jax.image.resize")
@@ -125,34 +126,178 @@ def _compute_axis_resize_weights(
     )
 
 
-def _emit(
+# A size is a plain int when it is known at export and a symbolic dimension
+# otherwise.
+DimLike = Any
+# One entry of a shape vector: a known size, the runtime size of a value along
+# an axis, or a symbolic dimension.
+ShapeEntry = Any
+
+
+def _export_sizes(dims: Sequence[object]) -> tuple[DimLike, ...]:
+    """Return ints for the sizes known at export and keep symbolic dimensions."""
+    sizes: list[DimLike] = []
+    for dim in dims:
+        constant = dim_expr_constant_value(dim)
+        sizes.append(dim if constant is None else constant)
+    return tuple(sizes)
+
+
+def _all_known(dims: Sequence[DimLike]) -> bool:
+    return all(isinstance(dim, int) for dim in dims)
+
+
+def _same_size(size_in: DimLike, size_out: DimLike) -> bool:
+    """Whether JAX leaves the axis untouched: both sizes are provably equal."""
+    try:
+        return bool(size_in == size_out)
+    except Exception:  # an undecidable symbolic comparison
+        return False
+
+
+def _may_shrink(size_in: DimLike, size_out: DimLike) -> bool:
+    """Whether the axis can be downsampled, which is where antialias applies."""
+    try:
+        return not bool(size_out >= size_in)
+    except Exception:  # undecidable until the model runs
+        return True
+
+
+def _new_value(
     ctx: LoweringContextProtocol,
-    op_type: str,
-    inputs: Sequence[ir.Value],
-    attributes: dict[str, Any] | None = None,
-    *,
     name_hint: str,
     dtype: ir.DataType,
-    shape: Sequence[int],
+    shape: Sequence[DimLike],
 ) -> ir.Value:
+    """Allocate the output of a node, typed and shaped for ``ctx.builder.op``."""
     output = ir.Value(name=ctx.fresh_name(name_hint), type=ir.TensorType(dtype))
     _stamp_type_and_shape(output, tuple(shape))
-    return ctx.builder.op(op_type, list(inputs), attributes, output=output)
+    return output
+
+
+class _ShapeVectors:
+    """Build INT64 shape vectors whose entries may be unknown at export."""
+
+    def __init__(self, ctx: LoweringContextProtocol) -> None:
+        self._ctx = ctx
+        self._shapes: dict[int, ir.Value] = {}
+
+    def _shape_of(self, value: ir.Value) -> ir.Value:
+        shape = self._shapes.get(id(value))
+        if shape is None:
+            if value.shape is None:
+                raise TypeError("resize operand is missing its shape")
+            shape = self._ctx.builder.op(
+                "Shape",
+                [value],
+                output=_new_value(
+                    self._ctx,
+                    "resize_runtime_shape",
+                    ir.DataType.INT64,
+                    [len(value.shape)],
+                ),
+            )
+            self._shapes[id(value)] = shape
+        return shape
+
+    def build(
+        self, entries: Sequence[ShapeEntry], name_hint: str, *, infer: bool = False
+    ) -> ir.Value:
+        """Return the vector for ``entries``.
+
+        An entry is a known size, a ``(value, axis)`` pair for the runtime size
+        of ``value`` along ``axis``, or a symbolic dimension. With ``infer``, a
+        single unknown entry is left to ``Reshape`` as ``-1``.
+        """
+        ctx = self._ctx
+        unknown = [entry for entry in entries if not isinstance(entry, int)]
+        if infer and len(unknown) == 1:
+            entries = [entry if isinstance(entry, int) else -1 for entry in entries]
+            unknown = []
+        if not unknown:
+            return _const_i64(ctx, np.asarray(entries, dtype=np.int64), name_hint)
+
+        parts: list[ir.Value] = []
+        known_run: list[int] = []
+        axes_run: list[int] = []
+        axes_source: ir.Value | None = None
+
+        def flush() -> None:
+            nonlocal axes_source
+            if known_run:
+                parts.append(
+                    _const_i64(
+                        ctx, np.asarray(known_run, dtype=np.int64), f"{name_hint}_known"
+                    )
+                )
+                known_run.clear()
+            if axes_source is not None:
+                parts.append(
+                    ctx.builder.op(
+                        "Gather",
+                        [
+                            self._shape_of(axes_source),
+                            _const_i64(
+                                ctx,
+                                np.asarray(axes_run, dtype=np.int64),
+                                f"{name_hint}_axes",
+                            ),
+                        ],
+                        {"axis": 0},
+                        output=_new_value(
+                            ctx,
+                            f"{name_hint}_runtime",
+                            ir.DataType.INT64,
+                            [len(axes_run)],
+                        ),
+                    )
+                )
+                axes_run.clear()
+                axes_source = None
+
+        for entry in entries:
+            if isinstance(entry, int):
+                if axes_source is not None:
+                    flush()
+                known_run.append(entry)
+            elif isinstance(entry, tuple):
+                source, axis = entry
+                if known_run or (axes_source is not None and axes_source is not source):
+                    flush()
+                axes_source = source
+                axes_run.append(int(axis))
+            else:
+                flush()
+                parts.append(_lower_i64_vector(ctx, [entry], f"{name_hint}_symbolic"))
+        flush()
+
+        if len(parts) == 1:
+            return parts[0]
+        return ctx.builder.op(
+            "Concat",
+            parts,
+            {"axis": 0},
+            output=_new_value(ctx, name_hint, ir.DataType.INT64, [len(entries)]),
+        )
 
 
 def _emit_reshape(
     ctx: LoweringContextProtocol,
     value: ir.Value,
-    shape: Sequence[int],
+    shape: Sequence[DimLike],
+    target: ir.Value | None = None,
     *,
     name_hint: str,
 ) -> ir.Value:
-    target = _const_i64(ctx, np.asarray(shape, dtype=np.int64), f"{name_hint}_shape")
+    if target is None:
+        target = _const_i64(
+            ctx, np.asarray(shape, dtype=np.int64), f"{name_hint}_shape"
+        )
     dtype = value.dtype
     if dtype is None:
         raise TypeError("resize reshape operand is missing its dtype")
-    return _emit(
-        ctx, "Reshape", [value, target], name_hint=name_hint, dtype=dtype, shape=shape
+    return ctx.builder.op(
+        "Reshape", [value, target], output=_new_value(ctx, name_hint, dtype, shape)
     )
 
 
@@ -180,16 +325,20 @@ def _emit_canonical_resize(
     ctx: LoweringContextProtocol,
     image: ir.Value,
     *,
-    input_shape: Sequence[int],
-    output_shape: Sequence[int],
+    input_shape: Sequence[DimLike],
+    output_shape: Sequence[DimLike],
     resized_axes: Sequence[int],
     method: str,
     antialias: bool,
 ) -> ir.Value:
-    """Resize through ``(1, C, H, W)`` with only ``H`` and ``W`` resized.
+    """Resize through ``(N, C, H, W)`` with only ``H`` and ``W`` resized.
 
     ONNX Runtime implements cubic Resize, and linear Resize for several layouts,
-    only for 2-D inputs or this layout.
+    only for 2-D inputs or this layout. The kept axes are folded into ``C``.
+
+    Its optimizer moves a Transpose that feeds Resize directly behind it. That
+    restores the original layout, which the kernel may reject, so a Reshape
+    always separates the two.
     """
     dtype = image.dtype
     if dtype is None:
@@ -197,29 +346,55 @@ def _emit_canonical_resize(
     rank = len(input_shape)
     kept_axes = [axis for axis in range(rank) if axis not in resized_axes]
     perm = [*kept_axes, *resized_axes]
+    kept = [input_shape[axis] for axis in kept_axes]
     spatial_in = [input_shape[axis] for axis in resized_axes]
     spatial_out = [output_shape[axis] for axis in resized_axes]
-    if len(resized_axes) == 1:
-        spatial_in, spatial_out = [1, *spatial_in], [1, *spatial_out]
-    folded = int(np.prod([input_shape[axis] for axis in kept_axes], dtype=np.int64))
-    transposed_in = [input_shape[axis] for axis in perm]
-    transposed_out = [output_shape[axis] for axis in perm]
-    canonical_in = [1, folded, *spatial_in]
-    canonical_out = [1, folded, *spatial_out]
+    shapes = _ShapeVectors(ctx)
+
+    # A kept axis of size 1 holds nothing to reorder, so only the other axes
+    # decide whether the data has to be transposed.
+    moved = [axis for axis in perm if axis in resized_axes or input_shape[axis] != 1]
+    transpose = moved != sorted(moved)
+    layout_axes = perm if transpose else list(range(rank))
+    layout_in = [input_shape[axis] for axis in layout_axes]
+    layout_out = [output_shape[axis] for axis in layout_axes]
+
+    if perm == [0, 1, 2, 3] and len(resized_axes) == 2:
+        # Already (N, C, H, W).
+        canonical_in, canonical_out = layout_in, layout_out
+    else:
+        # A folded size unknown at export is left to Reshape as -1.
+        folded = int(np.prod(kept, dtype=np.int64)) if _all_known(kept) else None
+        pad = [1] * (2 - len(resized_axes))
+        lead = [1, folded]
+        if transpose and layout_in == [*lead, *pad, *spatial_in]:
+            # (1, C, H, W) needs no Reshape, so C becomes N to keep one.
+            lead = [folded, 1]
+        canonical_in = [*lead, *pad, *spatial_in]
+        canonical_out = [*lead, *pad, *spatial_out]
 
     value = image
-    if perm != list(range(rank)):
-        value = _emit(
-            ctx,
+    if transpose:
+        value = ctx.builder.op(
             "Transpose",
             [value],
-            {"perm": perm},
-            name_hint="resize_spatial_last",
-            dtype=dtype,
-            shape=transposed_in,
+            {"perm": ir.AttrInt64s("perm", perm)},
+            output=_new_value(ctx, "resize_spatial_last", dtype, layout_in),
         )
-    if transposed_in != canonical_in:
-        value = _emit_reshape(ctx, value, canonical_in, name_hint="resize_nchw")
+    if layout_in != canonical_in:
+        target = shapes.build(
+            [
+                *(-1 if size is None else size for size in canonical_in[:2]),
+                *canonical_in[2 : 4 - len(resized_axes)],
+                *(
+                    size if isinstance(size, int) else (image, axis)
+                    for axis, size in zip(resized_axes, spatial_in)
+                ),
+            ],
+            "resize_nchw_shape",
+            infer=None not in canonical_in,
+        )
+        value = _emit_reshape(ctx, value, canonical_in, target, name_hint="resize_nchw")
 
     empty_f32: npt.NDArray[np.float32] = np.asarray([], dtype=np.float32)
     roi = ctx.builder.add_initializer_from_array(
@@ -228,67 +403,186 @@ def _emit_canonical_resize(
     scales = ctx.builder.add_initializer_from_array(
         name=ctx.fresh_name("resize_scales"), array=empty_f32
     )
-    sizes = _const_i64(ctx, np.asarray(canonical_out, dtype=np.int64), "resize_sizes")
-    value = _emit(
-        ctx,
+    sizes = shapes.build(
+        [
+            *(
+                size if isinstance(size, int) else (value, axis)
+                for axis, size in enumerate(canonical_in[:2])
+            ),
+            *canonical_out[2:],
+        ],
+        "resize_sizes",
+    )
+    value = ctx.builder.op(
         "Resize",
         [value, roi, scales, sizes],
         _resize_attributes(method, antialias),
-        name_hint="resize_out",
-        dtype=dtype,
-        shape=canonical_out,
+        output=_new_value(ctx, "resize_out", dtype, canonical_out),
     )
 
-    if transposed_out != canonical_out:
-        value = _emit_reshape(ctx, value, transposed_out, name_hint="resize_unfolded")
-    if perm != list(range(rank)):
-        value = _emit(
-            ctx,
+    if layout_out != canonical_out:
+        target = shapes.build(
+            [
+                (
+                    output_shape[axis]
+                    if axis in resized_axes or isinstance(input_shape[axis], int)
+                    else (image, axis)
+                )
+                for axis in layout_axes
+            ],
+            "resize_unfolded_shape",
+            infer=True,
+        )
+        value = _emit_reshape(
+            ctx, value, layout_out, target, name_hint="resize_unfolded"
+        )
+    if transpose:
+        value = ctx.builder.op(
             "Transpose",
             [value],
-            {"perm": [int(axis) for axis in np.argsort(perm)]},
-            name_hint="resize_restored",
-            dtype=dtype,
-            shape=output_shape,
+            {"perm": ir.AttrInt64s("perm", [int(axis) for axis in np.argsort(perm)])},
+            output=_new_value(ctx, "resize_restored", dtype, output_shape),
         )
     return value
+
+
+def _emit_runtime_nearest_indices(
+    ctx: LoweringContextProtocol,
+    value: ir.Value,
+    *,
+    axis: int,
+    size_in: DimLike,
+    size_out: DimLike,
+    shapes: _ShapeVectors,
+) -> ir.Value:
+    """Compute JAX's float32 ``floor((i + 0.5) * in / out)`` in the graph."""
+    f32 = ir.DataType.FLOAT
+
+    def as_f32(size: DimLike, source: ShapeEntry, name_hint: str) -> ir.Value:
+        if isinstance(size, int):
+            known: npt.NDArray[np.float32] = np.asarray([size], dtype=np.float32)
+            return ctx.builder.add_initializer_from_array(
+                name=ctx.fresh_name(name_hint), array=known
+            )
+        return ctx.builder.op(
+            "Cast",
+            [shapes.build([source], f"{name_hint}_i64")],
+            {"to": int(f32.value)},
+            output=_new_value(ctx, name_hint, f32, [1]),
+        )
+
+    if isinstance(size_out, int):
+        half_steps: npt.NDArray[np.float32] = np.arange(
+            size_out, dtype=np.float32
+        ) + np.float32(0.5)
+        centres = ctx.builder.add_initializer_from_array(
+            name=ctx.fresh_name("resize_nearest_centres"), array=half_steps
+        )
+    else:
+        limit = ctx.builder.op(
+            "Gather",
+            [
+                shapes.build([size_out], "resize_nearest_size"),
+                _const_i64(ctx, np.asarray(0, dtype=np.int64), "resize_nearest_first"),
+            ],
+            {"axis": 0},
+            output=_new_value(ctx, "resize_nearest_limit", ir.DataType.INT64, []),
+        )
+        steps = ctx.builder.op(
+            "Range",
+            [
+                _const_i64(ctx, np.asarray(0, dtype=np.int64), "resize_nearest_start"),
+                limit,
+                _const_i64(ctx, np.asarray(1, dtype=np.int64), "resize_nearest_step"),
+            ],
+            output=_new_value(
+                ctx, "resize_nearest_steps", ir.DataType.INT64, [size_out]
+            ),
+        )
+        steps = ctx.builder.op(
+            "Cast",
+            [steps],
+            {"to": int(f32.value)},
+            output=_new_value(ctx, "resize_nearest_steps_f32", f32, [size_out]),
+        )
+        half: npt.NDArray[np.float32] = np.asarray(0.5, dtype=np.float32)
+        centres = ctx.builder.op(
+            "Add",
+            [
+                steps,
+                ctx.builder.add_initializer_from_array(
+                    name=ctx.fresh_name("resize_nearest_half"), array=half
+                ),
+            ],
+            output=_new_value(ctx, "resize_nearest_centres", f32, [size_out]),
+        )
+
+    positions = ctx.builder.op(
+        "Mul",
+        [centres, as_f32(size_in, (value, axis), "resize_nearest_size_in")],
+        output=_new_value(ctx, "resize_nearest_scaled", f32, [size_out]),
+    )
+    positions = ctx.builder.op(
+        "Div",
+        [positions, as_f32(size_out, size_out, "resize_nearest_size_out")],
+        output=_new_value(ctx, "resize_nearest_positions", f32, [size_out]),
+    )
+    positions = ctx.builder.op(
+        "Floor",
+        [positions],
+        output=_new_value(ctx, "resize_nearest_floor", f32, [size_out]),
+    )
+    return ctx.builder.op(
+        "Cast",
+        [positions],
+        {"to": int(ir.DataType.INT64.value)},
+        output=_new_value(ctx, "resize_nearest_indices", ir.DataType.INT64, [size_out]),
+    )
 
 
 def _emit_nearest_gather(
     ctx: LoweringContextProtocol,
     image: ir.Value,
     *,
-    input_shape: Sequence[int],
-    output_shape: Sequence[int],
+    input_shape: Sequence[DimLike],
+    output_shape: Sequence[DimLike],
     resized_axes: Sequence[int],
 ) -> ir.Value:
     """Select JAX's nearest source index along each resized axis.
 
     Resize and Upsample round the sample position themselves and disagree with
-    JAX's float32 ``floor((i + 0.5) * in / out)`` on some sizes, so the indices
-    are taken from JAX instead.
+    JAX's float32 ``floor((i + 0.5) * in / out)`` on some sizes. The indices of
+    an axis with known sizes are taken from JAX; otherwise the graph computes
+    the same float32 expression.
     """
     dtype = image.dtype
     if dtype is None:
         raise TypeError("resize operand is missing its dtype")
     jax_resize_impl = _jax_resize_impl()
-    current = [int(dim) for dim in input_shape]
+    shapes = _ShapeVectors(ctx)
+    current = list(input_shape)
     value = image
     for axis in resized_axes:
         size_in, size_out = current[axis], output_shape[axis]
-        positions: npt.NDArray[np.float32] = np.arange(size_in, dtype=np.float32)
-        indices = np.asarray(
-            jax_resize_impl(positions, (size_out,), "nearest", False, None)
-        ).astype(np.int64)
+        if isinstance(size_in, int) and isinstance(size_out, int):
+            positions: npt.NDArray[np.float32] = np.arange(size_in, dtype=np.float32)
+            indices = _const_i64(
+                ctx,
+                np.asarray(
+                    jax_resize_impl(positions, (size_out,), "nearest", False, None)
+                ).astype(np.int64),
+                "resize_nearest_indices",
+            )
+        else:
+            indices = _emit_runtime_nearest_indices(
+                ctx, value, axis=axis, size_in=size_in, size_out=size_out, shapes=shapes
+            )
         current[axis] = size_out
-        value = _emit(
-            ctx,
+        value = ctx.builder.op(
             "Gather",
-            [value, _const_i64(ctx, indices, "resize_nearest_indices")],
+            [value, indices],
             {"axis": axis},
-            name_hint="resize_nearest",
-            dtype=dtype,
-            shape=current,
+            output=_new_value(ctx, "resize_nearest", dtype, current),
         )
     return value
 
@@ -297,26 +591,30 @@ def _emit_separable_resize(
     ctx: LoweringContextProtocol,
     image: ir.Value,
     *,
-    input_shape: Sequence[int],
-    output_shape: Sequence[int],
+    input_shape: Sequence[DimLike],
+    output_shape: Sequence[DimLike],
     resized_axes: Sequence[int],
     method: str,
     antialias: bool,
     precision: object,
     result_dtype: np.dtype[Any],
 ) -> ir.Value:
-    """Apply JAX's per-axis weight matrices with one MatMul per resized axis."""
+    """Apply JAX's per-axis weight matrices with one MatMul per resized axis.
+
+    The sizes of the resized axes must be known at export, because JAX computes
+    the weights from them.
+    """
     work_dtype = numpy_dtype_to_ir(result_dtype)
     value = cast_value_to_dtype(ctx, image, work_dtype, name_hint="resize_work")
-    current = [int(dim) for dim in input_shape]
+    current = list(input_shape)
     value_shape = list(current)
+    rank = len(current)
+    static = _all_known(current)
     # Shrinking axes first keeps the intermediate tensors small.
     for axis in sorted(
         resized_axes, key=lambda axis: output_shape[axis] / input_shape[axis]
     ):
         size_in, size_out = current[axis], output_shape[axis]
-        before = int(np.prod(current[:axis], dtype=np.int64))
-        after = int(np.prod(current[axis + 1 :], dtype=np.int64))
         weights = _compute_axis_resize_weights(
             input_size=size_in,
             output_size=size_out,
@@ -325,33 +623,64 @@ def _emit_separable_resize(
             dtype=result_dtype,
             precision=precision,
         )
-        if after == 1:
-            operand_shape = [before, size_in]
-            result_shape = [before, size_out]
+        resized = [*current[:axis], size_out, *current[axis + 1 :]]
+        swap: list[int] | None = None
+        if not static:
+            # Without known sizes the other axes cannot be folded away, so the
+            # axis is moved next to the end, where MatMul broadcasts over them.
+            weights_first = axis == rank - 2
+            if axis < rank - 2:
+                swap = list(range(rank))
+                swap[axis], swap[-1] = swap[-1], swap[axis]
+                operand_shape = [current[index] for index in swap]
+                result_shape = [resized[index] for index in swap]
+                value = ctx.builder.op(
+                    "Transpose",
+                    [value],
+                    {"perm": ir.AttrInt64s("perm", swap)},
+                    output=_new_value(
+                        ctx, "resize_axis_last", work_dtype, operand_shape
+                    ),
+                )
+            else:
+                operand_shape, result_shape = list(current), resized
         else:
-            # (out, in) @ (before, in, after) broadcasts over ``before``, so the
-            # axis is contracted in place without a Transpose.
+            before = int(np.prod(current[:axis], dtype=np.int64))
+            after = int(np.prod(current[axis + 1 :], dtype=np.int64))
+            weights_first = after != 1
+            if after == 1:
+                operand_shape = [before, size_in]
+                result_shape = [before, size_out]
+            else:
+                # (out, in) @ (before, in, after) broadcasts over ``before``, so
+                # the axis is contracted in place without a Transpose.
+                outer = [] if before == 1 else [before]
+                operand_shape = [*outer, size_in, after]
+                result_shape = [*outer, size_out, after]
+            if value_shape != operand_shape:
+                value = _emit_reshape(
+                    ctx, value, operand_shape, name_hint="resize_axis_view"
+                )
+        if weights_first:
             weights = weights.T
-            outer = [] if before == 1 else [before]
-            operand_shape = [*outer, size_in, after]
-            result_shape = [*outer, size_out, after]
-        if value_shape != operand_shape:
-            value = _emit_reshape(
-                ctx, value, operand_shape, name_hint="resize_axis_view"
-            )
         weights_value = ctx.builder.add_initializer_from_array(
             name=ctx.fresh_name("resize_weights"), array=weights
         )
-        operands = [value, weights_value] if after == 1 else [weights_value, value]
-        value = _emit(
-            ctx,
+        operands = [weights_value, value] if weights_first else [value, weights_value]
+        value = ctx.builder.op(
             "MatMul",
             operands,
-            name_hint="resize_axis_out",
-            dtype=work_dtype,
-            shape=result_shape,
+            output=_new_value(ctx, "resize_axis_out", work_dtype, result_shape),
         )
-        current[axis] = size_out
+        if swap is not None:
+            value = ctx.builder.op(
+                "Transpose",
+                [value],
+                {"perm": ir.AttrInt64s("perm", swap)},
+                output=_new_value(ctx, "resize_axis_restored", work_dtype, resized),
+            )
+            result_shape = resized
+        current = resized
         value_shape = result_shape
 
     if value_shape != list(output_shape):
@@ -588,6 +917,82 @@ def _emit_separable_resize(
             "run_only_f32_variant": True,
         },
         {
+            "testcase": "resize_cubic_nhwc_single_image_downsample",
+            "callable": lambda x: jimage.resize(
+                x, (1, 5, 5, 3), method="cubic", antialias=False
+            ),
+            "input_shapes": [(1, 8, 8, 3)],
+            "expected_output_shapes": [(1, 5, 5, 3)],
+            "post_check_onnx_graph": EG(
+                [
+                    "Transpose:1x3x8x8 -> Reshape:3x1x8x8 -> Resize:3x1x5x5 -> "
+                    "Reshape:1x3x5x5 -> Transpose:1x5x5x3"
+                ],
+                no_unused_inputs=True,
+            ),
+            "run_only_f32_variant": True,
+        },
+        {
+            "testcase": "resize_cubic_nhwc_single_channel_downsample",
+            "callable": lambda x: jimage.resize(
+                x, (1, 5, 5, 1), method="cubic", antialias=False
+            ),
+            "input_shapes": [(1, 8, 8, 1)],
+            "expected_output_shapes": [(1, 5, 5, 1)],
+            "post_check_onnx_graph": EG(
+                ["Reshape:1x1x8x8 -> Resize:1x1x5x5 -> Reshape:1x5x5x1"],
+                must_absent=["Transpose"],
+                no_unused_inputs=True,
+            ),
+            "run_only_f32_variant": True,
+        },
+        {
+            "testcase": "resize_cubic_nchw_batch_downsample",
+            "callable": lambda x: jimage.resize(
+                x, (2, 8, 3, 3), method="cubic", antialias=False
+            ),
+            "input_shapes": [(2, 8, 4, 4)],
+            "expected_output_shapes": [(2, 8, 3, 3)],
+            "post_check_onnx_graph": EG(
+                ["Resize:2x8x3x3"],
+                must_absent=["Transpose", "Reshape"],
+                no_unused_inputs=True,
+            ),
+            "run_only_f32_variant": True,
+        },
+        {
+            "testcase": "resize_cubic_unit_axes_around_resized_axis",
+            "callable": lambda x: jimage.resize(
+                x, (1, 5, 4, 1), method="cubic", antialias=False
+            ),
+            "input_shapes": [(1, 9, 4, 1)],
+            "expected_output_shapes": [(1, 5, 4, 1)],
+            "post_check_onnx_graph": EG(
+                [
+                    "Transpose:1x4x1x9 -> Reshape:4x1x1x9 -> Resize:4x1x1x5 -> "
+                    "Reshape:1x4x1x5 -> Transpose:1x5x4x1"
+                ],
+                no_unused_inputs=True,
+            ),
+            "run_only_f32_variant": True,
+        },
+        {
+            "testcase": "resize_cubic_from_unit_axes",
+            "callable": lambda x: jimage.resize(
+                x, (11, 7, 10), method="cubic", antialias=False
+            ),
+            "input_shapes": [(1, 7, 1)],
+            "expected_output_shapes": [(11, 7, 10)],
+            "post_check_onnx_graph": EG(
+                [
+                    "Transpose:7x1x1 -> Reshape:1x7x1x1 -> Resize:1x7x11x10 -> "
+                    "Reshape:7x11x10 -> Transpose:11x7x10"
+                ],
+                no_unused_inputs=True,
+            ),
+            "run_only_f32_variant": True,
+        },
+        {
             "testcase": "resize_tricubic",
             "callable": lambda x: jimage.resize(
                 x, (6, 7, 3), method="cubic", antialias=True
@@ -779,6 +1184,200 @@ def _emit_separable_resize(
             ),
             "run_only_f32_variant": True,
         },
+        {
+            "testcase": "resize_linear_precision_highest",
+            "callable": lambda x: jimage.resize(
+                x, (4, 4, 3), method="linear", precision=jax.lax.Precision.HIGHEST
+            ),
+            "input_shapes": [(8, 8, 3)],
+            "expected_output_shapes": [(4, 4, 3)],
+            "post_check_onnx_graph": EG(
+                [
+                    (
+                        "Transpose:3x8x8 -> Reshape:1x3x8x8 -> Resize:1x3x4x4 -> "
+                        "Reshape:3x4x4 -> Transpose:4x4x3",
+                        {"attrs": {"Resize": _LINEAR_ANTIALIAS_ATTRS}},
+                    )
+                ],
+                must_absent=["MatMul"],
+                no_unused_inputs=True,
+            ),
+            "run_only_f32_variant": True,
+        },
+        {
+            "testcase": "resize_lanczos3",
+            "callable": lambda x: jimage.resize(x, (5, 12), method="lanczos3"),
+            "input_shapes": [(8, 8)],
+            "expected_output_shapes": [(5, 12)],
+            "post_check_onnx_graph": EG(
+                ["MatMul:5x8 -> MatMul:5x12"],
+                must_absent=["Resize"],
+                no_unused_inputs=True,
+            ),
+            "run_only_f32_variant": True,
+        },
+        {
+            "testcase": "resize_lanczos5_hwc",
+            "callable": lambda x: jimage.resize(
+                x, (16, 16, 3), method="lanczos5", antialias=False
+            ),
+            "input_shapes": [(9, 9, 3)],
+            "expected_output_shapes": [(16, 16, 3)],
+            "post_check_onnx_graph": EG(
+                ["Reshape:9x27 -> MatMul:16x27 -> Reshape:16x9x3 -> MatMul:16x16x3"],
+                must_absent=["Resize"],
+                no_unused_inputs=True,
+            ),
+            "run_only_f32_variant": True,
+        },
+        {
+            "testcase": "resize_linear_empty_result",
+            "callable": lambda x: jimage.resize(x, (0, 8, 8), method="linear"),
+            "input_shapes": [(0, 4, 4)],
+            "expected_output_shapes": [(0, 8, 8)],
+            "post_check_onnx_graph": EG([], must_absent=["Resize", "Reshape"]),
+            "run_only_f32_variant": True,
+        },
+        {
+            "testcase": "resize_linear_unknown_size",
+            "callable": lambda x: jimage.resize(
+                x, (8, 8, 3), method="linear", antialias=False
+            ),
+            "input_shapes": [("H", "W", 3)],
+            "expected_output_shapes": [(8, 8, 3)],
+            "post_check_onnx_graph": EG(
+                [
+                    "Transpose:3xHxW -> Reshape:1x3xHxW -> Resize:1x3x8x8 -> "
+                    "Reshape:3x8x8 -> Transpose:8x8x3"
+                ],
+                symbols={"H": None, "W": None},
+                no_unused_inputs=True,
+            ),
+            "run_only_f32_variant": True,
+        },
+        {
+            "testcase": "resize_cubic_antialias_unknown_size",
+            "callable": lambda x: jimage.resize(x, (8, 8, 3), method="cubic"),
+            "input_shapes": [("H", "W", 3)],
+            "expected_output_shapes": [(8, 8, 3)],
+            "post_check_onnx_graph": EG(
+                [
+                    (
+                        "Transpose:3xHxW -> Reshape:1x3xHxW -> Resize:1x3x8x8 -> "
+                        "Reshape:3x8x8 -> Transpose:8x8x3",
+                        {"attrs": {"Resize": {**_CUBIC_ATTRS, "antialias": 1}}},
+                    )
+                ],
+                symbols={"H": None, "W": None},
+                no_unused_inputs=True,
+            ),
+            "run_only_f32_variant": True,
+        },
+        {
+            "testcase": "resize_nearest_unknown_size",
+            "callable": lambda x: jimage.resize(x, (8, 8, 3), method="nearest"),
+            "input_shapes": [("H", "W", 3)],
+            "expected_output_shapes": [(8, 8, 3)],
+            "post_check_onnx_graph": EG(
+                ["Mul:8 -> Div:8 -> Floor:8 -> Cast:8 -> Gather:8x8x3"],
+                must_absent=["Resize"],
+                no_unused_inputs=True,
+            ),
+            "run_only_f32_variant": True,
+        },
+        {
+            "testcase": "resize_linear_batch",
+            "callable": lambda x: jimage.resize(
+                x, (x.shape[0], 8, 8, 3), method="linear"
+            ),
+            "input_shapes": [("B", 4, 4, 3)],
+            "expected_output_shapes": [("B", 8, 8, 3)],
+            "post_check_onnx_graph": EG(
+                [
+                    "Transpose:Bx3x4x4 -> Reshape -> Resize -> Reshape:Bx3x8x8 -> "
+                    "Transpose:Bx8x8x3"
+                ],
+                symbols={"B": None},
+                no_unused_inputs=True,
+            ),
+            "run_only_f32_variant": True,
+        },
+        {
+            "testcase": "resize_area_batch",
+            "callable": lambda x: jimage.resize(
+                x, (x.shape[0], 2, 2, 3), method="area"
+            ),
+            "input_shapes": [("B", 4, 4, 3)],
+            "expected_output_shapes": [("B", 2, 2, 3)],
+            "run_only_dynamic": True,
+            "post_check_onnx_graph": EG(
+                [
+                    "Transpose:Bx3x4x4 -> MatMul:Bx3x4x2 -> Transpose:Bx2x4x3 -> "
+                    "MatMul:Bx2x2x3"
+                ],
+                symbols={"B": None},
+                must_absent=["Reshape"],
+                no_unused_inputs=True,
+            ),
+            "run_only_f32_variant": True,
+        },
+        {
+            "testcase": "resize_linear_folded_unknown_axes",
+            "callable": lambda x: jimage.resize(
+                x, (x.shape[0], x.shape[1], 8, 8, 3), method="linear"
+            ),
+            "input_shapes": [("B", "T", 4, 4, 3)],
+            "expected_output_shapes": [("B", "T", 8, 8, 3)],
+            "run_only_dynamic": True,
+            "post_check_onnx_graph": EG(
+                [
+                    "Transpose:BxTx3x4x4 -> Reshape -> Resize -> "
+                    "Reshape:BxTx3x8x8 -> Transpose:BxTx8x8x3"
+                ],
+                symbols={"B": None, "T": None},
+                no_unused_inputs=True,
+            ),
+            "run_only_f32_variant": True,
+        },
+        {
+            "testcase": "resize_linear_doubled_unknown_size",
+            "callable": lambda x: jimage.resize(
+                x, (x.shape[0], 2 * x.shape[1], 2 * x.shape[2], 4), method="linear"
+            ),
+            "input_shapes": [("B", "H", "W", 4)],
+            "run_only_dynamic": True,
+            "post_check_onnx_graph": EG(
+                [
+                    (
+                        "Transpose:Bx4xHxW -> Reshape -> Resize -> Reshape -> "
+                        "Transpose",
+                        {"attrs": {"Resize": {"mode": "linear"}}},
+                    )
+                ],
+                symbols={"B": None, "H": None, "W": None},
+                no_unused_inputs=True,
+            ),
+            "run_only_f32_variant": True,
+        },
+        {
+            "testcase": "resize_nearest_doubled_unknown_size",
+            "callable": lambda x: jimage.resize(
+                x, (x.shape[0], 2 * x.shape[1], 2 * x.shape[2], 4), method="nearest"
+            ),
+            "input_shapes": [("B", "H", "W", 4)],
+            "run_only_dynamic": True,
+            "post_check_onnx_graph": EG(
+                [
+                    (
+                        "Range -> Cast -> Add -> Mul -> Div -> Floor -> Cast -> Gather",
+                        {"counts": {"Range": 2, "Gather": 6}},
+                    )
+                ],
+                must_absent=["Resize"],
+                no_unused_inputs=True,
+            ),
+            "run_only_f32_variant": True,
+        },
     ],
 )
 class ImageResizePlugin(PrimitiveLeafPlugin):
@@ -786,7 +1385,11 @@ class ImageResizePlugin(PrimitiveLeafPlugin):
     _FUNC_NAME: ClassVar[str] = "resize"
 
     _SUPPORTED_METHODS: ClassVar[frozenset[str]] = frozenset(
-        {"nearest", "linear", "cubic", "cubic_pytorch", "area"}
+        {"nearest", "linear", "cubic", "cubic_pytorch", "area", "lanczos3", "lanczos5"}
+    )
+    # The kernels ONNX Resize implements. The other methods need JAX's weights.
+    _RESIZE_NODE_METHODS: ClassVar[frozenset[str]] = frozenset(
+        {"linear", "cubic", "cubic_pytorch"}
     )
 
     @staticmethod
@@ -800,10 +1403,7 @@ class ImageResizePlugin(PrimitiveLeafPlugin):
     ) -> ShapedArray:
         if shape is None:
             raise TypeError("resize requires a target shape")
-        try:
-            out_shape = tuple(int(dim) for dim in shape)
-        except TypeError as exc:  # pragma: no cover - defensive
-            raise TypeError("resize shape must be a sequence of integers") from exc
+        out_shape = _export_sizes(shape)
         # JAX returns a floating dtype for integer and boolean images, except
         # with nearest, and the width depends on the input and x64 setting.
         jax_resize_impl = _jax_resize_impl()
@@ -817,7 +1417,7 @@ class ImageResizePlugin(PrimitiveLeafPlugin):
         out_var = eqn.outvars[0]
 
         params = dict(eqn.params)
-        shape = tuple(int(dim) for dim in params["shape"])
+        shape = _export_sizes(params["shape"])
         method = _canonical_method(_normalize_method(params.get("method", "linear")))
         antialias = bool(params.get("antialias", False))
         precision = params.get("precision", None)
@@ -829,7 +1429,7 @@ class ImageResizePlugin(PrimitiveLeafPlugin):
             image_var, name_hint=ctx.fresh_name("resize_input")
         )
         opset = int(getattr(ctx.builder, "opset", 21))
-        input_shape = tuple(int(dim) for dim in image_var.aval.shape)
+        input_shape = _export_sizes(image_var.aval.shape)
         if len(input_shape) != len(shape):
             raise ValueError(
                 f"resize shape {shape} does not match the input rank of {input_shape}"
@@ -841,42 +1441,61 @@ class ImageResizePlugin(PrimitiveLeafPlugin):
         resized_axes = [
             axis
             for axis, (size_in, size_out) in enumerate(zip(input_shape, shape))
-            if size_in != size_out
+            if not _same_size(size_in, size_out)
         ]
-        if all(shape[axis] >= input_shape[axis] for axis in resized_axes):
-            antialias = False
+        antialias = antialias and any(
+            _may_shrink(input_shape[axis], shape[axis]) for axis in resized_axes
+        )
+        sizes_known = all(
+            isinstance(input_shape[axis], int) and isinstance(shape[axis], int)
+            for axis in resized_axes
+        )
 
         result_dtype = np.dtype(out_var.aval.dtype)
         result_ir_dtype = numpy_dtype_to_ir(result_dtype)
+        # An empty result has no value to compute, only a shape to produce.
+        empty = any(isinstance(size, int) and size == 0 for size in shape)
+        if empty and _all_known(shape):
+            ctx.bind_const_for_var(out_var, np.zeros(shape, dtype=result_dtype))
+            return
         if not resized_axes:
             if image_val.dtype == result_ir_dtype:
-                result = _emit(
-                    ctx,
+                result = ctx.builder.op(
                     "Identity",
                     [image_val],
-                    name_hint="resize_identity",
-                    dtype=result_ir_dtype,
-                    shape=shape,
+                    output=_new_value(ctx, "resize_identity", result_ir_dtype, shape),
                 )
             else:
                 result = cast_value_to_dtype(
                     ctx, image_val, result_ir_dtype, name_hint="resize_promoted"
                 )
-        elif method == "nearest":
-            result = _emit_nearest_gather(
+        elif method == "nearest" or empty:
+            # Selecting indices also yields the shape of an empty result, whose
+            # other sizes are unknown at export, for every method.
+            if opset < 11 and not _all_known([shape[axis] for axis in resized_axes]):
+                kind = "A nearest resize" if method == "nearest" else "An empty resize"
+                raise NotImplementedError(
+                    f"{kind} to a size unknown at export needs opset 11 for the "
+                    "Range operator."
+                )
+            result = cast_value_to_dtype(
                 ctx,
-                image_val,
-                input_shape=input_shape,
-                output_shape=shape,
-                resized_axes=resized_axes,
+                _emit_nearest_gather(
+                    ctx,
+                    image_val,
+                    input_shape=input_shape,
+                    output_shape=shape,
+                    resized_axes=resized_axes,
+                ),
+                result_ir_dtype,
+                name_hint="resize_promoted",
             )
         elif (
-            method != "area"
+            method in self._RESIZE_NODE_METHODS
             and len(resized_axes) <= 2
             # ONNX Runtime has no float64 Resize kernel.
             and result_ir_dtype != ir.DataType.DOUBLE
             and opset >= (18 if antialias else 11)
-            and precision in (None, jax.lax.Precision.DEFAULT)
         ):
             result = _emit_canonical_resize(
                 ctx,
@@ -889,7 +1508,7 @@ class ImageResizePlugin(PrimitiveLeafPlugin):
                 method=method,
                 antialias=antialias,
             )
-        else:
+        elif sizes_known:
             result = _emit_separable_resize(
                 ctx,
                 image_val,
@@ -900,6 +1519,22 @@ class ImageResizePlugin(PrimitiveLeafPlugin):
                 antialias=antialias,
                 precision=precision,
                 result_dtype=result_dtype,
+            )
+        else:
+            if method not in self._RESIZE_NODE_METHODS:
+                reason = f"the method '{method}'"
+            elif len(resized_axes) > 2:
+                reason = "more than two resized axes"
+            elif result_ir_dtype == ir.DataType.DOUBLE:
+                reason = "a float64 result"
+            elif antialias:
+                reason = "antialias below opset 18"
+            else:
+                reason = "opsets below 11"
+            raise NotImplementedError(
+                "jax.image.resize along an axis whose size is unknown at export "
+                f"needs an ONNX Resize node, which does not cover {reason}. "
+                "Give the resized axes static sizes."
             )
         ctx.bind_value_for_var(out_var, result)
 

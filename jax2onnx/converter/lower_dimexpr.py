@@ -38,15 +38,42 @@ class LowerDimExpr:
             raise ValueError(f"No symbolic dim origin registered for '{name}'")
         src_val = origin.value
         dim_index = origin.axis
-        shp = cast(
-            ir.Value,
-            self.ctx.builder.Shape(
-                src_val,
-                start=dim_index,
-                end=dim_index + 1,
-                _outputs=[self.ctx.fresh_name("dimexpr_shape")],
-            ),
-        )
+        if int(getattr(self.ctx.builder, "opset", 21)) >= 15:
+            shp = cast(
+                ir.Value,
+                self.ctx.builder.Shape(
+                    src_val,
+                    start=dim_index,
+                    end=dim_index + 1,
+                    _outputs=[self.ctx.fresh_name("dimexpr_shape")],
+                ),
+            )
+        else:
+            # Shape has no start and end attributes before opset 15.
+            full_shape = cast(
+                ir.Value,
+                self.ctx.builder.Shape(
+                    src_val, _outputs=[self.ctx.fresh_name("dimexpr_full_shape")]
+                ),
+            )
+            full_shape.type = ir.TensorType(ir.DataType.INT64)
+            src_shape = src_val.shape
+            if src_shape is not None:
+                _stamp_type_and_shape(full_shape, (len(src_shape),))
+            _ensure_value_metadata(self.ctx, full_shape)
+            shp = cast(
+                ir.Value,
+                self.ctx.builder.Gather(
+                    full_shape,
+                    _const_i64(
+                        self.ctx,
+                        np.asarray([dim_index], dtype=np.int64),
+                        "dimexpr_axis",
+                    ),
+                    axis=0,
+                    _outputs=[self.ctx.fresh_name("dimexpr_shape")],
+                ),
+            )
         _stamp_type_and_shape(shp, (1,))
         shp.type = ir.TensorType(
             ir.DataType.INT64

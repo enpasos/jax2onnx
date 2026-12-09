@@ -46,10 +46,14 @@
   `linear` and `cubic`, even when upsampling, and `area` and `cubic-pytorch`
   were limited to small tensors. Up to two resized axes are now moved last and
   resized as `(1, C, H, W)`, with the `antialias` and `exclude_outside`
-  attributes that match JAX. Opsets that lack these attributes, three or more
-  resized axes, `area`, float64 inputs and precision overrides use one exact
-  `MatMul` per resized axis instead. The same layout fixes linear resizes that
-  the runtime refused, such as rank-1 inputs or resized leading axes.
+  attributes that match JAX. One `(1, H, W, C)` image is resized as
+  `(C, 1, H, W)`, because ONNX Runtime otherwise optimizes the graph back to
+  the layout it rejects. Opsets that lack these attributes, three or more
+  resized axes, `area` and float64 inputs use one exact `MatMul` per resized
+  axis instead. The same layout fixes linear resizes that the runtime refused,
+  such as rank-1 inputs or resized leading axes. Reported and fixed in
+  [#328](https://github.com/enpasos/jax2onnx/pull/328), like the next three
+  entries.
 * **Evaluate `jax.image.resize` at conversion time:** Under
   `jax.ensure_compile_time_eval()`, the call failed with `Original
   implementation for jax.image.resize not captured`, because the original
@@ -65,6 +69,24 @@
   `int64` with x64 enabled, `float64`. Only `nearest` keeps the input dtype.
   The export declared the input dtype instead, so its output type differed
   from JAX.
+* **Export `jax.image.resize` for sizes unknown at export:** The target shape
+  had to consist of integers, so a batch of unknown size could not be kept, as
+  in `jax.image.resize(x, (x.shape[0], 224, 224, 3), "linear")`. An image of
+  unknown height and width exported only with `antialias=False`. Both now
+  export, and so does a target that depends on the input size, such as
+  `2 * x.shape[1]`. An axis that keeps its size may be unknown for every
+  method. An axis of unknown size can be resized with `linear`, `cubic`,
+  `cubic-pytorch` and `nearest`; see
+  [Known Limitations](../user_guide/known_limitations.md#resizing-an-axis-of-unknown-size)
+  for the conditions.
+* **Export `jax.image.resize` with `lanczos3` and `lanczos5`:** Both methods
+  were rejected. They use one `MatMul` per resized axis with the weights JAX
+  computes.
+* **Lower symbolic sizes below opset 15:** A size computed from a symbolic
+  dimension, such as `2 * x.shape[0]`, was read with `Shape(start, end)`.
+  These attributes exist from opset 15 on, so a model exported with opset 11 to
+  14 did not pass the ONNX checker. Such an export now uses `Shape` and
+  `Gather`.
 
 
 ## Current Version
