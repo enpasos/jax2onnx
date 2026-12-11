@@ -21,6 +21,7 @@ from jax2onnx._compat.jax import (
     Primitive,
     ShapedArray,
 )
+from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -62,7 +63,22 @@ _RANDOM_NORMAL_PRIM.multiple_results = False
                 ["RandomNormal:2x3 -> RandomNormalLike:2x3"],
                 no_unused_inputs=True,
             ),
-        }
+        },
+        {
+            "testcase": "random_normal_threefry_f32",
+            "callable": lambda key: jax.random.normal(
+                jax.random.wrap_key_data(key), (2, 3), dtype=jnp.float32
+            ),
+            "input_values": [np.array([0, 42], dtype=np.uint32)],
+            "prng_mode": "threefry",
+            "opset_version": 26,
+            "expected_output_shapes": [(2, 3)],
+            "expected_output_dtypes": [np.dtype(np.float32)],
+            "run_only_f32_variant": True,
+            "post_check_onnx_graph": EG(
+                ["BitCast:2x3"], must_absent=["RandomNormal", "RandomNormalLike"]
+            ),
+        },
     ],
 )
 class RandomNormalPlugin(PrimitiveLeafPlugin):
@@ -155,6 +171,9 @@ class RandomNormalPlugin(PrimitiveLeafPlugin):
                 shape: tuple[int, ...] | list[int] = (),
                 dtype: DTypeLike = jnp.float32,
             ) -> ArrayLike:
+                if threefry_enabled():
+                    # Trace JAX's own sampler so the key is honoured.
+                    return orig(key, shape, dtype)
                 shape_tuple = tuple(int(dim) for dim in shape)
                 return cls._PRIM.bind(
                     key,

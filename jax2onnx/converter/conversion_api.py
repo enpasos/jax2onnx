@@ -17,7 +17,7 @@ from typing import (
     cast,
 )
 from contextlib import contextmanager, ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import logging
 import os
 import jax
@@ -42,6 +42,8 @@ from jax2onnx.plugins.plugin_system import (
 )
 from jax2onnx.plugins.jax._autodiff_utils import backfill_missing_transpose_rules
 from jax2onnx.plugins._ir_shapes import _as_ir_dim_label
+from jax2onnx.plugins.jax.random._physicalize import physicalize_closed_jaxpr
+from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
 
 from .ir_context import IRContext
 from .bfloat16_legalization import legalize_bfloat16_operators
@@ -729,6 +731,9 @@ def to_onnx(
         input_names=input_names,
         output_names=output_names,
     )
+    if threefry_enabled():
+        physical = physicalize_closed_jaxpr(trace.closed_jaxpr)
+        trace = replace(trace, closed_jaxpr=physical, jaxpr=physical.jaxpr)
     ctx = _create_ir_context(
         opset=opset,
         normalization_mode=normalization_mode,

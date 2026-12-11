@@ -482,6 +482,7 @@ def to_onnx_options_for_test_param(tp: dict[str, Any]) -> dict[str, Any]:
         output_names=tp.get("output_names"),
         export_mode=_generated_export_mode(),
         normalization_mode=tp.get("normalization_mode", "auto"),
+        prng_mode=tp.get("prng_mode", "onnx"),
     )
 
 

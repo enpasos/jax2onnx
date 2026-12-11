@@ -20,6 +20,7 @@ from jax2onnx._compat.jax import (
     Primitive,
     ShapedArray,
 )
+from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -207,6 +208,9 @@ class RandomBernoulliPlugin(PrimitiveLeafPlugin):
                 p: ArrayLike = 0.5,
                 shape: tuple[int, ...] | list[int] | None = None,
             ) -> ArrayLike:
+                if threefry_enabled():
+                    # Trace JAX's own sampler so the key is honoured.
+                    return orig(key, p, shape)
                 if shape is None:
                     shape_param: tuple[int, ...] | None = None
                 else:

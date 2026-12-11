@@ -90,6 +90,11 @@ from jax2onnx.converter.ir_postprocess import postprocess_ir_model
 from jax2onnx.converter.state_inputs import StateInput, prepare_state_inputs
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins.plugin_system import onnx_function as onnx_function_impl
+from jax2onnx.plugins.jax.random._prng_mode import (
+    PrngMode,
+    normalize_prng_mode,
+    prng_mode_scope,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -457,6 +462,7 @@ if TYPE_CHECKING:
         output_names: Optional[Sequence[str]] = ...,
         export_mode: ExportMode = ...,
         normalization_mode: NormalizationMode = ...,
+        prng_mode: PrngMode = ...,
         state: Optional[Sequence[StateInput]] = ...,
         allow_unused_state: bool = ...,
     ) -> onnx.ModelProto: ...
@@ -478,6 +484,7 @@ if TYPE_CHECKING:
         output_names: Optional[Sequence[str]] = ...,
         export_mode: ExportMode = ...,
         normalization_mode: NormalizationMode = ...,
+        prng_mode: PrngMode = ...,
         state: Optional[Sequence[StateInput]] = ...,
         allow_unused_state: bool = ...,
     ) -> ir.Model: ...
@@ -499,6 +506,7 @@ if TYPE_CHECKING:
         output_names: Optional[Sequence[str]] = ...,
         export_mode: ExportMode = ...,
         normalization_mode: NormalizationMode = ...,
+        prng_mode: PrngMode = ...,
         state: Optional[Sequence[StateInput]] = ...,
         allow_unused_state: bool = ...,
     ) -> str: ...
@@ -520,6 +528,7 @@ def to_onnx(
     output_names: Optional[Sequence[str]] = None,
     export_mode: ExportMode = "standard",
     normalization_mode: NormalizationMode = "auto",
+    prng_mode: PrngMode = "onnx",
     state: Optional[Sequence[StateInput]] = None,
     allow_unused_state: bool = False,
     **removed_options: Never,
@@ -589,6 +598,14 @@ def to_onnx(
             LayerNorm with use_fast_variance=False traces JAX in every mode.
             `"force_decomposed"` selects the explicit graph. Runtime graph optimization is separate from
             the exported representation. See the user guide for tested limits.
+        prng_mode: Lowering of `jax.random`. `"onnx"` (default) keeps the
+            ONNX `Random*` lowering, which ignores the key. `"threefry"`
+            lowers JAX's Threefry-2x32 PRNG to integer ONNX operators, so the
+            model reproduces `jax.random` for a given key (with
+            `jax_threefry_partitionable=True`, the JAX default). `random_bits`,
+            `split` and `fold_in` need opset 18 or later; samplers that build
+            floats from bits, such as `uniform` and `normal`, need opset 26 or
+            later for `BitCast`. Shapes must be static.
         state: Optional sequence of `StateInput` entries. Each names one array
             that is a pytree leaf of `fn` and exports it as a graph input with
             the array as its saved default, instead of an anonymous constant.
@@ -650,13 +667,15 @@ def to_onnx(
         f"return_mode={return_mode}, output_path={output_path}, "
         f"inputs_as_nchw={inputs_as_nchw}, outputs_as_nchw={outputs_as_nchw}, "
         f"input_names={input_names}, output_names={output_names}, "
-        f"export_mode={export_mode}, normalization_mode={normalization_mode}"
+        f"export_mode={export_mode}, normalization_mode={normalization_mode}, "
+        f"prng_mode={prng_mode}"
     )
 
     # Determine the nature of the 'inputs' argument to prepare for to_onnx_impl
     normalized_mode = _normalize_return_mode(return_mode)
     normalized_export_mode = _normalize_export_mode(export_mode)
     normalized_normalization_mode = _normalize_normalization_mode(normalization_mode)
+    normalized_prng_mode = normalize_prng_mode(prng_mode)
 
     file_path: Optional[str] = None
     if normalized_mode == "file":
@@ -739,6 +758,7 @@ def to_onnx(
     with (
         preserve_precision_globals(),
         _explain_state_value_errors(state_inputs is not None),
+        prng_mode_scope(normalized_prng_mode),
     ):
         result = to_onnx_impl(
             fn=export_fn,

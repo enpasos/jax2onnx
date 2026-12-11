@@ -20,6 +20,8 @@ from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import _stamp_type_and_shape
 from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.converter.typing_support import LoweringContextProtocol
+from jax2onnx.plugins.jax.random import _threefry as tf
+from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
 
 
 def _shape_from_params(shape_param: Sequence[int]) -> tuple[int, ...]:
@@ -40,6 +42,76 @@ def _scalar_constant(ctx: LoweringContextProtocol, value: float) -> ir.Value:
         name=ctx.fresh_name("const"), value=arr
     )
     return result
+
+
+def _lower_threefry_bits(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
+    tf.require_partitionable()
+    key_var = eqn.invars[0]
+    out_var = eqn.outvars[0]
+    bit_width = int(eqn.params.get("bit_width", 32))
+    shape = tf.static_shape(eqn.params.get("shape", ()), "random_bits")
+    key_shape = tf.static_shape(key_var.aval.shape, "random_bits")
+
+    key = ctx.get_value_for_var(key_var, name_hint=ctx.fresh_name("rng_key"))
+    k0, k1 = tf.key_halves(ctx, key, key_shape)
+    k0, bshape = tf.expand_trailing(ctx, k0, key_shape, len(shape))
+    k1, _ = tf.expand_trailing(ctx, k1, key_shape, len(shape))
+    hi, lo = tf.iota_2x32(ctx, shape)
+    y0, y1, out_shape = tf.threefry2x32(ctx, k0, k1, bshape, hi, lo, shape)
+
+    target = numpy_dtype_to_ir(np.dtype(out_var.aval.dtype))
+    if bit_width == 64:
+        words: list[ir.Value] = []
+        for y, hint in ((y0, "rand_bits_hi"), (y1, "rand_bits_lo")):
+            w = cast(
+                ir.Value,
+                ctx.builder.Cast(
+                    y, _outputs=[ctx.fresh_name(hint)], to=int(target.value)
+                ),
+            )
+            w.type = ir.TensorType(target)
+            _stamp_type_and_shape(w, out_shape)
+            words.append(w)
+        amount = ctx.builder.add_initializer_from_array(
+            name=ctx.fresh_name("rand_bits_shift"),
+            array=np.asarray(32, dtype=np.uint64),
+        )
+        high = cast(
+            ir.Value,
+            ctx.builder.BitShift(
+                words[0],
+                amount,
+                direction="LEFT",
+                _outputs=[ctx.fresh_name("rand_bits_hi_shifted")],
+            ),
+        )
+        high.type = ir.TensorType(target)
+        _stamp_type_and_shape(high, out_shape)
+        bits = cast(
+            ir.Value,
+            ctx.builder.BitwiseOr(
+                high, words[1], _outputs=[ctx.fresh_name("rand_bits")]
+            ),
+        )
+    else:
+        bits = cast(
+            ir.Value,
+            ctx.builder.BitwiseXor(y0, y1, _outputs=[ctx.fresh_name("rand_bits")]),
+        )
+        bits.type = ir.TensorType(ir.DataType.UINT32)
+        _stamp_type_and_shape(bits, out_shape)
+        if bit_width != 32:
+            bits = cast(
+                ir.Value,
+                ctx.builder.Cast(
+                    bits,
+                    _outputs=[ctx.fresh_name("rand_bits_narrow")],
+                    to=int(target.value),
+                ),
+            )
+    bits.type = ir.TensorType(target)
+    _stamp_type_and_shape(bits, out_shape)
+    ctx.bind_value_for_var(out_var, bits)
 
 
 @register_native_primitive(
@@ -74,13 +146,46 @@ def _scalar_constant(ctx: LoweringContextProtocol, value: float) -> ir.Value:
             "post_check_onnx_graph": EG(
                 ["RandomUniform -> RandomUniformLike -> Mul -> Floor -> Cast"],
             ),
-        }
+        },
+        {
+            "testcase": "random_bits_threefry_uint32",
+            "callable": lambda key: jax.random.bits(
+                jax.random.wrap_key_data(key), (3, 4)
+            ),
+            "input_values": [np.array([0, 42], dtype=np.uint32)],
+            "prng_mode": "threefry",
+            "expected_output_shapes": [(3, 4)],
+            "expected_output_dtypes": [np.dtype(np.uint32)],
+            "run_only_f32_variant": True,
+            "post_check_onnx_graph": EG(["BitwiseXor:3x4"], no_unused_inputs=True),
+        },
+        {
+            "testcase": "random_bits_threefry_uint8",
+            "callable": lambda key: jax.random.bits(
+                jax.random.wrap_key_data(key), (5,), dtype=jax.numpy.uint8
+            ),
+            "input_values": [np.array([7, 2**31 - 1], dtype=np.uint32)],
+            "prng_mode": "threefry",
+            "expected_output_shapes": [(5,)],
+            "expected_output_dtypes": [np.dtype(np.uint8)],
+            "run_only_f32_variant": True,
+            "post_check_onnx_graph": EG(
+                ["BitwiseXor:5 -> Cast:5"], no_unused_inputs=True
+            ),
+        },
     ],
 )
 class RandomBitsPlugin(PrimitiveLeafPlugin):
-    """Lower ``random_bits`` via RandomUniformLike + scaling + cast."""
+    """Lower ``random_bits`` via RandomUniformLike + scaling + cast.
+
+    With ``prng_mode="threefry"`` the bits are computed from the key with
+    Threefry-2x32, as JAX does.
+    """
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
+        if threefry_enabled():
+            _lower_threefry_bits(ctx, eqn)
+            return
         key_var = eqn.invars[0]
         out_var = eqn.outvars[0]
         params = getattr(eqn, "params", {})
