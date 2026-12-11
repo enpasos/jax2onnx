@@ -18,6 +18,7 @@ from jax2onnx.plugins.plugin_system import (
 )
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import _stamp_type_and_shape
+from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins.jax.random import _threefry as tf
@@ -48,6 +49,7 @@ def _lower_threefry_bits(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
     tf.require_partitionable()
     key_var = eqn.invars[0]
     out_var = eqn.outvars[0]
+    tf.require_threefry_key(key_var.aval, "random_bits")
     bit_width = int(eqn.params.get("bit_width", 32))
     shape = tf.static_shape(eqn.params.get("shape", ()), "random_bits")
     key_shape = tf.static_shape(key_var.aval.shape, "random_bits")
@@ -56,22 +58,15 @@ def _lower_threefry_bits(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
     k0, k1 = tf.key_halves(ctx, key, key_shape)
     k0, bshape = tf.expand_trailing(ctx, k0, key_shape, len(shape))
     k1, _ = tf.expand_trailing(ctx, k1, key_shape, len(shape))
-    hi, lo = tf.iota_2x32(ctx, shape)
-    y0, y1, out_shape = tf.threefry2x32(ctx, k0, k1, bshape, hi, lo, shape)
+    count = tf.counter(ctx, shape)
+    y0, y1, out_shape = tf.threefry2x32(ctx, k0, k1, bshape, count, shape)
 
     target = numpy_dtype_to_ir(np.dtype(out_var.aval.dtype))
     if bit_width == 64:
-        words: list[ir.Value] = []
-        for y, hint in ((y0, "rand_bits_hi"), (y1, "rand_bits_lo")):
-            w = cast(
-                ir.Value,
-                ctx.builder.Cast(
-                    y, _outputs=[ctx.fresh_name(hint)], to=int(target.value)
-                ),
-            )
-            w.type = ir.TensorType(target)
-            _stamp_type_and_shape(w, out_shape)
-            words.append(w)
+        words = [
+            cast_value_to_dtype(ctx, y, target, name_hint=hint)
+            for y, hint in ((y0, "rand_bits_hi"), (y1, "rand_bits_lo"))
+        ]
         amount = ctx.builder.add_initializer_from_array(
             name=ctx.fresh_name("rand_bits_shift"),
             array=np.asarray(32, dtype=np.uint64),
@@ -101,14 +96,7 @@ def _lower_threefry_bits(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         bits.type = ir.TensorType(ir.DataType.UINT32)
         _stamp_type_and_shape(bits, out_shape)
         if bit_width != 32:
-            bits = cast(
-                ir.Value,
-                ctx.builder.Cast(
-                    bits,
-                    _outputs=[ctx.fresh_name("rand_bits_narrow")],
-                    to=int(target.value),
-                ),
-            )
+            bits = cast_value_to_dtype(ctx, bits, target, name_hint="rand_bits_narrow")
     bits.type = ir.TensorType(target)
     _stamp_type_and_shape(bits, out_shape)
     ctx.bind_value_for_var(out_var, bits)

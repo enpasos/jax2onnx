@@ -27,8 +27,12 @@
   `jax.random.split` had no lowering. The new opt-in mode lowers JAX's
   Threefry-2x32 generator to integer ONNX operators, so `bits`, `split`,
   `fold_in` and the samplers built on them return the same numbers as JAX
-  (issue [#11](https://github.com/enpasos/jax2onnx/issues/11)). See
+  (issue [#11](https://github.com/enpasos/jax2onnx/issues/11)). Contributed in
+  [#331](https://github.com/enpasos/jax2onnx/pull/331). See
   [Known Limitations](../user_guide/known_limitations.md#key-faithful-random-numbers).
+* **Export a batch of seeds:** `jax.vmap(jax.random.key)` over an array of
+  seeds wrote a `Concat` whose inputs differed in rank, which ONNX Runtime
+  refuses to load. The key words are now stacked on a trailing axis.
 * **Export `jnp.arange` for every integer dtype:** ONNX `Range` accepts only
   `int16`, `int32`, `int64`, `float` and `double`. `jnp.arange` with `int8`,
   `uint8`, `uint16`, `uint32` or `uint64` wrote a `Range` in that dtype, which

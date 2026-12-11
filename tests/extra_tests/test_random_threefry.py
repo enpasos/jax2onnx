@@ -19,6 +19,9 @@ ort = pytest.importorskip("onnxruntime")
 _W = jax.random.wrap_key_data
 _KEY_SPEC = jax.ShapeDtypeStruct((2,), jnp.uint32)
 _SEEDS = (0, 1, 42, 2**31 - 1)
+# A typed key that the exported function reads from its closure, like a key
+# kept in a model's state.
+_CAPTURED_KEY = jax.random.key(42)
 
 
 def _keys() -> list[list[np.ndarray]]:
@@ -79,6 +82,13 @@ _INTEGER_CASES: dict[str, Callable[[Any], Any]] = {
         )
     ),
     "randint": lambda k: jax.random.randint(_W(k), (6,), 0, 10),
+    "clone": lambda k: jax.random.bits(jax.random.clone(_W(k)), (3,)),
+    "captured_typed_key": lambda k: jax.random.bits(_CAPTURED_KEY, (4,))
+    ^ jax.random.bits(_W(k), (4,)),
+    "captured_typed_key_split": lambda k: jax.random.bits(
+        jax.random.split(_CAPTURED_KEY)[1], (4,)
+    )
+    ^ k[0],
     "scan_key_carry": lambda k: jax.lax.scan(
         lambda c, _: (
             jax.random.split(c)[0],
@@ -108,6 +118,16 @@ _FLOAT_CASES: dict[str, tuple[Callable[[Any], Any], bool]] = {
     "uniform": (lambda k: jax.random.uniform(_W(k), (6,), dtype=jnp.float32), True),
     "normal": (lambda k: jax.random.normal(_W(k), (6,), dtype=jnp.float32), False),
     "bernoulli": (lambda k: jax.random.bernoulli(_W(k), 0.3, (16,)), True),
+    "truncated_normal": (
+        lambda k: jax.random.truncated_normal(_W(k), -1.0, 1.0, (6,), jnp.float32),
+        False,
+    ),
+    "truncated_normal_initializer": (
+        lambda k: jax.nn.initializers.truncated_normal(stddev=0.5)(
+            _W(k), (2, 3), jnp.float32
+        ),
+        False,
+    ),
     "categorical": (
         lambda k: jax.random.categorical(
             _W(k), jnp.log(jnp.array([0.2, 0.3, 0.5])), shape=(10,)
@@ -138,6 +158,105 @@ def test_threefry_x64_bits_and_seed_match_jax() -> None:
             lambda s: jax.random.key_data(jax.random.key(s)),
             specs=[jax.ShapeDtypeStruct((), jnp.int64)],
             feeds=[[np.asarray(v, np.int64)] for v in (0, 5, -3, 2**40 + 7)],
+        )
+        _check(
+            lambda s: jax.random.key_data(jax.vmap(jax.random.key)(s)),
+            specs=[jax.ShapeDtypeStruct((3,), jnp.int64)],
+            feeds=[[np.asarray([5, -3, 2**40 + 7], np.int64)]],
+        )
+
+
+def _seed_batch(s: Any) -> Any:
+    return jax.random.key_data(jax.vmap(jax.vmap(jax.random.key))(s))
+
+
+@pytest.mark.parametrize("prng_mode", ["onnx", "threefry"])
+def test_batch_of_seeds_matches_jax(prng_mode: str) -> None:
+    seeds = np.asarray([[0, 5, -3], [7, 2**31 - 1, 1]], np.int32)
+    model = to_onnx(
+        _seed_batch,
+        [jax.ShapeDtypeStruct(seeds.shape, jnp.int32)],
+        prng_mode=prng_mode,  # type: ignore[arg-type]
+    )
+    onnx.checker.check_model(model, full_check=True)
+    session = ort.InferenceSession(
+        model.SerializeToString(), providers=["CPUExecutionProvider"]
+    )
+    (got,) = session.run(None, {session.get_inputs()[0].name: seeds})
+    np.testing.assert_array_equal(got, np.asarray(_seed_batch(seeds)))
+
+
+def _tensor_sizes(model: Any) -> list[int]:
+    sizes = [int(np.prod(init.dims)) for init in model.graph.initializer]
+    for node in model.graph.node:
+        for attr in node.attribute:
+            if attr.HasField("t"):
+                sizes.append(int(np.prod(attr.t.dims)))
+    return sizes
+
+
+def test_threefry_large_draw_stores_no_counter_table() -> None:
+    def fn(k: Any) -> Any:
+        return jax.random.bits(_W(k), (40, 50))
+
+    model = to_onnx(fn, [_KEY_SPEC], prng_mode="threefry")
+    assert max(_tensor_sizes(model)) < 100
+    _check(fn)
+
+
+_OTHER_GENERATOR_CASES: dict[str, Callable[[Any], Any]] = {
+    "bits": lambda k: jax.random.bits(jax.random.wrap_key_data(k, impl="rbg"), (2,)),
+    "split": lambda k: jax.random.key_data(
+        jax.random.split(jax.random.wrap_key_data(k, impl="rbg"))
+    ),
+    "fold_in": lambda k: jax.random.key_data(
+        jax.random.fold_in(jax.random.wrap_key_data(k, impl="rbg"), 7)
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_OTHER_GENERATOR_CASES))
+def test_threefry_rejects_keys_of_another_generator(name: str) -> None:
+    with pytest.raises(NotImplementedError, match="threefry2x32"):
+        to_onnx(
+            _OTHER_GENERATOR_CASES[name],
+            [jax.ShapeDtypeStruct((4,), jnp.uint32)],
+            prng_mode="threefry",
+        )
+
+
+def test_threefry_rejects_a_seed_for_another_generator() -> None:
+    with pytest.raises(NotImplementedError, match="threefry2x32"):
+        to_onnx(
+            lambda s: jax.random.key_data(jax.random.key(s, impl="rbg")),
+            [jax.ShapeDtypeStruct((), jnp.int32)],
+            prng_mode="threefry",
+        )
+
+
+def test_split_rejects_keys_of_another_generator_in_default_mode() -> None:
+    with pytest.raises(NotImplementedError, match="threefry2x32"):
+        to_onnx(
+            _OTHER_GENERATOR_CASES["split"], [jax.ShapeDtypeStruct((4,), jnp.uint32)]
+        )
+
+
+def test_threefry_below_opset_18_names_the_limit() -> None:
+    with pytest.raises(NotImplementedError, match="opset 18"):
+        to_onnx(
+            lambda k: jax.random.bits(_W(k), (3,)),
+            [_KEY_SPEC],
+            opset=17,
+            prng_mode="threefry",
+        )
+
+
+def test_split_below_opset_18_names_the_limit_in_default_mode() -> None:
+    with pytest.raises(NotImplementedError, match="opset 18"):
+        to_onnx(
+            lambda k: jax.random.key_data(jax.random.split(_W(k))),
+            [_KEY_SPEC],
+            opset=17,
         )
 
 

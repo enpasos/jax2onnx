@@ -21,6 +21,7 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.plugins.jax.random import _threefry as tf
 from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
+from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -47,26 +48,17 @@ def _lower_threefry_fold_in(
     """``threefry_2x32(key, [0, data])`` per key, broadcast over keys and data."""
     key_var, msg_var = eqn.invars[:2]
     out_var = eqn.outvars[0]
+    tf.require_threefry_key(key_var.aval, "random_fold_in")
     key_shape = tf.static_shape(key_var.aval.shape, "random_fold_in")
     msg_shape = tf.static_shape(msg_var.aval.shape, "random_fold_in")
     out_shape = tf.static_shape(out_var.aval.shape, "random_fold_in")
 
     k0, k1 = tf.key_halves(ctx, key_value, key_shape)
     msg = ctx.get_value_for_var(msg_var, name_hint=ctx.fresh_name("prng_fold_in_d"))
-    msg_dtype = getattr(getattr(msg, "type", None), "dtype", None)
-    if msg_dtype != ir.DataType.UINT32:
-        msg = cast(
-            ir.Value,
-            ctx.builder.Cast(
-                msg,
-                _outputs=[ctx.fresh_name("prng_fold_in_d_u32")],
-                to=int(ir.DataType.UINT32.value),
-            ),
-        )
-        msg.type = ir.TensorType(ir.DataType.UINT32)
-        msg.shape = ir.Shape(msg_shape)
-    zero = tf.const_u32(ctx, 0, "prng_fold_in_hi")
-    y0, y1, shape = tf.threefry2x32(ctx, k0, k1, key_shape, zero, msg, msg_shape)
+    msg = cast_value_to_dtype(
+        ctx, msg, ir.DataType.UINT32, name_hint="prng_fold_in_d_u32"
+    )
+    y0, y1, shape = tf.threefry2x32(ctx, k0, k1, key_shape, msg, msg_shape)
     if tuple(shape) != out_shape:
         raise NotImplementedError(
             f"random_fold_in: unexpected broadcast {shape} for output {out_shape}"

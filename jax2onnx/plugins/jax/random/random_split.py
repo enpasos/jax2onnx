@@ -71,6 +71,7 @@ class RandomSplitPlugin(PrimitiveLeafPlugin):
         tf.require_partitionable()
         key_var = eqn.invars[0]
         out_var = eqn.outvars[0]
+        tf.require_threefry_key(key_var.aval, "random_split")
         shape = tf.static_shape(eqn.params.get("shape", ()), "random_split")
         key_shape = tf.static_shape(key_var.aval.shape, "random_split")
 
@@ -78,7 +79,7 @@ class RandomSplitPlugin(PrimitiveLeafPlugin):
         k0, k1 = tf.key_halves(ctx, key, key_shape)
         k0, bshape = tf.expand_trailing(ctx, k0, key_shape, len(shape))
         k1, _ = tf.expand_trailing(ctx, k1, key_shape, len(shape))
-        hi, lo = tf.iota_2x32(ctx, shape)
-        y0, y1, out_shape = tf.threefry2x32(ctx, k0, k1, bshape, hi, lo, shape)
+        count = tf.counter(ctx, shape)
+        y0, y1, out_shape = tf.threefry2x32(ctx, k0, k1, bshape, count, shape)
         out = tf.stack_key(ctx, y0, y1, out_shape, ctx.fresh_name("prng_split"))
         ctx.bind_value_for_var(out_var, out)
