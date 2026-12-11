@@ -22,6 +22,13 @@
 
 ### **jax2onnx 0.19.3**
 
+* **Reproduce `jax.random` from the key with `prng_mode="threefry"`:** The
+  default lowering emits ONNX `Random*` operators, which ignore the key, and
+  `jax.random.split` had no lowering. The new opt-in mode lowers JAX's
+  Threefry-2x32 generator to integer ONNX operators, so `bits`, `split`,
+  `fold_in` and the samplers built on them return the same numbers as JAX
+  (issue [#11](https://github.com/enpasos/jax2onnx/issues/11)). See
+  [Known Limitations](../user_guide/known_limitations.md#key-faithful-random-numbers).
 * **Export `jnp.arange` for every integer dtype:** ONNX `Range` accepts only
   `int16`, `int32`, `int64`, `float` and `double`. `jnp.arange` with `int8`,
   `uint8`, `uint16`, `uint32` or `uint64` wrote a `Range` in that dtype, which

@@ -20,6 +20,7 @@ from jax2onnx._compat.jax import (
     Primitive,
     ShapedArray,
 )
+from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -509,6 +510,11 @@ class RandomCategoricalPlugin(PrimitiveLeafPlugin):
                 replace: bool = True,
                 mode: str | None = None,
             ) -> ArrayLike:
+                if threefry_enabled():
+                    # Trace JAX's own sampler so the key is honoured.
+                    return orig(
+                        key, logits, axis=axis, shape=shape, replace=replace, mode=mode
+                    )
                 shape_param = (
                     None if shape is None else tuple(int(dim) for dim in shape)
                 )

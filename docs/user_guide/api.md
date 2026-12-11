@@ -65,6 +65,11 @@ single self-contained `.onnx` file instead of spilling large initializers into a
   [Normalization Representation](#normalization-representation) and
   [Known Limitations](known_limitations.md) for the selection rules and tested
   accuracy limits.
+- `prng_mode`: Lowering of `jax.random`. `"onnx"` (default) emits ONNX
+  `Random*` operators, which ignore the key. `"threefry"` lowers JAX's
+  Threefry-2x32 PRNG to integer operators, so the model returns the same
+  numbers as `jax.random` for the same key. See
+  [Key-faithful random numbers](known_limitations.md#key-faithful-random-numbers).
 - `inputs_as_nchw` / `outputs_as_nchw`: Adapt the external ONNX interface to NCHW while keeping the traced JAX computation in its original layout.
 - `input_names` / `output_names`: Apply stable user-facing names after conversion.
 - `state` / `allow_unused_state`: Export chosen arrays of the model as named inputs

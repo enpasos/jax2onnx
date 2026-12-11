@@ -15,6 +15,7 @@ from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import DimInput
 from jax2onnx._compat.jax import JaxprEqn
+from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -63,6 +64,42 @@ def _unsqueeze(ctx: LoweringContextProtocol, value: ir.Value, axis: int) -> ir.V
     squeezed.type = value.type
     squeezed.shape = ir.Shape(squeezed_shape)
     return squeezed
+
+
+def _high_word(ctx: LoweringContextProtocol, seed: ir.Value) -> ir.Value:
+    as_u64 = cast(
+        ir.Value,
+        ctx.builder.Cast(
+            seed,
+            _outputs=[ctx.fresh_name("seed_u64")],
+            to=int(ir.DataType.UINT64.value),
+        ),
+    )
+    as_u64.type = ir.TensorType(ir.DataType.UINT64)
+    as_u64.shape = seed.shape
+    amount = _const_array(ctx, np.asarray(32, dtype=np.uint64), name_hint="seed_shift")
+    shifted = cast(
+        ir.Value,
+        ctx.builder.BitShift(
+            as_u64,
+            amount,
+            direction="RIGHT",
+            _outputs=[ctx.fresh_name("seed_hi64")],
+        ),
+    )
+    shifted.type = ir.TensorType(ir.DataType.UINT64)
+    shifted.shape = seed.shape
+    high = cast(
+        ir.Value,
+        ctx.builder.Cast(
+            shifted,
+            _outputs=[ctx.fresh_name("seed_hi")],
+            to=int(ir.DataType.UINT32.value),
+        ),
+    )
+    high.type = ir.TensorType(ir.DataType.UINT32)
+    high.shape = seed.shape
+    return high
 
 
 @register_native_primitive(
@@ -123,9 +160,14 @@ class RandomSeedPlugin(PrimitiveLeafPlugin):
 
         seed_vector = _unsqueeze(ctx, cast_target, axis=0)
 
-        zero_vector = _const_array(
-            ctx, np.asarray([0], dtype=np.uint32), name_hint="prng_zero"
-        )
+        seed_dtype = np.dtype(seed_var.aval.dtype)
+        if threefry_enabled() and seed_dtype.itemsize == 8:
+            # JAX keeps the high word of a 64-bit seed: key = [seed >> 32, seed].
+            zero_vector = _unsqueeze(ctx, _high_word(ctx, seed_value), axis=0)
+        else:
+            zero_vector = _const_array(
+                ctx, np.asarray([0], dtype=np.uint32), name_hint="prng_zero"
+            )
 
         key_value = cast(
             ir.Value,

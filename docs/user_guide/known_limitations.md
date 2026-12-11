@@ -118,6 +118,27 @@ through `jax.random.normal`, `jax.random.bernoulli`, `jax.random.bits` or
 `jax.random.uniform` additionally requires opset 26 for every dtype, because
 JAX builds it with `lax.bitcast_convert_type`, which lowers to `BitCast`.
 
+### Key-faithful random numbers
+
+The default lowering ignores the PRNG key: the same key gives different numbers
+on each run, and none of them match JAX. With `to_onnx(..., prng_mode="threefry")`
+the export computes JAX's Threefry-2x32 generator from the key with `Add`,
+`BitShift`, `BitwiseOr` and `BitwiseXor`, and uses no `Random*` operator.
+`random_bits`, `split`, `fold_in` and `key` then match `jax.random` bit for bit,
+including typed keys, `vmap` over keys and keys carried through `scan` and
+`cond`. Each Threefry evaluation adds about 120 nodes.
+
+* It reproduces JAX with `jax_threefry_partitionable=True`, the JAX default,
+  and raises otherwise.
+* Samplers that build floats from random bits, such as `uniform`, `normal`,
+  `bernoulli` and `categorical`, need opset 26 for `BitCast`. Below opset 26
+  the export raises `NotImplementedError` and names the required opset.
+  `uniform` and `bernoulli` match JAX exactly; `normal` matches to float32
+  rounding of `erf_inv`.
+* Shapes passed to the samplers must be static.
+* `@onnx_function` bodies that are traced while lowering are not rewritten,
+  so typed keys inside them are not supported in this mode.
+
 ### Cumulative Products from Opset 26
 
 ONNX introduced `CumProd` in opset 26. `jnp.cumprod` and `lax.cumprod` export
