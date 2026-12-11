@@ -15,6 +15,8 @@ from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import DimInput
 from jax2onnx._compat.jax import JaxprEqn
+from jax2onnx.plugins._utils import cast_value_to_dtype
+from jax2onnx.plugins.jax.random import _threefry as tf
 from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -53,30 +55,43 @@ def _unsqueeze(ctx: LoweringContextProtocol, value: ir.Value, axis: int) -> ir.V
     axes = _const_array(
         ctx, np.asarray([axis], dtype=np.int64), name_hint="unsqueeze_axes"
     )
-    base_dims = _shape_dims(value.shape)
-    squeezed_shape: tuple[DimInput, ...] = (1,) + tuple(
-        int(d) if isinstance(d, (int, np.integer)) else d for d in base_dims
+    base_dims = tuple(
+        int(d) if isinstance(d, (int, np.integer)) else d
+        for d in _shape_dims(value.shape)
     )
-    squeezed = cast(
+    unsqueezed_shape: tuple[DimInput, ...] = (*base_dims[:axis], 1, *base_dims[axis:])
+    unsqueezed = cast(
         ir.Value,
         ctx.builder.Unsqueeze(value, axes, _outputs=[ctx.fresh_name("unsqueeze")]),
     )
-    squeezed.type = value.type
-    squeezed.shape = ir.Shape(squeezed_shape)
-    return squeezed
+    unsqueezed.type = value.type
+    unsqueezed.shape = ir.Shape(unsqueezed_shape)
+    return unsqueezed
+
+
+def _zeros_like(ctx: LoweringContextProtocol, value: ir.Value) -> ir.Value:
+    """Zeros of ``value``'s runtime shape, for seeds whose shape is not a scalar."""
+    shape = cast(
+        ir.Value,
+        ctx.builder.Shape(value, _outputs=[ctx.fresh_name("prng_zero_shape")]),
+    )
+    shape.type = ir.TensorType(ir.DataType.INT64)
+    shape.shape = ir.Shape((len(_shape_dims(value.shape)),))
+    zeros = cast(
+        ir.Value,
+        ctx.builder.ConstantOfShape(
+            shape,
+            value=ir.tensor(np.asarray([0], dtype=np.uint32)),
+            _outputs=[ctx.fresh_name("prng_zero")],
+        ),
+    )
+    zeros.type = ir.TensorType(ir.DataType.UINT32)
+    zeros.shape = value.shape
+    return zeros
 
 
 def _high_word(ctx: LoweringContextProtocol, seed: ir.Value) -> ir.Value:
-    as_u64 = cast(
-        ir.Value,
-        ctx.builder.Cast(
-            seed,
-            _outputs=[ctx.fresh_name("seed_u64")],
-            to=int(ir.DataType.UINT64.value),
-        ),
-    )
-    as_u64.type = ir.TensorType(ir.DataType.UINT64)
-    as_u64.shape = seed.shape
+    as_u64 = cast_value_to_dtype(ctx, seed, ir.DataType.UINT64, name_hint="seed_u64")
     amount = _const_array(ctx, np.asarray(32, dtype=np.uint64), name_hint="seed_shift")
     shifted = cast(
         ir.Value,
@@ -89,17 +104,7 @@ def _high_word(ctx: LoweringContextProtocol, seed: ir.Value) -> ir.Value:
     )
     shifted.type = ir.TensorType(ir.DataType.UINT64)
     shifted.shape = seed.shape
-    high = cast(
-        ir.Value,
-        ctx.builder.Cast(
-            shifted,
-            _outputs=[ctx.fresh_name("seed_hi")],
-            to=int(ir.DataType.UINT32.value),
-        ),
-    )
-    high.type = ir.TensorType(ir.DataType.UINT32)
-    high.shape = seed.shape
-    return high
+    return cast_value_to_dtype(ctx, shifted, ir.DataType.UINT32, name_hint="seed_hi")
 
 
 @register_native_primitive(
@@ -139,47 +144,48 @@ def _high_word(ctx: LoweringContextProtocol, seed: ir.Value) -> ir.Value:
     ],
 )
 class RandomSeedPlugin(PrimitiveLeafPlugin):
-    """Lower ``random_seed`` to a deterministic uint32 key pair [0, seed]."""
+    """Lower ``random_seed`` to the uint32 key words ``[0, seed]``.
+
+    The two words are stacked on a new trailing axis, so a batch of seeds
+    gives a batch of keys.
+    """
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         seed_var = eqn.invars[0]
         out_var = eqn.outvars[0]
+        if threefry_enabled():
+            tf.require_threefry_impl(eqn.params.get("impl"), "random_seed")
 
         seed_value = ctx.get_value_for_var(seed_var, name_hint=ctx.fresh_name("seed"))
+        rank = len(seed_var.aval.shape)
 
-        cast_target = cast(
-            ir.Value,
-            ctx.builder.Cast(
-                seed_value,
-                _outputs=[ctx.fresh_name("seed_u32")],
-                to=int(ir.DataType.UINT32.value),
-            ),
+        low = cast_value_to_dtype(
+            ctx, seed_value, ir.DataType.UINT32, name_hint="seed_u32"
         )
-        cast_target.type = ir.TensorType(ir.DataType.UINT32)
-        cast_target.shape = seed_value.shape
-
-        seed_vector = _unsqueeze(ctx, cast_target, axis=0)
+        low_word = _unsqueeze(ctx, low, axis=rank)
 
         seed_dtype = np.dtype(seed_var.aval.dtype)
         if threefry_enabled() and seed_dtype.itemsize == 8:
             # JAX keeps the high word of a 64-bit seed: key = [seed >> 32, seed].
-            zero_vector = _unsqueeze(ctx, _high_word(ctx, seed_value), axis=0)
-        else:
-            zero_vector = _const_array(
+            high_word = _unsqueeze(ctx, _high_word(ctx, seed_value), axis=rank)
+        elif rank == 0:
+            high_word = _const_array(
                 ctx, np.asarray([0], dtype=np.uint32), name_hint="prng_zero"
             )
+        else:
+            high_word = _zeros_like(ctx, low_word)
 
         key_value = cast(
             ir.Value,
             ctx.builder.Concat(
-                zero_vector,
-                seed_vector,
-                axis=0,
+                high_word,
+                low_word,
+                axis=rank,
                 _outputs=[ctx.fresh_name("prng_key")],
             ),
         )
         key_value.type = ir.TensorType(ir.DataType.UINT32)
-        key_value.shape = ir.Shape((2,))
+        key_value.shape = ir.Shape((*_shape_dims(low.shape), 2))
 
         ctx.bind_value_for_var(out_var, key_value)
 

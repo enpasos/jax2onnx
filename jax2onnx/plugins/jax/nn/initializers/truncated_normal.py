@@ -18,6 +18,7 @@ from jax2onnx.plugins._ir_shapes import _stamp_type_and_shape
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.converter.typing_support import LoweringContextProtocol
+from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -68,6 +69,21 @@ def _initializer_callable(key: Any) -> Any:
             ),
         },
         {
+            "testcase": "random_truncated_normal_threefry",
+            "callable": lambda key: jax.random.truncated_normal(
+                jax.random.wrap_key_data(key), -2.0, 2.0, (3, 3), jnp.float32
+            ),
+            "input_values": [np.array([0, 42], dtype=np.uint32)],
+            "prng_mode": "threefry",
+            "opset_version": 26,
+            "expected_output_shapes": [(3, 3)],
+            "expected_output_dtypes": [np.dtype(np.float32)],
+            "run_only_f32_variant": True,
+            "post_check_onnx_graph": EG(
+                ["BitCast:3x3"], must_absent=["RandomNormal", "RandomUniform"]
+            ),
+        },
+        {
             "testcase": "flax_dense_like_init",
             "callable": lambda key, x: jax.random.truncated_normal(
                 key, -2.0, 2.0, (x.shape[-1], 128), jnp.float32
@@ -87,7 +103,11 @@ def _initializer_callable(key: Any) -> Any:
     ],
 )
 class TruncatedNormalPlugin(PrimitiveLeafPlugin):
-    """Lower ``jax.random.truncated_normal`` to a zero initializer."""
+    """Lower ``jax.random.truncated_normal`` to a zero initializer.
+
+    With ``prng_mode="threefry"`` the patches step aside, so JAX's own sampler
+    is traced from ``random_bits`` and the numbers follow the key.
+    """
 
     _PRIM: ClassVar[Primitive] = _TRUNCATED_NORMAL_PRIM
     _ABSTRACT_EVAL_BOUND: ClassVar[bool] = False
@@ -151,6 +171,8 @@ class TruncatedNormalPlugin(PrimitiveLeafPlugin):
     @classmethod
     def _make_random_patch(cls, _orig: Any) -> Callable[..., Any]:
         def _patched(key: Any, lower: Any, upper: Any, *pos: Any, **kwargs: Any) -> Any:
+            if _orig is not None and threefry_enabled():
+                return _orig(key, lower, upper, *pos, **kwargs)
             shape = kwargs.pop("shape", None)
             dtype = kwargs.pop("dtype", None)
             if pos:
@@ -185,6 +207,8 @@ class TruncatedNormalPlugin(PrimitiveLeafPlugin):
         patched_random = cls._make_random_patch(None)
 
         def _patched(*args: Any, **kwargs: Any) -> Any:
+            if threefry_enabled():
+                return orig(*args, **kwargs)
             if (
                 args
                 and hasattr(args[0], "shape")

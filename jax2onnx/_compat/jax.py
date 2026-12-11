@@ -244,6 +244,15 @@ def preserve_precision_globals() -> Iterator[None]:
                 jax.config.update(name, original)
 
 
+def prng_impl(dtype: Any) -> Any:
+    """Generator implementation behind a typed PRNG key dtype, or ``None``.
+
+    JAX keeps it on the private ``_impl`` attribute of the key dtype. Its
+    ``name`` is ``threefry2x32`` for JAX's default generator.
+    """
+    return getattr(dtype, "_impl", None)
+
+
 def _resolve_definitely_equal_shape() -> Callable[[Any, Any], bool]:
     try:  # Prefer the internal helper when available (moved in newer JAX versions).
         from jax._src import core as jax_core_src
@@ -306,6 +315,7 @@ __all__ = [
     "new_jaxpr_eqn",
     "polynomial_decomposition",
     "preserve_precision_globals",
+    "prng_impl",
     "scan_arity",
     "trace_decomposition",
 ]

@@ -2,7 +2,7 @@
 
 ## Special Thanks
 
-✨ **[@yutomi7a](https://github.com/yutomi7a)** for finding and fixing an export bug in `jnp.arange` with integer dtypes ([#326](https://github.com/enpasos/jax2onnx/pull/326)).
+✨ **[@yutomi7a](https://github.com/yutomi7a)** for exports that reproduce `jax.random` from the key ([#331](https://github.com/enpasos/jax2onnx/pull/331)), and for finding and fixing an export bug in `jnp.arange` with integer dtypes ([#326](https://github.com/enpasos/jax2onnx/pull/326)).
 
 ✨ **[@danielkwalsh](https://github.com/danielkwalsh)** for finding and fixing a correctness bug in `jax.vmap` exports ([#318](https://github.com/enpasos/jax2onnx/pull/318)).
 

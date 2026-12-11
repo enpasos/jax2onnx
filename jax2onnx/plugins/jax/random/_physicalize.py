@@ -8,7 +8,9 @@ such as ``slice`` after ``split(key)[1]``, have no ONNX dtype. With
 ``prng_mode="threefry"`` the converter re-traces the JAXPR so that keys travel
 as key data:
 
-* ``random_wrap`` / ``random_unwrap`` become no-ops;
+* ``random_wrap`` / ``random_unwrap`` / ``random_clone`` become no-ops;
+* typed keys that the function captured, for example from a closure or a
+  model's state, are replaced by their key data before the re-trace;
 * ``random_bits``, ``random_split``, ``random_fold_in`` and ``random_seed``
   wrap their key operands locally and unwrap key results;
 * other first-order operations on keys run once per key word and stack the
@@ -24,13 +26,13 @@ from typing import Any, Callable, Final, Sequence
 import jax
 from jax import lax
 
-from jax2onnx._compat.jax import ClosedJaxpr, Jaxpr, Literal
+from jax2onnx._compat.jax import ClosedJaxpr, Jaxpr, Literal, prng_impl
 
 _KEY_PRIMITIVES: Final[frozenset[str]] = frozenset(
     {"random_bits", "random_split", "random_fold_in", "random_seed"}
 )
 _PASSTHROUGH_PRIMITIVES: Final[frozenset[str]] = frozenset(
-    {"random_wrap", "random_unwrap"}
+    {"random_wrap", "random_unwrap", "random_clone"}
 )
 _INLINE_PRIMITIVES: Final[frozenset[str]] = frozenset(
     {
@@ -124,19 +126,29 @@ def _physicalize_param(value: Any) -> Any:
     return value
 
 
+def _physical_constant(value: Any, aval: Any) -> Any:
+    """Key data of a captured typed key; any other constant is returned as is.
+
+    The key is concrete, so its data is computed here. Staging the conversion
+    into the re-trace would leave the typed key behind as a constant of the
+    new JAXPR.
+    """
+    if not _is_key_aval(aval):
+        return value
+    with jax.ensure_compile_time_eval():
+        return jax.random.key_data(value)
+
+
 def _eval(jaxpr: Jaxpr, consts: Sequence[Any], args: Sequence[Any]) -> list[Any]:
     env: dict[Any, Any] = {}
 
     def read(var: Any) -> Any:
         if isinstance(var, Literal):
-            return var.val
+            return _physical_constant(var.val, var.aval)
         return env[var]
 
-    def physical(value: Any, aval: Any) -> Any:
-        return jax.random.key_data(value) if _is_key_aval(aval) else value
-
     for var, const in zip(jaxpr.constvars, consts):
-        env[var] = physical(const, var.aval)
+        env[var] = _physical_constant(const, var.aval)
     for var, arg in zip(jaxpr.invars, args):
         env[var] = arg
 
@@ -150,7 +162,7 @@ def _eval(jaxpr: Jaxpr, consts: Sequence[Any], args: Sequence[Any]) -> list[Any]
             outs = ins
         elif name in _KEY_PRIMITIVES:
             wrapped = [
-                jax.random.wrap_key_data(x, impl=v.aval.dtype._impl) if k else x
+                jax.random.wrap_key_data(x, impl=prng_impl(v.aval.dtype)) if k else x
                 for x, v, k in zip(ins, eqn.invars, in_keys)
             ]
             raw = _bind(eqn, wrapped, dict(eqn.params))

@@ -113,7 +113,9 @@ CPU ONNX Runtime 1.32.0 has no kernels for the opset-22 versions of
 `Bernoulli` and `Multinomial`. Exports that draw random numbers, for example
 through `jax.random.normal`, `jax.random.bernoulli`, `jax.random.bits` or
 `lax.rng_uniform`, are valid at the default opset 23 but fail to load there with
-`NOT_IMPLEMENTED`. Export them with `opset=21` to run on that runtime.
+`NOT_IMPLEMENTED`. Export them with `opset=21` to run on that runtime. For
+`jax.random`, `prng_mode="threefry"` uses none of these operators; see
+[Key-faithful random numbers](#key-faithful-random-numbers).
 
 `jax.random.uniform` additionally requires opset 26 for every dtype, because
 JAX builds it with `lax.bitcast_convert_type`, which lowers to `BitCast`.
@@ -125,16 +127,25 @@ on each run, and none of them match JAX. With `to_onnx(..., prng_mode="threefry"
 the export computes JAX's Threefry-2x32 generator from the key with `Add`,
 `BitShift`, `BitwiseOr` and `BitwiseXor`, and uses no `Random*` operator.
 `random_bits`, `split`, `fold_in` and `key` then match `jax.random` bit for bit,
-including typed keys, `vmap` over keys and keys carried through `scan` and
-`cond`. Each Threefry evaluation adds about 120 nodes.
+including typed keys, keys that the function reads from a closure or from a
+model's state, `vmap` over keys or seeds, and keys carried through `scan` and
+`cond`. Each Threefry evaluation adds about 120 nodes. A large draw adds no
+large constant to the file.
 
 * It reproduces JAX with `jax_threefry_partitionable=True`, the JAX default,
   and raises otherwise.
+* It supports keys of JAX's default `threefry2x32` generator. A key of another
+  generator, such as `rbg` or `unsafe_rbg`, raises `NotImplementedError`.
+* `BitwiseXor` and `BitwiseOr` need opset 18. Below opset 18 the export raises
+  `NotImplementedError` and names the required opset.
+* `jax.random.split` uses the Threefry lowering in every mode, so the three
+  limits above also apply to it in the default mode.
 * Samplers that build floats from random bits, such as `uniform`, `normal`,
-  `bernoulli` and `categorical`, need opset 26 for `BitCast`. Below opset 26
-  the export raises `NotImplementedError` and names the required opset.
-  `uniform` and `bernoulli` match JAX exactly; `normal` matches to float32
-  rounding of `erf_inv`.
+  `truncated_normal`, `bernoulli` and `categorical`, need opset 26 for
+  `BitCast`. Below opset 26 the export raises `NotImplementedError` and names
+  the required opset. `uniform` and `bernoulli` match JAX exactly; `normal` and
+  `truncated_normal` match to float32 rounding of `erf_inv`. In the default
+  mode `truncated_normal` exports as zeros.
 * Shapes passed to the samplers must be static.
 * `@onnx_function` bodies that are traced while lowering are not rewritten,
   so typed keys inside them are not supported in this mode.

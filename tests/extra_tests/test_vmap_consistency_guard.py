@@ -38,9 +38,6 @@ KNOWN_DEFECTS: dict[str, str] = {
     "lax/cond/cond_with_scatter": (
         "a branch subgraph reads a value ahead of the node that produces it"
     ),
-    "random/random_seed/random_seed_basic": (
-        "joins the two key words with different ranks"
-    ),
 }
 
 _UNFED_DTYPES = ("float16", "bfloat16")
