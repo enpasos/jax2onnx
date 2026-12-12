@@ -171,14 +171,14 @@ belongs to the [canonical plugin example](../plugin_system.md#primitive-plugins)
 
 | Pass | Scope | Purpose |
 | --- | --- | --- |
-| `name_fix` | model | Normalize generated names through the ONNX Script pass stack. |
+| `name_fix` | model | Normalize generated names with `onnx_ir.passes.common.NameFixPass`. |
 | `remove_redundant_casts` | graph + functions | Drop casts whose input already has the target dtype, and fold immediate cast pairs with no net dtype change. |
 | `remove_redundant_transpose_reduce` | graph + functions | Remove transpose/reduce patterns where axes and shapes prove the transpose has no semantic effect. |
 | `remove_redundant_transpose_add_forests` | graph + functions | Collapse broadcast-add forests introduced by layout conversions when every branch can be safely rewired. |
 | `remove_redundant_transpose_pairs` | graph + functions | Fold inverse transpose pairs across shape-preserving elementwise chains. |
 | `remove_redundant_reshape_pairs` | graph + functions | Fold flatten/unflatten pairs across shape-preserving elementwise chains. |
 | `remove_identity_reshapes` | graph + functions | Drop reshapes whose requested static shape exactly matches the input shape. |
-| `common_subexpression_elimination` | model | Run the ONNX Script CSE pass on the top-level model. |
+| `common_subexpression_elimination` | model | Merge equivalent computations with `onnx_ir.passes.common.CommonSubexpressionEliminationPass`, preserving [signed zero attributes and independent Dropout calls](../../about/dependencies.md#why-jax2onnx-requires-onnx-ir-120). |
 | `lift_constants_to_initializers` | model | Lift eligible `Constant` nodes to graph initializers. |
 | `fold_conv_transpose_constant_bias` | graph + functions | Attach a direct immutable channel bias as an absent ConvTranspose bias input. |
 | `rewrite_mul_sigmoid_as_swish` | graph + functions | Replace an exact input-times-sigmoid pattern with Swish where the opset supports it. |

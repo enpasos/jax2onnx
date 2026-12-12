@@ -598,14 +598,14 @@ def to_onnx(
             LayerNorm with use_fast_variance=False traces JAX in every mode.
             `"force_decomposed"` selects the explicit graph. Runtime graph optimization is separate from
             the exported representation. See the user guide for tested limits.
-        prng_mode: Lowering of `jax.random`. `"onnx"` (default) keeps the
-            ONNX `Random*` lowering, which ignores the key. `"threefry"`
-            lowers JAX's Threefry-2x32 PRNG to integer ONNX operators, so the
-            model reproduces `jax.random` for a given key (with
-            `jax_threefry_partitionable=True`, the JAX default). `random_bits`,
-            `split` and `fold_in` need opset 18 or later; samplers that build
-            floats from bits, such as `uniform` and `normal`, need opset 26 or
-            later for `BitCast`. Shapes must be static.
+        prng_mode: The default `"onnx"` uses ONNX random operators that ignore
+            the key. `"threefry"` reproduces JAX's random bits for a given key
+            with `jax_threefry_partitionable=True` (the JAX default). Floating
+            samples can differ slightly due to rounding. Threefry `bits`,
+            `split` and `fold_in` need opset 18 or later. Both modes use
+            Threefry for `split`. Samplers that build floats from bits, such
+            as `uniform` and `normal`, need opset 26 or later for `BitCast`.
+            Shapes must be static.
         state: Optional sequence of `StateInput` entries. Each names one array
             that is a pytree leaf of `fn` and exports it as a graph input with
             the array as its saved default, instead of an anonymous constant.

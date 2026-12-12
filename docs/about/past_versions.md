@@ -1,5 +1,17 @@
 # Past Versions
 
+- **0.19.2** fixed `jax.vmap` exports for dot and matrix products, outer
+  products, broadcasting between samples of different ranks, Equinox layers
+  and `jax.nn.standardize`. Reshapes now respect axis order, including
+  Fortran-order reshapes and convolutions with a kernel per sample.
+  The release also fixed complex transposes, integer matrix products,
+  scalar `jnp.dot`, signed shifts, shape handling in `jnp.add` and `jnp.clip`,
+  and the default argument to `jnp.select`. Each `@onnx_function` instance
+  keeps its own output signature. A regression test compares mapped primitive
+  exports against JAX. The release added support for JAX 0.12.1, including
+  `lax.fmuladd` and the optional MaxText examples, and refreshed locked
+  dependencies without changing the declared minimums. On JAX 0.12.1,
+  [`jnp.modf` requires opset 26](../user_guide/known_limitations.md#sign-bit-functions-from-opset-26).
 - **0.19.1**: Kept bfloat16 exports valid at the target opset: operators that
   ONNX admits for bfloat16 only from a later opset compute in float32 between
   bfloat16 values, and cases that casts cannot fix raise `NotImplementedError`

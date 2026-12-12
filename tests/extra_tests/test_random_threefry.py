@@ -1,6 +1,6 @@
 # tests/extra_tests/test_random_threefry.py
 
-"""``prng_mode="threefry"`` reproduces ``jax.random`` bit for bit."""
+"""Check Threefry keys and bits exactly, and floating samplers against JAX."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import onnx
 import pytest
+from onnx.reference import ReferenceEvaluator
 
 from jax2onnx.user_interface import to_onnx
 
@@ -141,6 +142,54 @@ _FLOAT_CASES: dict[str, tuple[Callable[[Any], Any], bool]] = {
 def test_threefry_samplers_match_jax_at_opset_26(name: str) -> None:
     fn, exact = _FLOAT_CASES[name]
     _check(fn, opset=26, exact=exact)
+
+
+@pytest.mark.parametrize("x64", [False, True])
+def test_threefry_normal_default_dtype_follows_jax(x64: bool) -> None:
+    def sample(k: jax.Array) -> jax.Array:
+        return jax.random.normal(_W(k), (6,))
+
+    with jax.enable_x64(x64):
+        model = to_onnx(sample, [_KEY_SPEC], opset=26, prng_mode="threefry")
+        onnx.checker.check_model(model, full_check=True)
+        # CPU ONNX Runtime has no double-precision Erf kernel.
+        dtype = onnx.TensorProto.DOUBLE if x64 else onnx.TensorProto.FLOAT
+        assert model.graph.output[0].type.tensor_type.elem_type == dtype
+        key = np.array([0, 42], dtype=np.uint32)
+        (got,) = ReferenceEvaluator(model).run(None, {model.graph.input[0].name: key})
+        np.testing.assert_allclose(got, sample(key), atol=1e-6, rtol=1e-6)
+
+
+@pytest.mark.parametrize("x64", [False, True])
+@pytest.mark.parametrize("dtype", [jnp.float16, jnp.bfloat16])
+@pytest.mark.parametrize("truncated", [False, True])
+def test_threefry_low_precision_normal(x64: bool, dtype: Any, truncated: bool) -> None:
+    def sample(k: jax.Array) -> jax.Array:
+        if truncated:
+            return jax.random.truncated_normal(_W(k), -1.0, 1.0, (64,), dtype=dtype)
+        return jax.random.normal(_W(k), (64,), dtype=dtype)
+
+    with jax.enable_x64(x64):
+        model = to_onnx(sample, [_KEY_SPEC], opset=26, prng_mode="threefry")
+        onnx.checker.check_model(model, full_check=True)
+        expected_type = onnx.helper.np_dtype_to_tensor_dtype(np.dtype(dtype))
+        assert model.graph.output[0].type.tensor_type.elem_type == expected_type
+        key = np.array([0, 42], dtype=np.uint32)
+        feeds = {model.graph.input[0].name: key}
+        if dtype == jnp.float16:
+            session = ort.InferenceSession(
+                model.SerializeToString(), providers=["CPUExecutionProvider"]
+            )
+            (got,) = session.run(None, feeds)
+        else:
+            # CPU ONNX Runtime lacks bfloat16 arithmetic kernels.
+            (got,) = ReferenceEvaluator(model).run(None, feeds)
+        np.testing.assert_allclose(
+            got.astype(np.float32),
+            np.asarray(sample(key), dtype=np.float32),
+            atol=2e-3,
+            rtol=2e-3,
+        )
 
 
 def test_threefry_seed_matches_jax() -> None:

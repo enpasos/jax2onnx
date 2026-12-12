@@ -16,6 +16,7 @@ from jax2onnx.plugins._ir_shapes import (
 )
 from jax2onnx.plugins.jax.lax._index_utils import _cast_to_i64, _const_i64
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -153,6 +154,25 @@ class SelectNPlugin(PrimitiveLeafPlugin):
             selector_var, name_hint=ctx.fresh_name("select_idx")
         )
 
+        # ONNX Runtime lacks Where for Boolean data. Keep the predicate
+        # Boolean, select between zeros and ones, and restore the dtype once.
+        bool_cases = len(case_vars) > 1 and out_var.aval.dtype == np.bool_
+
+        def _case_value(var: Any) -> ir.Value:
+            value = ctx.require_value_for_var(var)
+            if bool_cases:
+                return cast_value_to_dtype(
+                    ctx, value, ir.DataType.INT32, name_hint="select_case_i32"
+                )
+            return value
+
+        def _bind_result(value: ir.Value) -> None:
+            if bool_cases:
+                value = cast_value_to_dtype(
+                    ctx, value, ir.DataType.BOOL, name_hint="select_result_bool"
+                )
+            ctx.bind_value_for_var(out_var, value)
+
         out_shape: tuple[DimInput, ...] = tuple(getattr(out_var.aval, "shape", ()))
         selector_shape: tuple[DimInput, ...] = tuple(
             getattr(selector_var.aval, "shape", ())
@@ -180,12 +200,8 @@ class SelectNPlugin(PrimitiveLeafPlugin):
                 )
                 _ensure_tensor_metadata(cond_val, selector_shape, ir.DataType.BOOL)
 
-            true_val = ctx.get_value_for_var(
-                case_vars[1], name_hint=ctx.fresh_name("select_true")
-            )
-            false_val = ctx.get_value_for_var(
-                case_vars[0], name_hint=ctx.fresh_name("select_false")
-            )
+            true_val = _case_value(case_vars[1])
+            false_val = _case_value(case_vars[0])
 
             desired_name = getattr(out_spec, "name", None) or ctx.fresh_name("Where")
             where_out = cast(
@@ -199,7 +215,7 @@ class SelectNPlugin(PrimitiveLeafPlugin):
             )
             result_dtype = getattr(getattr(true_val, "type", None), "dtype", None)
             _ensure_tensor_metadata(where_out, out_shape, result_dtype)
-            ctx.bind_value_for_var(out_var, where_out)
+            _bind_result(where_out)
             return
 
         # --- Integer selector path -------------------------------------------------
@@ -211,9 +227,7 @@ class SelectNPlugin(PrimitiveLeafPlugin):
         if selector_var.aval.dtype != np.int64:
             selector_i64 = _cast_to_i64(ctx, selector_val, ctx.fresh_name("select_i64"))
 
-        current_val = ctx.get_value_for_var(
-            case_vars[0], name_hint=ctx.fresh_name("select_case0")
-        )
+        current_val = _case_value(case_vars[0])
         current_dtype = getattr(getattr(current_val, "type", None), "dtype", None)
 
         if len(case_vars) == 1:
@@ -230,9 +244,7 @@ class SelectNPlugin(PrimitiveLeafPlugin):
 
         result_val = current_val
         for idx, case_var in enumerate(case_vars[1:], start=1):
-            case_val = ctx.get_value_for_var(
-                case_var, name_hint=ctx.fresh_name(f"select_case{idx}")
-            )
+            case_val = _case_value(case_var)
             case_dtype = getattr(
                 getattr(case_val, "type", None), "dtype", current_dtype
             )
@@ -262,4 +274,4 @@ class SelectNPlugin(PrimitiveLeafPlugin):
             _ensure_tensor_metadata(result_val, out_shape, case_dtype)
             current_dtype = case_dtype
 
-        ctx.bind_value_for_var(out_var, result_val)
+        _bind_result(result_val)

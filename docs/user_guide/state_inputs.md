@@ -183,6 +183,18 @@ enforced by a test that carries its ID.
 | K11 Limits fail loudly | The export raises for an array that an `@onnx_function`-decorated module reads from itself, and for `inputs_as_nchw` indices that address state. State passed to a free `@onnx_function` as an argument works, and so do decorated modules whose own arrays are not declared. |
 | K12 Neutral and repeatable | `state=None` and `state=()` produce the bytes of an export without the option. Repeating an export produces identical bytes. |
 
+## Saving an IR model
+
+With `return_mode="ir"`, you can save the returned model using
+[`onnx_ir.save`](https://github.com/onnx/ir-py/pull/503). Starting with
+`onnx-ir` 1.2.0, the writer keeps the tensor's `metadata_props` when it
+moves the data to a separate file. A tensor whose size equals
+`size_threshold_bytes` now goes into that file as well.
+
+For direct export, `to_onnx(..., return_mode="file")` uses
+`onnx.save_model`. Its handling of state metadata and external data
+is unchanged.
+
 ## What is not promised
 
 - **Training or gradient semantics.** Metadata is opaque caller data, and
@@ -202,9 +214,6 @@ enforced by a test that carries its ID.
   while creating a session for a file with overridable float16 state. See
   [FP16 State before ONNX Runtime 1.30](known_limitations.md#fp16-state-before-onnx-runtime-130)
   for the affected cases and the ways to load such a file.
-- **Labels through other writers.** `onnx_ir.save` with external data drops
-  tensor metadata (checked with onnx-ir 1.1.0). Write files with
-  `return_mode="file"`, or save the returned proto with `onnx.save_model`.
 
 A lowering that needs a compile-time constant where you supply state fails
 with that lowering's own error, because state is not a constant during export.

@@ -77,10 +77,16 @@ model through Python ONNX Runtime CPU and `onnxruntime-web/wasm`, then compares
 the outputs. A second runner launches the same WASM validation inside
 Chrome/Chromium via Playwright.
 
-Install the repository's JavaScript dependency first:
+For these validation checks, run Python from the root of a `jax2onnx`
+checkout with the project's dependencies installed. The Python helper
+uses the JavaScript runners in `scripts/`, which the 0.20.0 wheel does
+not include. A browser app that runs an already exported model only needs
+the model and ONNX Runtime Web.
+
+Install the JavaScript dependencies from the lockfile:
 
 ```bash
-npm install
+npm ci
 ```
 
 For direct validation in Python:

@@ -65,16 +65,56 @@ single self-contained `.onnx` file instead of spilling large initializers into a
   [Normalization Representation](#normalization-representation) and
   [Known Limitations](known_limitations.md) for the selection rules and tested
   accuracy limits.
-- `prng_mode`: Lowering of `jax.random`. `"onnx"` (default) emits ONNX
-  `Random*` operators, which ignore the key. `"threefry"` lowers JAX's
-  Threefry-2x32 PRNG to integer operators, so the model returns the same
-  numbers as `jax.random` for the same key. See
-  [Key-faithful random numbers](known_limitations.md#key-faithful-random-numbers).
+- `prng_mode` selects how the model generates [random numbers](#random-numbers).
+  Choose `"threefry"` to reproduce JAX's random bits from a key. The default
+  `"onnx"` uses ONNX random operators that ignore the key.
 - `inputs_as_nchw` / `outputs_as_nchw`: Adapt the external ONNX interface to NCHW while keeping the traced JAX computation in its original layout.
 - `input_names` / `output_names`: Apply stable user-facing names after conversion.
 - `state` / `allow_unused_state`: Export chosen arrays of the model as named inputs
   with saved defaults instead of anonymous constants. See
   [Model State as Inputs](state_inputs.md).
+
+## Random Numbers
+
+To supply a different key at each inference call, expose the key's two
+`uint32` words as a model input. Use `jax.random.wrap_key_data` inside the
+function to reconstruct the typed key.
+
+```python
+import jax
+import jax.numpy as jnp
+import numpy as np
+import onnxruntime as ort
+
+from jax2onnx import to_onnx
+
+
+def sample(words):
+    key = jax.random.wrap_key_data(words)
+    return jax.random.normal(key, (4,), dtype=jnp.float32)
+
+
+model = to_onnx(
+    sample,
+    [jax.ShapeDtypeStruct((2,), jnp.uint32)],
+    input_names=["key"],
+    prng_mode="threefry",
+    opset=26,
+)
+session = ort.InferenceSession(
+    model.SerializeToString(), providers=["CPUExecutionProvider"]
+)
+words = np.asarray(jax.random.key_data(jax.random.key(42)))
+(draw,) = session.run(None, {"key": words})
+np.testing.assert_allclose(draw, sample(words), rtol=1e-6, atol=1e-6)
+```
+
+In Threefry mode, the same key gives the same random bits as JAX. Floating
+samples can differ slightly due to rounding. `bits`, `split` and `fold_in`
+need opset 18 or later. Samplers such as `normal` and `uniform` need opset 26
+or later for `BitCast`. Both modes use Threefry for `split`. See
+[Key-faithful random numbers](known_limitations.md#key-faithful-random-numbers)
+for generator, shape and runtime requirements.
 
 ## Dtypes and Precision
 

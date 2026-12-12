@@ -1,7 +1,7 @@
 # file: pyproject.toml
 [project]
 name = "jax2onnx"
-version = "0.19.2"
+version = "0.20.0"
 description = "export JAX to ONNX"
 authors = [{ name = "enpasos", email = "matthias.unverzagt@enpasos.ai" }]
 readme = "README.md"
@@ -18,7 +18,7 @@ dependencies = [
     "onnxruntime>=1.24.1",
     "einops>=0.8.1",
     "equinox>=0.13.1",
-    "onnx-ir>=1.0.0",
+    "onnx-ir>=1.2.0",
     "huggingface-hub>=0.26.0",
     "dm-pix>=0.4.4"
 ]
@@ -66,7 +66,7 @@ Pillow = "*"
 
 [tool.poetry]
 name = "jax2onnx"
-version = "0.19.2"
+version = "0.20.0"
 description = "export JAX to ONNX"
 authors = ["enpasos <matthias.unverzagt@enpasos.ai>"]
 readme = "README.md"

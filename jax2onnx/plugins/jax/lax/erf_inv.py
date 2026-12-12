@@ -9,7 +9,8 @@ from typing import Any
 from jax2onnx._compat.jax import JaxprEqn
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.ir_utils import ir_dtype_to_numpy
+from jax2onnx.ir_utils import numpy_dtype_to_ir
+from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -79,12 +80,15 @@ class ErfInvPlugin(PrimitiveLeafPlugin):
         if callable(producer) and producer() is not None:
             desired_name = ctx.fresh_name("erf_inv_out")
 
-        dtype_enum = getattr(getattr(x_val, "type", None), "dtype", None)
-        np_dtype = ir_dtype_to_numpy(dtype_enum, default=None)
-        if np_dtype is None:
-            aval = getattr(x_var, "aval", None)
-            np_dtype = np.dtype(getattr(aval, "dtype", np.float32))
-        ir_dtype = ir.DataType.FLOAT if np_dtype == np.float32 else ir.DataType.DOUBLE
+        np_dtype = np.dtype(out_var.aval.dtype)
+        result_dtype = numpy_dtype_to_ir(np_dtype)
+        # Refine in float32 and round once at the primitive's result boundary.
+        if result_dtype in (ir.DataType.FLOAT16, ir.DataType.BFLOAT16):
+            np_dtype = np.dtype(np.float32)
+            x_val = cast_value_to_dtype(
+                ctx, x_val, ir.DataType.FLOAT, name_hint="erf_inv_work"
+            )
+        ir_dtype = numpy_dtype_to_ir(np_dtype)
 
         # Winitzki approximation constants.
         a = ctx.bind_const_for_var(object(), np.asarray(0.147, dtype=np_dtype))
@@ -228,11 +232,11 @@ class ErfInvPlugin(PrimitiveLeafPlugin):
             )
             self._stamp_like(x_curr, x_val, dtype=ir_dtype)
 
+        x_curr = cast_value_to_dtype(
+            ctx, x_curr, result_dtype, name_hint="erf_inv_rounded"
+        )
         result = ctx.builder.Identity(x_curr, _outputs=[desired_name])
-        if getattr(out_spec, "type", None) is not None:
-            result.type = out_spec.type
-        elif getattr(x_val, "type", None) is not None:
-            result.type = x_val.type
+        result.type = ir.TensorType(result_dtype)
         if getattr(out_spec, "shape", None) is not None:
             result.shape = out_spec.shape
         elif getattr(x_val, "shape", None) is not None:

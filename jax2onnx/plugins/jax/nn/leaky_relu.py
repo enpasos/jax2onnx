@@ -6,6 +6,7 @@ from typing import Callable, ClassVar, Final
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax2onnx._compat.jax import (
     AbstractValue,
     JaxprEqn,
@@ -136,6 +137,21 @@ class LeakyReluPlugin(PrimitiveLeafPlugin):
                 raise RuntimeError("Original jax.nn.leaky_relu not found")
 
             def _patched(x: ArrayLike, negative_slope: float = 0.01) -> ArrayLike:
+                # ORT can merge LeakyRelu(+0) and LeakyRelu(-0). Select a
+                # factor so Where never has to carry a signed zero. For -0,
+                # negate both operands to keep the zero factor positive.
+                if (
+                    isinstance(negative_slope, (float, np.floating))
+                    and negative_slope == 0.0
+                ):
+                    value = jnp.asarray(x, dtype=jnp.result_type(x, negative_slope))
+                    negative = np.signbit(negative_slope)
+                    factor = jnp.where(
+                        value >= 0,
+                        jnp.asarray(-1 if negative else 1, dtype=value.dtype),
+                        jnp.asarray(0, dtype=value.dtype),
+                    )
+                    return (-value if negative else value) * factor
                 return cls._PRIM.bind(x, negative_slope=negative_slope)
 
             return _patched

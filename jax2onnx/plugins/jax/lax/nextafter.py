@@ -141,8 +141,10 @@ class NextAfterPlugin(PrimitiveLeafPlugin):
                 np.asarray(1.0, dtype=np_dtype),
             )
         )
-        min_normal = _const(np.finfo(np_dtype).tiny)
-        max_finite = _const(np.finfo(np_dtype).max)
+        # NumPy's finfo does not recognize bfloat16 with older ml_dtypes.
+        limits = jax.numpy.finfo(np_dtype)
+        min_normal = _const(float(limits.tiny))
+        max_finite = _const(float(limits.max))
         mantissa_bits_f = _const(float(mantissa_bits))
         min_exp_f = _const(float(min_exp))
         max_exp_f = _const(float(max_exp))

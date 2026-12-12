@@ -50,6 +50,7 @@ def _check(source, inputs):
     assert actual.shape == expected.shape
     assert actual.dtype == expected.dtype
     np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
+    return model
 
 
 _BINARY = {
@@ -240,3 +241,65 @@ def test_convolution_with_mapped_kernels_and_images(in_axes):
 )
 def test_fortran_order_reshape(reshape):
     _check(reshape, [_values(np.random.default_rng(9), (2, 3, 5), _FLOAT)])
+
+
+def test_vmap_nested_cond_uses_a_boolean_predicate_per_sample():
+    def choose(x, y, flag):
+        return jax.lax.cond(
+            x > 5,
+            lambda value: jax.lax.cond(flag, lambda z: z * 10, lambda z: z - 10, value),
+            lambda value: value + 100,
+            y,
+        )
+
+    # Exercise both inner arms and the outer fallback in the same batch.
+    inputs = [
+        np.array([6, 8, 2], dtype=_INT),
+        np.array([1.5, 2.5, 3.5], dtype=_FLOAT),
+        np.array([True, False, True]),
+    ]
+    _check(jax.vmap(choose), inputs)
+
+
+@pytest.mark.parametrize("apply_updates", [True, False])
+def test_vmap_cond_scatter_add_captures_transposed_operands(apply_updates):
+    def update(x, delta, flag):
+        def scatter(operand, values):
+            return jax.lax.scatter_add(
+                operand,
+                jnp.array([[1], [3]], dtype=jnp.int32),
+                values,
+                jax.lax.ScatterDimensionNumbers(
+                    update_window_dims=(1,),
+                    inserted_window_dims=(0,),
+                    scatter_dims_to_operand_dims=(0,),
+                ),
+            )
+
+        return jax.lax.cond(flag, scatter, lambda operand, _: operand, x, delta)
+
+    # Map the last axis. The branch must capture both transposed arrays.
+    inputs = [
+        np.arange(45, dtype=_FLOAT).reshape(5, 3, 3),
+        np.arange(18, dtype=_FLOAT).reshape(2, 3, 3) + 1,
+        np.asarray(apply_updates),
+    ]
+    _check(jax.vmap(update, in_axes=(2, 2, None)), inputs)
+
+
+@pytest.mark.parametrize("integer_selector", [False, True])
+def test_vmap_select_n_preserves_boolean_values(integer_selector):
+    inputs = [
+        np.array([False, True, True]),
+        np.array([True, False, True]),
+        np.array([False, True, False]),
+    ]
+    if integer_selector:
+        inputs[0] = np.array([0, 1, 2], dtype=_INT)
+        inputs.append(np.array([True, False, False]))
+    model = _check(jax.vmap(jax.lax.select_n), inputs)
+    types = {v.name: v.type.tensor_type.elem_type for v in model.graph.value_info}
+    selections = [n for n in model.graph.node if n.op_type == "Where"]
+    assert selections
+    assert all(types[n.output[0]] == onnx.TensorProto.INT32 for n in selections)
+    assert model.graph.output[0].type.tensor_type.elem_type == onnx.TensorProto.BOOL

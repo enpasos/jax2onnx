@@ -1,22 +1,37 @@
 # Dependencies
 
-**Major dependency versions in the lockfiles (updated 2026-12-04):**
+**Major dependency versions in the lockfiles (updated 2026-12-12)**
 
 | Library       | Version |
 |:--------------|:--------|
 | [`JAX / JAXLIB`](https://github.com/jax-ml/jax) | 0.10.2 (Python 3.11/3.12); 0.12.1 (Python 3.13/3.14) |
 | [`Flax`](https://github.com/google/flax) | 0.12.8 (Python 3.11/3.12); 0.12.12 (Python 3.13/3.14) |
 | [`Equinox`](https://github.com/patrick-kidger/equinox) | 0.13.8 |
-| [`onnx-ir`](https://github.com/onnx/ir-py) | 1.1.0 |
+| [`onnx-ir`](https://github.com/onnx/ir-py) | 1.2.0 |
 | [`onnx`](https://github.com/onnx/onnx) | 1.23.2 |
 | [`onnxruntime`](https://github.com/microsoft/onnxruntime) | 1.32.0 |
 | [`onnxruntime-web`](https://www.npmjs.com/package/onnxruntime-web) | 1.31.1 |
 
 Python versions come from `poetry.lock`. The Web runtime comes from
 `package-lock.json`, where it is locked for the Node.js and Chromium WASM
-validation flows. The supported minimums are `onnx-ir` 1.0.0 and ONNX Runtime
+validation flows. The supported minimums are `onnx-ir` 1.2.0 and ONNX Runtime
 1.24.1. Exports do not select operators by the runtime installed on the export
 machine.
+
+## Why jax2onnx requires onnx-ir 1.2.0
+
+The [IR optimizer](../developer_guide/advanced_topics/ir_optimizer.md)
+uses `onnx-ir` to merge equivalent computations. With 1.1.0, two
+`LeakyRelu` nodes with slopes of `+0.0` and `-0.0` could collapse into one.
+For negative inputs, the outputs have opposite zero signs, which matter
+when a later operation takes their reciprocals. Version 1.2.0
+[distinguishes the signs of floating-point attributes](https://github.com/onnx/ir-py/pull/531)
+and [keeps independent Dropout evaluations separate](https://github.com/onnx/ir-py/pull/533).
+
+Version 1.2.0 also [preserves tensor metadata when saving external data](https://github.com/onnx/ir-py/pull/503).
+This matters when saving a returned IR model with `onnx_ir.save`. The
+[state export guide](../user_guide/state_inputs.md#saving-an-ir-model) explains
+how this differs from `to_onnx(..., return_mode="file")`.
 
 ## ONNX Runtime kernel gaps
 
@@ -35,7 +50,7 @@ replace it.
 | No float64 `Atan` | 1.24.1, 1.31.0, 1.32.0 | float64 `atan2` | Two half-angle reductions and a float64 polynomial. Six subnormal input pairs remain unqualified; see [Known Limitations](../user_guide/known_limitations.md#fp64-atan2-subnormal-inputs). |
 | No float64 `Conv` | 1.24.1, 1.31.0, 1.32.0 | float64 convolutions and complex128 components | Unit kernels, strides and dilations with zero padding use a grouped float64 `Einsum`. Other float64 `Conv` exports keep their types but fail to load; their numerics are unqualified. |
 | Transpose–MatMul fusion creates an unsupported float64 `com.microsoft.FusedMatMul` | 1.24.1 with optimizations | float64 pointwise convolutions | A channel-first `Einsum` avoids the pattern and stays in float64. |
-| No float64 `Erf` | 1.24.1, 1.31.0, 1.32.0 | float64 exact `jax.nn.gelu`, `nnx.gelu` | None: the export uses `Erf` (or `Gelu`, which expands to it) and fails to load; float64 test variants are skipped. |
+| No float64 `Erf` | 1.24.1, 1.31.0, 1.32.0 | float64 exact `jax.nn.gelu`, `nnx.gelu` and Threefry `normal` and `truncated_normal` samples | Models using float64 `Erf` directly or through `Gelu` fail to load. For normal samples, request `dtype=jnp.float32` if appropriate. |
 | `Where` returns `+0.0` when it selects `-0.0` | 1.24.1, 1.31.0 | `log1p`, `expm1`, `sinh`, floating-point sort keys | `log1p` and `sinh` end in `Mul` to keep the sign; `expm1(-0.0)` exports as `+0.0`. Sorting computes the permutation from sanitized keys and gathers the original values. |
 | Cubic `Resize` only for 2-D inputs or 4-D inputs that keep the first two axes; linear `Resize` only for some layouts; `exclude_outside` rejected on linear `Resize` without antialias | 1.28.0, 1.32.0 | `jax.image.resize` with `linear`, `cubic` or `cubic-pytorch` | Up to two resized axes are transposed last and folded into `(1, C, H, W)`. `exclude_outside` is set only on cubic `Resize` and with antialias. More resized axes use one `MatMul` per axis. |
 | No float64 `Resize` | 1.32.0 | float64 `jax.image.resize` other than `nearest` | One `MatMul` per resized axis. |
@@ -47,6 +62,9 @@ replace it.
 | Half-kernel adaptations can remove float16 rounding boundaries | 1.24.1, 1.31.0, 1.31.1 | float16 `Add`, `Sub`, `Mul`, `rsqrt` | Float32 work with an explicit float16 result cast. `rsqrt` keeps `Sqrt` and `Div` in float32 before its single cast. |
 | No kernels for the opset-22 `RandomUniform`, `RandomUniformLike`, `RandomNormal`, `RandomNormalLike`, `Bernoulli` and `Multinomial` | 1.31.1, 1.32.0 | Lowerings that draw random numbers, such as `jax.random.normal`, `jax.random.bernoulli`, `jax.random.bits` and `lax.rng_uniform`, from opset 22, which includes the default 23 | None: the file is valid but fails to load with `NOT_IMPLEMENTED`. Export with `opset=21`. |
 | No uint32 `Where` | Missing in 1.24.1; present in 1.32.0 | `jax.random.randint` with `prng_mode="threefry"`, which selects between uint32 values | None: the file is valid but fails to load with `NOT_IMPLEMENTED` on that runtime. |
+| No uint16 `BitShift` | Missing in 1.31.0, present in 1.32.0 | `lax.shift_right_logical` on uint16, including float16 Threefry samples | Zero-extend both operands to uint32 for the logical right shift and cast the result back to uint16. |
+| No `Where` with boolean data | 1.24.1, 1.31.0, 1.32.0 | `lax.select_n` with boolean choices, including predicates in nested `lax.cond` under `jax.vmap` | Keep the predicate boolean, select between int32 values and cast the result back to boolean. |
+| Graph optimization merges `LeakyRelu` nodes with opposite zero slopes | 1.24.1 and 1.32.0 with basic or higher optimization | `jax.nn.leaky_relu` with slopes of `+0.0` and `-0.0` feeding reciprocals | For `+0.0`, multiply the input by zero for negative inputs and by one otherwise. For `-0.0`, multiply the negated input by zero or `-1` respectively. This also preserves the sign of zero inputs. |
 | Integer `ReduceSum` can saturate instead of wrapping | 1.24.1, 1.31.0, 1.31.1 | Integer reductions and window sums | Integer `CumSum` and index selection wrap exactly at the source width, also above `2**53`. |
 | A `CastLike` that widens a float16 constant aborts session creation with `ORT_ENABLE_ALL` | Aborts on 1.24.1, 1.27.0, 1.28.0, 1.29.0; loads on 1.30.0, 1.31.1, 1.32.0 | float16 parameters used in float32 work, such as the scale and bias of the explicit Flax NNX and Linen LayerNorm | The export never writes `CastLike`. It uses `Cast`, which the runtime folds on a constant, and a policy test rejects `CastLike`. See [below](#the-float16-initializer-optimizer-before-onnx-runtime-130). |
 | An overridable float16 initializer that is widened to float32 crashes session creation with `ORT_ENABLE_ALL` | Crashes on 1.24.1, 1.29.0; loads on 1.30.0, 1.32.0 | float16 state from `to_onnx(..., state=...)`: matrix product weights on 1.24.1, LayerNorm scale and bias on 1.24.1 and 1.29.0 | None. See [FP16 State before ONNX Runtime 1.30](../user_guide/known_limitations.md#fp16-state-before-onnx-runtime-130) for the ways to load such a file. |

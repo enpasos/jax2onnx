@@ -164,6 +164,9 @@ class RandomNormalPlugin(PrimitiveLeafPlugin):
         ) -> Callable[..., ArrayLike]:
             if orig is None:
                 raise RuntimeError("Original jax.random.normal not found")
+            if threefry_enabled():
+                # Let JAX choose the default dtype under the caller's x64 setting.
+                return orig
             setattr(cls._PRIM, storage_slot, orig)
 
             def _patched(
@@ -171,9 +174,6 @@ class RandomNormalPlugin(PrimitiveLeafPlugin):
                 shape: tuple[int, ...] | list[int] = (),
                 dtype: DTypeLike = jnp.float32,
             ) -> ArrayLike:
-                if threefry_enabled():
-                    # Trace JAX's own sampler so the key is honoured.
-                    return orig(key, shape, dtype)
                 shape_tuple = tuple(int(dim) for dim in shape)
                 return cls._PRIM.bind(
                     key,

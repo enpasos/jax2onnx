@@ -1,6 +1,6 @@
 # tests/extra_tests/test_shift_operand_shapes.py
 
-"""An arithmetic right shift declares the shapes that it computes."""
+"""Right shifts preserve the source shape, dtype and bit pattern."""
 
 from __future__ import annotations
 
@@ -52,6 +52,20 @@ def test_shift_right_arithmetic_broadcasts_a_scalar_operand(
     expected = np.asarray(fn(jnp.asarray(value), jnp.asarray(amount)))
     assert actual.dtype == expected.dtype
     np.testing.assert_array_equal(actual, expected)
+
+
+def test_logical_uint16_shift_uses_a_uint32_kernel() -> None:
+    value = np.array(0xFFFF, dtype=np.uint16)
+    amount = np.array([0, 1, 6, 15, 16, 31, 32, 65535], dtype=np.uint16)
+    model = to_onnx(jax.lax.shift_right_logical, [value, amount])
+    (actual,) = _run(model, value, amount)
+    expected = np.asarray(jax.lax.shift_right_logical(value, amount))
+    assert actual.dtype == np.uint16
+    np.testing.assert_array_equal(actual, expected)
+
+    (shift,) = (node for node in model.graph.node if node.op_type == "BitShift")
+    (intermediate,) = (v for v in model.graph.value_info if v.name == shift.output[0])
+    assert intermediate.type.tensor_type.elem_type == onnx.TensorProto.UINT32
 
 
 @pytest.mark.parametrize(

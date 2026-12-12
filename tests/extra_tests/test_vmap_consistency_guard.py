@@ -29,17 +29,6 @@ from tests.t_generator import (
     load_plugin_metadata,
 )
 
-# Testcases whose vmapped export loads or computes wrongly, with the defect.
-# An entry whose testcase passes fails the run until the entry is removed.
-KNOWN_DEFECTS: dict[str, str] = {
-    "lax/cond/cond_nested_conditional": (
-        "selects boolean branch results with Where, which ONNX Runtime lacks"
-    ),
-    "lax/cond/cond_with_scatter": (
-        "a branch subgraph reads a value ahead of the node that produces it"
-    ),
-}
-
 _UNFED_DTYPES = ("float16", "bfloat16")
 
 
@@ -175,25 +164,7 @@ def _brief(error: BaseException) -> str:
     return " ".join(str(error).split())[:300]
 
 
-_CASES = _metadata_cases()
-
-
-def _params() -> list[Any]:
-    params = []
-    for tp in _CASES:
-        case_id = _case_id(tp)
-        reason = KNOWN_DEFECTS.get(case_id)
-        marks = [pytest.mark.xfail(reason=reason, strict=True)] if reason else []
-        params.append(pytest.param(tp, id=case_id, marks=marks))
-    return params
-
-
-def test_known_defects_name_existing_testcases() -> None:
-    known = {_case_id(tp) for tp in _CASES}
-    assert sorted(set(KNOWN_DEFECTS) - known) == []
-
-
-@pytest.mark.parametrize("tp", _params())
+@pytest.mark.parametrize("tp", _metadata_cases(), ids=_case_id)
 def test_vmapped_export_is_refused_or_matches_jax(tp: dict[str, Any]) -> None:
     source = tp["callable"]
     if hasattr(source, "instantiate"):

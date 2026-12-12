@@ -122,19 +122,22 @@ JAX builds it with `lax.bitcast_convert_type`, which lowers to `BitCast`.
 
 ### Key-faithful random numbers
 
-The default lowering ignores the PRNG key: the same key gives different numbers
-on each run, and none of them match JAX. With `to_onnx(..., prng_mode="threefry")`
-the export computes JAX's Threefry-2x32 generator from the key with `Add`,
-`BitShift`, `BitwiseOr` and `BitwiseXor`, and uses no `Random*` operator.
-`random_bits`, `split`, `fold_in` and `key` then match `jax.random` bit for bit,
-including typed keys, keys that the function reads from a closure or from a
-model's state, `vmap` over keys or seeds, and keys carried through `scan` and
-`cond`. Each Threefry evaluation adds about 120 nodes. A large draw adds no
-large constant to the file.
+In the default `prng_mode="onnx"`, ONNX random operators ignore the key and
+can return different samples on successive calls. `fold_in` passes the key
+through unchanged and `truncated_normal` exports as zeros. The `split`
+operation itself uses Threefry in both modes.
 
-* It reproduces JAX with `jax_threefry_partitionable=True`, the JAX default,
-  and raises otherwise.
-* It supports keys of JAX's default `threefry2x32` generator. A key of another
+With [`prng_mode="threefry"`](api.md#random-numbers), the model computes
+JAX's Threefry-2x32 generator from the key using integer operators. The
+results of `jax.random.bits`, `split`, `fold_in` and `key` match JAX bit for
+bit. Pass a single key as a `uint32` input of shape `(2,)`. The traced
+function can also use typed keys captured from closures or model state,
+`vmap` over keys or seeds, and carry keys through `scan` and `cond`. Each
+Threefry evaluation adds about 120 nodes. Large draws generate counters
+with `Range` to avoid storing a table in the model.
+
+* Use `jax_threefry_partitionable=True`, the JAX default.
+* Use keys from JAX's default `threefry2x32` generator. A key from another
   generator, such as `rbg` or `unsafe_rbg`, raises `NotImplementedError`.
 * `BitwiseXor` and `BitwiseOr` need opset 18. Below opset 18 the export raises
   `NotImplementedError` and names the required opset.
@@ -143,9 +146,12 @@ large constant to the file.
 * Samplers that build floats from random bits, such as `uniform`, `normal`,
   `truncated_normal`, `bernoulli` and `categorical`, need opset 26 for
   `BitCast`. Below opset 26 the export raises `NotImplementedError` and names
-  the required opset. `uniform` and `bernoulli` match JAX exactly; `normal` and
-  `truncated_normal` match to float32 rounding of `erf_inv`. In the default
-  mode `truncated_normal` exports as zeros.
+  the required opset. Scaling a uniform sample to a different interval and
+  evaluating `erf_inv` for normal samples can introduce rounding differences.
+* CPU ONNX Runtime 1.32.0 lacks a float64 `Erf` kernel for `normal` and
+  `truncated_normal`, and lacks bfloat16 arithmetic kernels. For this
+  runtime, request `dtype=jnp.float32` explicitly when x64 is enabled.
+  See also the [kernel gaps for `randint` on older runtimes](../about/dependencies.md#onnx-runtime-kernel-gaps).
 * Shapes passed to the samplers must be static.
 * `@onnx_function` bodies that are traced while lowering are not rewritten,
   so typed keys inside them are not supported in this mode.
@@ -496,7 +502,7 @@ The limits were set from measurements with ONNX Runtime 1.29 on an AMD Ryzen 9
 digits. The current lockfile's CPU accuracy jobs target Python 3.12 with JAX
 and JAXLIB 0.10.2, Flax 0.12.8, and NumPy 2.4.6; and Python 3.13 with JAX and
 JAXLIB 0.12.1, Flax 0.12.12, and NumPy 2.5.5. Both use Equinox 0.13.8, ONNX
-1.23.2, ONNX IR 1.1.0, and ONNX Runtime 1.32.0. Each GitHub Actions accuracy
+1.23.2, ONNX IR 1.2.0, and ONNX Runtime 1.32.0. Each GitHub Actions accuracy
 job records its actual dependency versions, runner image, and CPU hardware in
 its job summary; use that record when interpreting a run. The CPU jobs are the
 authoritative numerical acceptance gate. Changes to limits, reference

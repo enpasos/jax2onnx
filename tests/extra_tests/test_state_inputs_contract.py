@@ -23,6 +23,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import onnx
+import onnx_ir as ir
 import onnxruntime as ort  # type: ignore[import-untyped]
 import pytest
 
@@ -1026,6 +1027,34 @@ def test_K8_ir_models_carry_the_defaults() -> None:
     weight = ir_model.graph.initializers["weight"]
     assert weight.is_graph_input() and weight.const_value is not None
     assert dict(weight.const_value.metadata_props) == {"pkg.demo.trainable": "true"}
+
+
+def test_K8_ir_save_preserves_external_state_metadata(tmp_path: Path) -> None:
+    model = Scale(W(64))
+    labels = {"pkg.demo.path": "blocks/π/weight", "pkg.demo.trainable": "true"}
+    exported = to_onnx(
+        model,
+        [(2, 64)],
+        state=[StateInput(model.w, "weight", labels)],
+        return_mode="ir",
+    )
+    path = tmp_path / "model.onnx"
+    ir.save(
+        exported,
+        path,
+        external_data="model.onnx.data",
+        size_threshold_bytes=model.w.nbytes,
+    )
+    raw = onnx.load(path, load_external_data=False)
+    weight = next(t for t in raw.graph.initializer if t.name == "weight")
+    assert weight.data_location == onnx.TensorProto.EXTERNAL
+    assert _metadata(weight) == labels
+    restored = onnx.load(path)
+    onnx.checker.check_model(restored, full_check=True)
+    default = next(t for t in restored.graph.initializer if t.name == "weight")
+    assert (
+        onnx.numpy_helper.to_array(default).tobytes() == np.asarray(model.w).tobytes()
+    )
 
 
 def test_K11_declared_state_inside_a_function_module_fails() -> None:

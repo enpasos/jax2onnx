@@ -35,7 +35,7 @@ from jax2onnx.plugins.plugin_system import (
             "doc": "https://onnx.ai/onnx/operators/onnx__BitwiseXor.html",
         },
     ],
-    since="0.19.3",
+    since="0.20.0",
     context="primitives.random",
     component="random_split",
     testcases=[

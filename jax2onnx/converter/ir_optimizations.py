@@ -2475,7 +2475,11 @@ def remove_orphan_transposes_ir(graph: ir.Graph) -> None:
                 if out_name in graph_output_names:
                     is_live = True
                     break
-                if _has_named_consumer(nodes, producer=node, output_name=out_name):
+                # An If branch can capture the transpose without listing it
+                # among the parent node's inputs.
+                if _has_named_consumer(
+                    nodes, producer=node, output_name=out_name
+                ) or _nested_graph_references_value(nodes, out):
                     is_live = True
                     break
 
