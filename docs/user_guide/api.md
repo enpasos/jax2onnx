@@ -111,8 +111,8 @@ np.testing.assert_allclose(draw, sample(words), rtol=1e-6, atol=1e-6)
 
 In Threefry mode, the same key gives the same random bits as JAX. Floating
 samples can differ slightly due to rounding. `bits`, `split` and `fold_in`
-need opset 18 or later. Samplers such as `normal` and `uniform` need opset 26
-or later for `BitCast`. Both modes use Threefry for `split`. See
+need opset 18 or later, and so do samplers such as `normal` and `uniform`.
+Both modes use Threefry for `split`. See
 [Key-faithful random numbers](known_limitations.md#key-faithful-random-numbers)
 for generator, shape and runtime requirements.
 

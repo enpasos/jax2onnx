@@ -309,13 +309,43 @@ def test_split_below_opset_18_names_the_limit_in_default_mode() -> None:
         )
 
 
-def test_threefry_uniform_below_opset_26_names_the_limit() -> None:
-    with pytest.raises(NotImplementedError, match="opset 26"):
-        to_onnx(
-            lambda k: jax.random.uniform(_W(k), (3,)),
-            [_KEY_SPEC],
-            opset=23,
-            prng_mode="threefry",
+@pytest.mark.parametrize("opset", [18, 21, 25])
+@pytest.mark.parametrize("name", sorted(_FLOAT_CASES))
+def test_threefry_samplers_below_opset_26_match_jax(name: str, opset: int) -> None:
+    """Without BitCast, the float is assembled arithmetically and stays exact."""
+    fn, exact = _FLOAT_CASES[name]
+    _check(fn, opset=opset, exact=exact)
+    if onnx.defs.onnx_opset_version() < 26:
+        return
+    # The samples are the same as with BitCast, not merely close to JAX.
+    session = _export(fn, [_KEY_SPEC], opset)
+    reference = _export(fn, [_KEY_SPEC], 26)
+    for (key,) in _keys():
+        (got,) = session.run(None, {session.get_inputs()[0].name: key})
+        (at_26,) = reference.run(None, {reference.get_inputs()[0].name: key})
+        np.testing.assert_array_equal(got, at_26)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float16, jnp.bfloat16])
+def test_threefry_low_precision_uniform_below_opset_26(dtype: Any) -> None:
+    def sample(k: jax.Array) -> jax.Array:
+        return jax.random.uniform(_W(k), (64,), dtype=dtype)
+
+    model = to_onnx(sample, [_KEY_SPEC], opset=21, prng_mode="threefry")
+    onnx.checker.check_model(model, full_check=True)
+    for (key,) in _keys():
+        feeds = {model.graph.input[0].name: key}
+        if dtype == jnp.float16:
+            session = ort.InferenceSession(
+                model.SerializeToString(), providers=["CPUExecutionProvider"]
+            )
+            (got,) = session.run(None, feeds)
+        else:
+            # CPU ONNX Runtime lacks bfloat16 arithmetic kernels.
+            (got,) = ReferenceEvaluator(model).run(None, feeds)
+        np.testing.assert_array_equal(
+            np.asarray(got).astype(np.float32),
+            np.asarray(sample(key)).astype(np.float32),
         )
 
 

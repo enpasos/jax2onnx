@@ -604,8 +604,8 @@ def to_onnx(
             samples can differ slightly due to rounding. Threefry `bits`,
             `split` and `fold_in` need opset 18 or later. Both modes use
             Threefry for `split`. Samplers that build floats from bits, such
-            as `uniform` and `normal`, need opset 26 or later for `BitCast`.
-            Shapes must be static.
+            as `uniform` and `normal`, use `BitCast` from opset 26 and an
+            exact arithmetic equivalent below it. Shapes must be static.
         state: Optional sequence of `StateInput` entries. Each names one array
             that is a pytree leaf of `fn` and exports it as a graph input with
             the array as its saved default, instead of an anonymous constant.

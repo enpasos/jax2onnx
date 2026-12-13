@@ -34,17 +34,18 @@ def test_random_bits_have_the_requested_width(dtype: type) -> None:
 
 
 @pytest.mark.parametrize("dtype", [jnp.float16, jnp.bfloat16, jnp.float32])
-def test_uniform_is_valid_from_the_bitcast_opset(dtype: type) -> None:
+@pytest.mark.parametrize("opset", [25, 26])
+def test_uniform_is_valid_with_and_without_bitcast(dtype: type, opset: int) -> None:
     # jax.random.uniform builds floats from random bits of the float's width
-    # (float16: uint16) and reinterprets them with BitCast, which needs opset 26.
+    # (float16: uint16) and reinterprets them: with BitCast from opset 26, and
+    # arithmetically from the bit fields below it.
     def uniform() -> jax.Array:
         return jax.random.uniform(_KEY, (8,), dtype=dtype)
 
-    model = to_onnx(uniform, [], opset=26)
+    model = to_onnx(uniform, [], opset=opset)
 
     onnx.checker.check_model(model, full_check=True)
     expected = onnx.helper.np_dtype_to_tensor_dtype(np.dtype(dtype))
     assert model.graph.output[0].type.tensor_type.elem_type == expected
-
-    with pytest.raises(NotImplementedError, match="BitCast.*opset 26"):
-        to_onnx(uniform, [], opset=25)
+    ops = {node.op_type for node in model.graph.node}
+    assert ("BitCast" in ops) == (opset >= 26)

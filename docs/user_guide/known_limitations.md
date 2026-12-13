@@ -117,8 +117,9 @@ through `jax.random.normal`, `jax.random.bernoulli`, `jax.random.bits` or
 `jax.random`, `prng_mode="threefry"` uses none of these operators; see
 [Key-faithful random numbers](#key-faithful-random-numbers).
 
-`jax.random.uniform` additionally requires opset 26 for every dtype, because
-JAX builds it with `lax.bitcast_convert_type`, which lowers to `BitCast`.
+In the default mode, `jax.random.uniform` builds its floats with
+`lax.bitcast_convert_type`; see [Bit Reinterpretation](#bit-reinterpretation-below-opset-26)
+for how that exports below opset 26.
 
 ### Key-faithful random numbers
 
@@ -144,9 +145,10 @@ with `Range` to avoid storing a table in the model.
 * `jax.random.split` uses the Threefry lowering in every mode, so the three
   limits above also apply to it in the default mode.
 * Samplers that build floats from random bits, such as `uniform`, `normal`,
-  `truncated_normal`, `bernoulli` and `categorical`, need opset 26 for
-  `BitCast`. Below opset 26 the export raises `NotImplementedError` and names
-  the required opset. Scaling a uniform sample to a different interval and
+  `truncated_normal`, `bernoulli` and `categorical`, work from opset 18. They
+  give the same samples at every opset: below opset 26 the float is assembled
+  from its bits without `BitCast` (see
+  [Bit Reinterpretation](#bit-reinterpretation-below-opset-26)). Scaling a uniform sample to a different interval and
   evaluating `erf_inv` for normal samples can introduce rounding differences.
 * CPU ONNX Runtime 1.32.0 lacks a float64 `Erf` kernel for `normal` and
   `truncated_normal`, and lacks bfloat16 arithmetic kernels. For this
@@ -228,10 +230,23 @@ ONNX Runtime compatibility depends on:
 For browser/WASM deployment, use `export_mode="web"` and the Web validation
 workflow.
 
-Bit reinterpretation with `lax.bitcast_convert_type` requires opset 26, a
-validator that contains the `BitCast` schema, and a runtime kernel. The minimum
-ONNX package, 1.20.1, contains schemas only through opset 25; these opset-26
-workflows therefore require a newer ONNX environment.
+Bit reinterpretation with `lax.bitcast_convert_type` uses `BitCast` from
+opset 26, which needs a validator that contains the `BitCast` schema and a
+runtime kernel. The minimum ONNX package, 1.20.1, contains schemas only through
+opset 25, and ONNX Runtime 1.24.1 does not load opset-26 models.
+
+### Bit Reinterpretation below Opset 26
+
+Below opset 26, `lax.bitcast_convert_type` from a 16-, 32- or 64-bit integer
+to `float16`, `bfloat16`, `float32` or `float64` of the same width exports
+without `BitCast`. The sign, exponent and mantissa are extracted with
+`BitShift` and `BitwiseAnd` (opset 18), and the value is assembled as
+`(lead + mantissa * 2**-M) * 2**(exponent - bias)`, with the leading bit and
+the power of two read from tables indexed by the exponent. Every finite value,
+subnormal, signed zero and infinity is bit-exact; a NaN stays a NaN but loses
+its payload and sign. `float16` and `bfloat16` are assembled in `float32` and
+cast, which is exact. Float-to-integer reinterpretation and width changes still
+need opset 26 and raise `NotImplementedError` below it.
 
 Reshapes that place a literal zero at an axis without a corresponding known
 zero input dimension require opset 14 or newer. Earlier opsets interpret zero
