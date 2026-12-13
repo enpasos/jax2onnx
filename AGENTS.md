@@ -75,6 +75,10 @@ Read the relevant guide before editing a subsystem:
   JAXPR's `consts` with `ctx.bind_captured_arrays(...)`; a policy test rejects
   other binding loops, because state declared through `to_onnx(state=...)`
   must not enter the graph as a constant.
+- **Symbolic shapes:** Resolve broadcast sizes from their dimension origins.
+  A scan trip count and a vmapped batch size are independent. Reusing an ONNX
+  `dim_param` across unrelated loops can cause incorrect buffer reuse. Test
+  with batch sizes both smaller and larger than the scan length.
 - **Precision follows the source JAX program.** Model configuration, typed
   inputs, constants, explicit conversions, and local precision settings define
   computation types. Preserve weak scalar promotion and the caller's effective

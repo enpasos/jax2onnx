@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable, Sequence
 from typing import Any, ClassVar, cast
 
@@ -28,11 +27,8 @@ from jax2onnx.plugins.jax.lax._control_flow_utils import (
     make_subgraph_context,
     relax_value_to_rank_only,
 )
-from jax2onnx.plugins.jax.lax._index_utils import _scalar_i64, _unsqueeze_scalar
-from jax2onnx.plugins.jax.lax.scan import (
-    _jaxpr_contains_scatter,
-    _static_scatter_extent,
-)
+from jax2onnx.plugins.jax.lax._index_utils import _scalar_i64
+from jax2onnx.plugins.jax.lax.scan import _static_scatter_extent
 from jax2onnx._compat.jax import Jaxpr, Primitive
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -90,8 +86,7 @@ def _build_body_graph(
         prefix="fori_loop",
     )
 
-    has_scatter = _jaxpr_contains_scatter(jaxpr)
-    scatter_extent = _static_scatter_extent(jaxpr) if has_scatter else None
+    scatter_extent = _static_scatter_extent(jaxpr)
 
     # Bind the iteration index, casting to the requested dtype when needed.
     iter_var = jaxpr.invars[0]
@@ -145,33 +140,8 @@ def _build_body_graph(
             set_axis0_override(state_input, int(scatter_extent))
         relax_value_to_rank_only(state_input)
 
-    # Enable scatter-aware loop extent hints so inner ops can recover axis-0 shape.
-    if has_scatter:
-        setattr(body_ctx, "_loop_extent_hints_enabled", True)
-        extent_hints = getattr(body_ctx, "_loop_extent_hints", None)
-        if not isinstance(extent_hints, dict):
-            extent_hints = {}
-            setattr(body_ctx, "_loop_extent_hints", extent_hints)
-        if isinstance(scatter_extent, (int, np.integer)) and int(scatter_extent) > 1:
-            extent_int = int(scatter_extent)
-            setattr(body_ctx, "_force_loop_extent_axis0", True)
-            setattr(body_ctx, "_static_loop_extent_axis0", extent_int)
-            if os.environ.get("J2O_DEBUG_LOOP_HINTS") == "1":
-                print("[fori_loop_hint]", extent_int, flush=True)
-            override_scalar = _scalar_i64(
-                body_ctx,
-                extent_int,
-                "fori_loop_extent_override",
-            )
-            override_vec = _unsqueeze_scalar(
-                body_ctx,
-                override_scalar,
-                0,
-                "fori_loop_extent_override_vec",
-            )
-            axis_hints = extent_hints.setdefault(0, [])
-            axis_hints.clear()
-            axis_hints.append(override_vec)
+    if scatter_extent is not None and scatter_extent > 1:
+        setattr(body_ctx, "_static_loop_extent_axis0", scatter_extent)
 
     # Lower body equations inside the nested context.
     lower_jaxpr_eqns(body_ctx, jaxpr, source="fori_loop")

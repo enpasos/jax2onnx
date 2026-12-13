@@ -222,7 +222,6 @@ class PadPlugin(PrimitiveLeafPlugin):
         if result_dtype is None:
             raise TypeError("lax.pad could not infer an ONNX output dtype")
         result.type = ir.TensorType(result_dtype)
-        result.shape = ir.Shape(out_shape)
         _stamp_type_and_shape(result, out_shape)
         _ensure_value_metadata(ctx, result)
         ctx.bind_value_for_var(out_var, result)

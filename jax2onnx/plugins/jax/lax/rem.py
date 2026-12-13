@@ -109,7 +109,7 @@ class RemPlugin(PrimitiveLeafPlugin):
 
         aval = getattr(x_var, "aval", None)
         dtype: np.dtype[Any] = np.dtype(getattr(aval, "dtype", np.float32))
-        out_shape = tuple(getattr(aval, "shape", ()))
+        out_shape = tuple(out_var.aval.shape)
 
         x_dtype_enum = getattr(getattr(x_val, "type", None), "dtype", ir.DataType.FLOAT)
 
@@ -129,7 +129,6 @@ class RemPlugin(PrimitiveLeafPlugin):
                 ),
             )
             result.type = ir.TensorType(x_dtype_enum)
-            result.shape = ir.Shape(out_shape)
             _stamp_type_and_shape(result, out_shape)
             _ensure_value_metadata(ctx, result)
             ctx.bind_value_for_var(out_var, result)
@@ -144,7 +143,6 @@ class RemPlugin(PrimitiveLeafPlugin):
             ),
         )
         div_val.type = ir.TensorType(x_dtype_enum)
-        div_val.shape = ir.Shape(out_shape)
         _stamp_type_and_shape(div_val, out_shape)
         _ensure_value_metadata(ctx, div_val)
 
@@ -157,7 +155,6 @@ class RemPlugin(PrimitiveLeafPlugin):
             ),
         )
         mul_val.type = ir.TensorType(x_dtype_enum)
-        mul_val.shape = ir.Shape(out_shape)
         _stamp_type_and_shape(mul_val, out_shape)
         _ensure_value_metadata(ctx, mul_val)
 
@@ -170,7 +167,6 @@ class RemPlugin(PrimitiveLeafPlugin):
             ),
         )
         result.type = ir.TensorType(x_dtype_enum)
-        result.shape = ir.Shape(out_shape)
         _stamp_type_and_shape(result, out_shape)
         _ensure_value_metadata(ctx, result)
         ctx.bind_value_for_var(out_var, result)
