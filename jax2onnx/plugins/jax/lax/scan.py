@@ -44,34 +44,6 @@ from jax2onnx.plugins.jax.lax._index_utils import (
 )
 
 
-def _static_scatter_extent(jpr_like: Any) -> int | None:
-    if hasattr(jpr_like, "eqns"):
-        for eqn in jpr_like.eqns:
-            prim_name = getattr(eqn.primitive, "name", "")
-            if prim_name.startswith("scatter") and len(getattr(eqn, "invars", ())) >= 3:
-                updates_var = eqn.invars[2]
-                aval = getattr(updates_var, "aval", None)
-                shape = getattr(aval, "shape", None)
-                if shape and len(shape) > 0:
-                    dim0 = shape[0]
-                    if isinstance(dim0, (int, np.integer)):
-                        return int(dim0)
-            for val in getattr(eqn, "params", {}).values():
-                extent = _static_scatter_extent(val)
-                if extent is not None:
-                    return extent
-    inner = getattr(jpr_like, "jaxpr", None)
-    # JAX 0.11 merged ClosedJaxpr into Jaxpr, so ``.jaxpr`` may return ``self``.
-    if inner is not None and inner is not jpr_like:
-        return _static_scatter_extent(inner)
-    if isinstance(jpr_like, (tuple, list)):
-        for item in jpr_like:
-            extent = _static_scatter_extent(item)
-            if extent is not None:
-                return extent
-    return None
-
-
 def _dtype_enum_for_var(var: Any) -> ir.DataType | None:
     aval = getattr(var, "aval", None)
     if aval is None:
@@ -783,10 +755,6 @@ class ScanPlugin(PrimitiveLeafPlugin):
             relax_value_to_rank_only(state_input)
             state_inputs.append(state_input)
 
-        # The trip count does not describe any axis of the carry or captures.
-        scatter_static_extent = _static_scatter_extent(jaxpr)
-        if scatter_static_extent is not None:
-            setattr(loop_ctx, "_static_loop_extent_axis0", int(scatter_static_extent))
         if os.environ.get("J2O_DEBUG_LOOP_DTYPES") == "1":
             print(
                 "[scan_no_xs_state]",
@@ -972,7 +940,6 @@ class ScanPlugin(PrimitiveLeafPlugin):
 
         body_seq_outvars = list(jaxpr.outvars[num_carry:])
         seq_axis_overrides: list[int | None] = []
-        ctx_override_extent = getattr(loop_ctx, "_static_loop_extent_axis0", None)
         for body_out_var in body_seq_outvars:
             aval = getattr(body_out_var, "aval", None)
             axis0_extent = None
@@ -985,12 +952,6 @@ class ScanPlugin(PrimitiveLeafPlugin):
                     and int(shape[0]) > 1
                 ):
                     axis0_extent = int(shape[0])
-            if (
-                axis0_extent is None
-                and isinstance(ctx_override_extent, (int, np.integer))
-                and int(ctx_override_extent) > 1
-            ):
-                axis0_extent = int(ctx_override_extent)
             seq_axis_overrides.append(axis0_extent)
 
         for rel_idx, out_var in enumerate(eqn.outvars[num_carry:]):
@@ -1071,10 +1032,6 @@ class ScanPlugin(PrimitiveLeafPlugin):
                 produced.shape = tmpl_shape
             _ensure_value_metadata(ctx, produced)
 
-        if scatter_static_extent is not None and scatter_static_extent > 1:
-            for produced in loop_results:
-                set_axis0_override(produced, scatter_static_extent)
-
         const_count = len(const_body_outs)
         carry_count = num_carry
         seq_count = 0
@@ -1098,12 +1055,6 @@ class ScanPlugin(PrimitiveLeafPlugin):
                 if rel_idx < len(seq_axis_overrides)
                 else None
             )
-            if (
-                override_extent is None
-                and isinstance(ctx_override_extent, (int, np.integer))
-                and int(ctx_override_extent) > 1
-            ):
-                override_extent = int(ctx_override_extent)
             if (
                 isinstance(override_extent, (int, np.integer))
                 and int(override_extent) > 1

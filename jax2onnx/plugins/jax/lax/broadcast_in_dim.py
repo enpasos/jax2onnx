@@ -27,7 +27,12 @@ from jax2onnx.plugins._complex_utils import (
     _base_dtype_for_complex,
     ensure_packed_real_pair,
 )
-from jax2onnx.plugins.jax.lax._index_utils import _builder_op, _const_i64, _shape_of
+from jax2onnx.plugins.jax.lax._index_utils import (
+    _builder_op,
+    _const_i64,
+    _lower_i64_vector,
+    _shape_of,
+)
 from jax2onnx.ir_utils import (
     const_value_to_numpy,
     ir_dtype_to_numpy,
@@ -314,7 +319,9 @@ def _broadcast_shape(
             continue
         origin = ctx.get_symbolic_dim_origin(dim)
         if origin is None:
-            raise NotImplementedError(f"no origin recorded for symbolic dim '{dim}'")
+            # A size such as 2*B is computed from the symbols it is built from.
+            parts.append(_lower_i64_vector(ctx, [dim], "bcast_dim_expr"))
+            continue
         source = _shape_of(
             ctx,
             origin.value,
@@ -463,6 +470,19 @@ def _constant_singleton_views() -> tuple[Any, ...]:
                     }
                 ],
                 symbols={"B": None},
+            ),
+        },
+        {
+            # A target size computed from a symbol has no origin of its own.
+            "testcase": "broadcast_in_dim_derived_size",
+            "callable": lambda x: lax.broadcast_in_dim(
+                x[0], shape=(2 * x.shape[0], 4), broadcast_dimensions=(1,)
+            ),
+            "input_shapes": [("B", 4)],
+            "post_check_onnx_graph": EG(
+                ["Slice:1x4 -> Squeeze:4 -> Reshape:1x4 -> Expand:Bx4"],
+                symbols={"B": None},
+                no_unused_inputs=True,
             ),
         },
     ],

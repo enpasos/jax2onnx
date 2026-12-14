@@ -153,8 +153,7 @@ class SlicePlugin(PrimitiveLeafPlugin):
             axis0_extent = _axis0_extent_from_slice_spec()
         x_override = get_axis0_override(x_val)
         spec_override = get_axis0_override(out_val)
-        ctx_override = getattr(ctx, "_static_loop_extent_axis0", None)
-        override_sources = (x_override, spec_override, ctx_override)
+        override_sources = (x_override, spec_override)
 
         def _compatible_override(candidate: object) -> bool:
             if not isinstance(candidate, (int, np.integer)):

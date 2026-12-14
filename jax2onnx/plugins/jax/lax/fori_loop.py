@@ -13,7 +13,6 @@ from jax import tree_util
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
-from jax2onnx.plugins._loop_extent_meta import set_axis0_override
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.jax.lax._control_flow_utils import (
@@ -28,7 +27,6 @@ from jax2onnx.plugins.jax.lax._control_flow_utils import (
     relax_value_to_rank_only,
 )
 from jax2onnx.plugins.jax.lax._index_utils import _scalar_i64
-from jax2onnx.plugins.jax.lax.scan import _static_scatter_extent
 from jax2onnx._compat.jax import Jaxpr, Primitive
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -86,8 +84,6 @@ def _build_body_graph(
         prefix="fori_loop",
     )
 
-    scatter_extent = _static_scatter_extent(jaxpr)
-
     # Bind the iteration index, casting to the requested dtype when needed.
     iter_var = jaxpr.invars[0]
     iter_dtype: np.dtype[Any] = np.dtype(iter_var.aval.dtype)
@@ -136,12 +132,7 @@ def _build_body_graph(
         state_input.type = ir.TensorType(dtype_enum)
         _stamp_type_and_shape(state_input, shape_tuple)
         _ensure_value_metadata(body_ctx, state_input)
-        if isinstance(scatter_extent, (int, np.integer)) and int(scatter_extent) > 1:
-            set_axis0_override(state_input, int(scatter_extent))
         relax_value_to_rank_only(state_input)
-
-    if scatter_extent is not None and scatter_extent > 1:
-        setattr(body_ctx, "_static_loop_extent_axis0", scatter_extent)
 
     # Lower body equations inside the nested context.
     lower_jaxpr_eqns(body_ctx, jaxpr, source="fori_loop")
@@ -164,8 +155,6 @@ def _build_body_graph(
             out_val.type = ir.TensorType(out_dtype)
             _stamp_type_and_shape(out_val, out_shape)
         _ensure_value_metadata(body_ctx, out_val)
-        if isinstance(scatter_extent, (int, np.integer)) and int(scatter_extent) > 1:
-            set_axis0_override(out_val, int(scatter_extent))
         relax_value_to_rank_only(out_val)
         loop_outputs.append(out_val)
 

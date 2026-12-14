@@ -59,7 +59,6 @@ class SquarePlugin(PrimitiveLeafPlugin):
 
         x_override = get_axis0_override(x_val)
         spec_override = get_axis0_override(out_spec)
-        ctx_override = getattr(ctx, "_static_loop_extent_axis0", None)
         target_shape = tuple(getattr(out_var.aval, "shape", ()))
         target_axis0 = None
         if target_shape and isinstance(target_shape[0], int):
@@ -75,7 +74,7 @@ class SquarePlugin(PrimitiveLeafPlugin):
             return candidate == target_axis0
 
         override_candidates: list[int] = []
-        for candidate in (x_override, spec_override, ctx_override):
+        for candidate in (x_override, spec_override):
             if _compatible_override(candidate) and isinstance(candidate, int):
                 override_candidates.append(candidate)
         axis0_override = max(override_candidates, default=None)
@@ -83,7 +82,7 @@ class SquarePlugin(PrimitiveLeafPlugin):
             "square override resolution "
             f"value={desired_name} "
             f"x={getattr(x_val, 'name', None)} "
-            f"sources={(x_override, spec_override, ctx_override)} "
+            f"sources={(x_override, spec_override)} "
             f"candidates={override_candidates} "
             f"selected={axis0_override}"
         )

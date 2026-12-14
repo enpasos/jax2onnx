@@ -252,13 +252,12 @@ class DynamicSlicePlugin(PrimitiveLeafPlugin):
 
         x_override = get_axis0_override(operand_val)
         spec_override = get_axis0_override(out_spec)
-        ctx_override = getattr(ctx, "_static_loop_extent_axis0", None)
         axis0_extent = None
         if output_shape:
             dim0 = output_shape[0]
             if isinstance(dim0, (int, np.integer)):
                 axis0_extent = int(dim0)
-        override_sources = (x_override, spec_override, ctx_override)
+        override_sources = (x_override, spec_override)
         _axis0_debug(
             "dynamic_slice override sources "
             f"value={getattr(result, 'name', None)} "
