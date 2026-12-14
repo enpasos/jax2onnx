@@ -16,37 +16,12 @@ from jax2onnx.plugins._ir_shapes import (
     _ensure_value_metadata,
     _stamp_type_and_shape,
 )
+from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
     with_requested_dtype,
 )
-
-
-def _cast_value(
-    ctx: LoweringContextProtocol,
-    value: ir.Value,
-    target: ir.DataType,
-    shape: tuple[DimInput, ...],
-    name: str,
-) -> ir.Value:
-    current = getattr(getattr(value, "type", None), "dtype", None)
-    if current == target:
-        return value
-    cast_name = ctx.fresh_name(name)
-    cast_val = cast(
-        ir.Value,
-        ctx.builder.Cast(
-            value,
-            _outputs=[cast_name],
-            to=int(target.value),
-        ),
-    )
-    cast_val.type = ir.TensorType(target)
-    cast_val.shape = ir.Shape(tuple(shape))
-    _stamp_type_and_shape(cast_val, shape)
-    _ensure_value_metadata(ctx, cast_val)
-    return cast_val
 
 
 @register_native_primitive(
@@ -154,13 +129,16 @@ class ClampPlugin(PrimitiveLeafPlugin):
         target_dtype = numpy_dtype_to_ir(x_var.aval.dtype)
 
         x_shape: tuple[DimInput, ...] = tuple(getattr(x_var.aval, "shape", ()))
-        min_cast = _cast_value(ctx, min_val, target_dtype, x_shape, "ClampMinCast")
-        max_cast = _cast_value(ctx, max_val, target_dtype, x_shape, "ClampMaxCast")
+        min_cast = cast_value_to_dtype(
+            ctx, min_val, target_dtype, name_hint="ClampMinCast"
+        )
+        max_cast = cast_value_to_dtype(
+            ctx, max_val, target_dtype, name_hint="ClampMaxCast"
+        )
 
         max_name = ctx.fresh_name("clamp_max_out")
         max_out = cast(ir.Value, ctx.builder.Max(x_val, min_cast, _outputs=[max_name]))
         max_out.type = ir.TensorType(target_dtype)
-        max_out.shape = ir.Shape(x_shape)
         _stamp_type_and_shape(max_out, x_shape)
         _ensure_value_metadata(ctx, max_out)
 
@@ -174,7 +152,6 @@ class ClampPlugin(PrimitiveLeafPlugin):
         )
         result.type = ir.TensorType(target_dtype)
         out_shape: tuple[DimInput, ...] = tuple(getattr(out_var.aval, "shape", x_shape))
-        result.shape = ir.Shape(out_shape)
         _stamp_type_and_shape(result, out_shape)
         _ensure_value_metadata(ctx, result)
         ctx.bind_value_for_var(out_var, result)

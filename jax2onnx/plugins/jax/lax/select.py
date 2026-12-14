@@ -182,7 +182,6 @@ class SelectPlugin(PrimitiveLeafPlugin):
         out_dtype_enum = numpy_dtype_to_ir(out_var.aval.dtype)
         result.type = ir.TensorType(out_dtype_enum)
         out_shape: tuple[DimInput, ...] = tuple(getattr(out_var.aval, "shape", ()))
-        result.shape = ir.Shape(out_shape)
         _stamp_type_and_shape(result, out_shape)
         _ensure_value_metadata(ctx, result)
         ctx.bind_value_for_var(out_var, result)

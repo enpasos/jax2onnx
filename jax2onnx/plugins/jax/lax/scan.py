@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Final, Union, cast
+from typing import Any, Final, cast
 
 import jax
 import jax.numpy as jnp
@@ -41,27 +41,7 @@ from jax2onnx.plugins.jax.lax._index_utils import (
     _gather_int_scalar,
     _scalar_i64,
     _shape_of,
-    _const_i64,
-    _unsqueeze_scalar,
 )
-
-
-def _jaxpr_contains_scatter(jpr_like: Any) -> bool:
-    if hasattr(jpr_like, "eqns"):
-        for eqn in jpr_like.eqns:
-            prim_name = getattr(eqn.primitive, "name", "")
-            if prim_name.startswith("scatter"):
-                return True
-            for val in getattr(eqn, "params", {}).values():
-                if _jaxpr_contains_scatter(val):
-                    return True
-    inner = getattr(jpr_like, "jaxpr", None)
-    # JAX 0.11 merged ClosedJaxpr into Jaxpr, so ``.jaxpr`` may return ``self``.
-    if inner is not None and inner is not jpr_like:
-        return _jaxpr_contains_scatter(inner)
-    if isinstance(jpr_like, (tuple, list)):
-        return any(_jaxpr_contains_scatter(item) for item in jpr_like)
-    return False
 
 
 def _static_scatter_extent(jpr_like: Any) -> int | None:
@@ -702,11 +682,9 @@ class ScanPlugin(PrimitiveLeafPlugin):
         carry_outvars = list(closed_jaxpr.jaxpr.outvars[:num_carry])
         scan_outvars = list(closed_jaxpr.jaxpr.outvars[num_carry:])
         output_indices: list[int] = []
-        eqn_idx = 0
         for i, carry_var in enumerate(carry_outvars):
             if not _is_dropvar(carry_var):
                 output_indices.append(num_consts + i)
-                eqn_idx += 1
         for j, _ in enumerate(scan_outvars):
             output_indices.append(num_consts + num_carry + num_scan + j)
 
@@ -716,6 +694,9 @@ class ScanPlugin(PrimitiveLeafPlugin):
         ]
         has_dynamic_inputs = any(_is_jax_var(v) for v in carry_invars + scan_invars)
 
+        # Sharing a dim_param asserts equal lengths and can make ORT reuse
+        # incompatible buffers. Only outputs of the same scan share a trip axis.
+        trip_axis = ctx.fresh_name("dynamic_scan_length")
         for idx, var in enumerate(eqn.outvars):
             out_idx = output_indices[idx]
             val = node_outputs[out_idx]
@@ -724,7 +705,7 @@ class ScanPlugin(PrimitiveLeafPlugin):
                 aval_shape = tuple(getattr(aval, "shape", ()))
                 if idx >= num_carry and aval_shape:
                     first_dim = aval_shape[0]
-                    first_dim_resolved: Union[int, str]
+                    first_dim_resolved: int | str
                     builder_stacktrace_enabled = False
                     builder_obj = getattr(ctx, "builder", None)
                     if builder_obj is not None:
@@ -750,8 +731,10 @@ class ScanPlugin(PrimitiveLeafPlugin):
                         and builder_stacktrace_enabled
                     ):
                         first_dim_resolved = int(first_dim)
+                    elif isinstance(first_dim, (int, np.integer)):
+                        first_dim_resolved = trip_axis
                     else:
-                        first_dim_resolved = _DYNAMIC_DIM_SENTINEL
+                        first_dim_resolved = str(first_dim)
                     desired_shape = (first_dim_resolved,) + aval_shape[1:]
                 else:
                     desired_shape = aval_shape
@@ -780,8 +763,6 @@ class ScanPlugin(PrimitiveLeafPlugin):
         loop_ctx = make_subgraph_context(ctx, prefix="scan_loop")
         call_parameters = LoopCallParameters(ctx, loop_ctx)
 
-        has_scatter = _jaxpr_contains_scatter(jaxpr)
-
         loop_ctx.bind_captured_arrays(jaxpr.constvars, closed_jaxpr.consts)
 
         iter_in, cond_in = create_loop_header_inputs(
@@ -802,38 +783,10 @@ class ScanPlugin(PrimitiveLeafPlugin):
             relax_value_to_rank_only(state_input)
             state_inputs.append(state_input)
 
-        loop_extent_scalar = _scalar_i64(loop_ctx, int(length), "scan_loop_extent")
-        loop_extent_vec = _unsqueeze_scalar(
-            loop_ctx, loop_extent_scalar, 0, "scan_loop_extent_vec"
-        )
-        trip_count_val: ir.Value | None = None
-        extent_hints = getattr(loop_ctx, "_loop_extent_hints", None)
-        if not isinstance(extent_hints, dict):
-            extent_hints = {}
-            setattr(loop_ctx, "_loop_extent_hints", extent_hints)
-        extent_hints.setdefault(0, []).append(loop_extent_vec)
-        scatter_static_extent = _static_scatter_extent(jaxpr) if has_scatter else None
-        if has_scatter:
-            setattr(loop_ctx, "_loop_extent_hints_enabled", True)
-        if os.environ.get("J2O_DEBUG_LOOP_HINTS") == "1":
-            print("[loop_hint_static]", scatter_static_extent, flush=True)
+        # The trip count does not describe any axis of the carry or captures.
+        scatter_static_extent = _static_scatter_extent(jaxpr)
         if scatter_static_extent is not None:
-            setattr(loop_ctx, "_force_loop_extent_axis0", True)
             setattr(loop_ctx, "_static_loop_extent_axis0", int(scatter_static_extent))
-            override_scalar = _scalar_i64(
-                loop_ctx,
-                int(scatter_static_extent),
-                "scan_loop_extent_override",
-            )
-            override_vec = _unsqueeze_scalar(
-                loop_ctx,
-                override_scalar,
-                0,
-                "scan_loop_extent_override_vec",
-            )
-            axis_hints = extent_hints.setdefault(0, [])
-            axis_hints.clear()
-            axis_hints.append(override_vec)
         if os.environ.get("J2O_DEBUG_LOOP_DTYPES") == "1":
             print(
                 "[scan_no_xs_state]",
@@ -937,10 +890,7 @@ class ScanPlugin(PrimitiveLeafPlugin):
         body_graph.opset_imports.clear()
         body_graph.opset_imports.update(opset_imports)
 
-        if trip_count_val is None:
-            trip_count = _scalar_i64(ctx, int(length), "scan_trip_count")
-        else:
-            trip_count = trip_count_val
+        trip_count = _scalar_i64(ctx, int(length), "scan_trip_count")
 
         cond_init = ctx.builder.add_initializer_from_array(
             name=ctx.fresh_name("scan_cond_init"),
@@ -1121,15 +1071,9 @@ class ScanPlugin(PrimitiveLeafPlugin):
                 produced.shape = tmpl_shape
             _ensure_value_metadata(ctx, produced)
 
-        loop_override_extent = getattr(loop_ctx, "_static_loop_extent_axis0", None)
-        if (
-            getattr(loop_ctx, "_force_loop_extent_axis0", False)
-            and isinstance(loop_override_extent, (int, np.integer))
-            and int(loop_override_extent) > 1
-        ):
-            override_int = int(loop_override_extent)
+        if scatter_static_extent is not None and scatter_static_extent > 1:
             for produced in loop_results:
-                set_axis0_override(produced, override_int)
+                set_axis0_override(produced, scatter_static_extent)
 
         const_count = len(const_body_outs)
         carry_count = num_carry
@@ -1230,8 +1174,6 @@ class ScanPlugin(PrimitiveLeafPlugin):
             prefix="scan_loop",
         )
 
-        has_scatter = _jaxpr_contains_scatter(jaxpr)
-
         state_inputs: list[ir.Value] = []
         for idx, var in enumerate(jaxpr.invars[: num_consts + num_carry]):
             state_input = loop_ctx.add_input_for_invar(var, idx + 2)
@@ -1271,54 +1213,12 @@ class ScanPlugin(PrimitiveLeafPlugin):
             )
             sequence_states.append(seq_state)
 
-        extent_hints = getattr(loop_ctx, "_loop_extent_hints", None)
-        if has_scatter and sequence_states:
-            seq_state = sequence_states[0]
-            seq_shape = _shape_of(loop_ctx, seq_state, "scan_seq_state_shape")
-            loop_extent_scalar = _gather_int_scalar(
-                loop_ctx, seq_shape, 0, "scan_loop_extent_seq"
-            )
-            loop_extent_vec = _unsqueeze_scalar(
-                loop_ctx, loop_extent_scalar, 0, "scan_loop_extent_vec"
-            )
-            if not isinstance(extent_hints, dict):
-                extent_hints = {}
-                setattr(loop_ctx, "_loop_extent_hints", extent_hints)
-            extent_hints.setdefault(0, []).append(loop_extent_vec)
-            setattr(loop_ctx, "_loop_extent_hints_enabled", True)
-        scatter_static_extent = _static_scatter_extent(jaxpr) if has_scatter else None
-        if scatter_static_extent is not None:
-            setattr(loop_ctx, "_force_loop_extent_axis0", True)
-            setattr(loop_ctx, "_static_loop_extent_axis0", int(scatter_static_extent))
-            if not isinstance(extent_hints, dict):
-                extent_hints = {}
-                setattr(loop_ctx, "_loop_extent_hints", extent_hints)
-            override_scalar = _scalar_i64(
-                loop_ctx,
-                int(scatter_static_extent),
-                "scan_loop_extent_override",
-            )
-            override_vec = _unsqueeze_scalar(
-                loop_ctx,
-                override_scalar,
-                0,
-                "scan_loop_extent_override_vec",
-            )
-            axis_hints = extent_hints.setdefault(0, [])
-            axis_hints.clear()
-            axis_hints.append(override_vec)
-            trip_count_val = _scalar_i64(
-                ctx,
-                int(scatter_static_extent),
-                "scan_trip_extent_static",
-            )
+        # Gather removes the trip axis. The remaining dimensions belong to
+        # each element, including any independent batch axis introduced by vmap.
         scan_input_vars = jaxpr.invars[
             num_consts + num_carry : num_consts + num_carry + num_scan
         ]
         for seq_state, per_step_var in zip(sequence_states, scan_input_vars):
-            per_step_val = loop_ctx.get_value_for_var(
-                per_step_var, name_hint=loop_ctx.fresh_name("scan_elem")
-            )
             per_step_val = loop_ctx.builder.Gather(
                 seq_state,
                 iter_in,
@@ -1330,65 +1230,6 @@ class ScanPlugin(PrimitiveLeafPlugin):
             per_step_val.type = seq_state.type
             _ensure_value_metadata(loop_ctx, per_step_val)
             loop_ctx.bind_value_for_var(per_step_var, per_step_val)
-            if (
-                scatter_static_extent is not None
-                and isinstance(scatter_static_extent, (int, np.integer))
-                and int(scatter_static_extent) > 1
-            ):
-                per_step_shape = getattr(
-                    getattr(per_step_var, "aval", None), "shape", ()
-                )
-                rank = len(per_step_shape)
-                if rank >= 1:
-                    gather_shape = _shape_of(
-                        loop_ctx, per_step_val, "scan_per_step_shape"
-                    )
-                    start_tail = _const_i64(
-                        loop_ctx,
-                        np.asarray([1], dtype=np.int64),
-                        "scan_per_step_shape_start",
-                    )
-                    limit_tail = _const_i64(
-                        loop_ctx,
-                        np.asarray([rank], dtype=np.int64),
-                        "scan_per_step_shape_limit",
-                    )
-                    axes_tail = _const_i64(
-                        loop_ctx,
-                        np.asarray([0], dtype=np.int64),
-                        "scan_per_step_shape_axes",
-                    )
-                    tail_shape = loop_ctx.builder.Slice(
-                        gather_shape,
-                        start_tail,
-                        limit_tail,
-                        axes_tail,
-                        _outputs=[loop_ctx.fresh_name("scan_per_step_tail_shape")],
-                    )
-                    override_scalar = _scalar_i64(
-                        loop_ctx,
-                        int(scatter_static_extent),
-                        "scan_per_step_extent",
-                    )
-                    override_vec = _unsqueeze_scalar(
-                        loop_ctx,
-                        override_scalar,
-                        0,
-                        "scan_per_step_extent_vec",
-                    )
-                    target_shape = loop_ctx.builder.Concat(
-                        override_vec,
-                        tail_shape,
-                        axis=0,
-                        _outputs=[loop_ctx.fresh_name("scan_per_step_target_shape")],
-                    )
-                    expanded = loop_ctx.builder.Expand(
-                        per_step_val,
-                        target_shape,
-                        _outputs=[loop_ctx.fresh_name("scan_per_step_expand")],
-                    )
-                    _ensure_value_metadata(loop_ctx, expanded)
-                    loop_ctx.bind_value_for_var(per_step_var, expanded)
 
         lower_jaxpr_eqns(loop_ctx, jaxpr, source="scan")
 
@@ -1566,29 +1407,6 @@ class ScanPlugin(PrimitiveLeafPlugin):
                 )
 
         seq_body_start = carry_body_start + num_carry
-        body_seq_outvars = list(jaxpr.outvars[num_carry:])
-        seq_axis_overrides: list[int | None] = []
-        ctx_override_extent = getattr(loop_ctx, "_static_loop_extent_axis0", None)
-        for body_out_var in body_seq_outvars:
-            aval = getattr(body_out_var, "aval", None)
-            axis0_extent = None
-            if aval is not None:
-                shape = getattr(aval, "shape", ())
-                if (
-                    isinstance(shape, tuple)
-                    and shape
-                    and isinstance(shape[0], (int, np.integer))
-                    and int(shape[0]) > 1
-                ):
-                    axis0_extent = int(shape[0])
-            if (
-                axis0_extent is None
-                and isinstance(ctx_override_extent, (int, np.integer))
-                and int(ctx_override_extent) > 1
-            ):
-                axis0_extent = int(ctx_override_extent)
-            seq_axis_overrides.append(axis0_extent)
-
         for seq_idx in range(num_scan):
             body_out = body_outputs[seq_body_start + seq_idx]
             node_outputs.append(
@@ -1604,26 +1422,6 @@ class ScanPlugin(PrimitiveLeafPlugin):
                 out_var, name_hint=ctx.fresh_name("loop_out")
             )
             body_out = body_outputs[seq_body_start + num_scan + rel_idx]
-            override_extent = (
-                seq_axis_overrides[rel_idx]
-                if rel_idx < len(seq_axis_overrides)
-                else None
-            )
-            if (
-                override_extent is None
-                and isinstance(ctx_override_extent, (int, np.integer))
-                and int(ctx_override_extent) > 1
-            ):
-                override_extent = int(ctx_override_extent)
-            if (
-                isinstance(override_extent, (int, np.integer))
-                and int(override_extent) > 1
-            ):
-                override_int = int(override_extent)
-                set_axis0_override(top_val, override_int)
-                aval_shape = getattr(getattr(out_var, "aval", None), "shape", None)
-                aval_shape_tuple = aval_shape if isinstance(aval_shape, tuple) else None
-                _restamp_axis0(top_val, override_int, aval_shape_tuple)
             expected_enum = _dtype_enum_for_var(out_var)
             if expected_enum is None:
                 expected_enum = getattr(getattr(body_out, "type", None), "dtype", None)
@@ -1673,16 +1471,6 @@ class ScanPlugin(PrimitiveLeafPlugin):
                 produced.shape = tmpl_shape
             _ensure_value_metadata(ctx, produced)
 
-        loop_override_extent = getattr(loop_ctx, "_static_loop_extent_axis0", None)
-        if (
-            getattr(loop_ctx, "_force_loop_extent_axis0", False)
-            and isinstance(loop_override_extent, (int, np.integer))
-            and int(loop_override_extent) > 1
-        ):
-            override_int = int(loop_override_extent)
-            for produced in loop_results:
-                set_axis0_override(produced, override_int)
-
         const_count = len(const_body_outs)
         carry_count = num_carry
         seq_count = num_scan
@@ -1701,36 +1489,9 @@ class ScanPlugin(PrimitiveLeafPlugin):
         for rel_idx, out_var in enumerate(eqn.outvars[num_carry:]):
             if rel_idx >= len(value_results):
                 break
-            override_extent = (
-                seq_axis_overrides[rel_idx]
-                if rel_idx < len(seq_axis_overrides)
-                else None
-            )
-            if (
-                override_extent is None
-                and isinstance(ctx_override_extent, (int, np.integer))
-                and int(ctx_override_extent) > 1
-            ):
-                override_extent = int(ctx_override_extent)
-            if (
-                isinstance(override_extent, (int, np.integer))
-                and int(override_extent) > 1
-            ):
-                override_int = int(override_extent)
-                set_axis0_override(value_results[rel_idx], override_int)
-                aval_shape = getattr(
-                    getattr(eqn.outvars[num_carry + rel_idx], "aval", None),
-                    "shape",
-                    None,
-                )
-                aval_shape_tuple = aval_shape if isinstance(aval_shape, tuple) else None
-                _restamp_axis0(value_results[rel_idx], override_int, aval_shape_tuple)
             ctx.bind_value_for_var(out_var, value_results[rel_idx])
 
         return list(loop_results)
-
-
-_DYNAMIC_DIM_SENTINEL: Final[str] = "JAX2ONNX_DYNAMIC_DIM_SENTINEL"
 
 
 def _restamp_axis0(
