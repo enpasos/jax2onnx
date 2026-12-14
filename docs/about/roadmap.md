@@ -64,7 +64,7 @@ inspect how it works and upgrade without surprises.
   without `xs` and for `lax.fori_loop`, the export assumed that the carried
   state has as many rows as the scatter's updates. A state with a different
   or symbolic number of rows now keeps its shape. See
-  [#336](https://github.com/enpasos/jax2onnx/pull/336).
+  [#337](https://github.com/enpasos/jax2onnx/pull/337).
 * **Broadcast to a size computed from a symbol.** Targets such as
   `jnp.zeros((2 * x.shape[0], 3))` or `x.shape[0] + 1` now export, including
   inside loop bodies and `@onnx_function`.
