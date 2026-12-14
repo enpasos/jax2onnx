@@ -43,6 +43,32 @@ inspect how it works and upgrade without surprises.
   arguments. Use [precise types](../developer_guide/advanced_topics/onnx_ir_typing_how_to.md)
   in the converter and plugins and document where `Any` is necessary.
 
+## Upcoming Version
+
+### **jax2onnx 0.20.1**
+
+#### Keep symbolic batch sizes in loops and broadcasts
+
+* **Batch size and loop length are independent.** When `jax.vmap` wraps a
+  `lax.scan` or `lax.map` whose body scatters into an array, a symbolic
+  batch size is now kept. The export had replaced it with the scan length,
+  so ONNX Runtime failed when the two differed. `lax.pad`, `lax.rem` and
+  `lax.clamp` also export with a symbolic batch size. Thanks to
+  [@clementpoiret](https://github.com/clementpoiret) for
+  [#335](https://github.com/enpasos/jax2onnx/pull/335).
+* **Each scan names its own length.** The stacked outputs of two scans no
+  longer share one dimension name, which declared their lengths equal. A
+  scan over an axis of symbolic size keeps that symbol, such as `B`, in its
+  output shape.
+* **A scatter in a loop body leaves the loop state alone.** For `lax.scan`
+  without `xs` and for `lax.fori_loop`, the export assumed that the carried
+  state has as many rows as the scatter's updates. A state with a different
+  or symbolic number of rows now keeps its shape. See
+  [#337](https://github.com/enpasos/jax2onnx/pull/337).
+* **Broadcast to a size computed from a symbol.** Targets such as
+  `jnp.zeros((2 * x.shape[0], 3))` or `x.shape[0] + 1` now export, including
+  inside loop bodies and `@onnx_function`.
+
 ## Current Version
 
 ### **jax2onnx 0.20.0**

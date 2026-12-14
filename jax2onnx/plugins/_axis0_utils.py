@@ -429,26 +429,11 @@ def maybe_expand_binary_axis0(
 ) -> tuple[Any, Any, int | None]:
     out_shape = _aval_shape_tuple(out_var) if out_var is not None else ()
     out_axis0 = _static_dim_as_int(out_shape[0]) if out_shape else None
-    loop_override = (
-        ctx._static_loop_extent_axis0
-        if hasattr(ctx, "_static_loop_extent_axis0")
-        else None
-    )
-    loop_override_int = (
-        int(loop_override)
-        if isinstance(loop_override, (int, np.integer)) and int(loop_override) > 1
-        else None
-    )
-    allow_loop_override = loop_override_int is not None and (
-        out_axis0 is None or loop_override_int == int(out_axis0)
-    )
     override_sources = [
         get_axis0_override(lhs),
         get_axis0_override(rhs),
         get_axis0_override(out_val),
     ]
-    if allow_loop_override and loop_override_int is not None:
-        override_sources.append(loop_override_int)
     override_candidates = [
         int(val)
         for val in override_sources
