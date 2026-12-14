@@ -150,6 +150,38 @@ jobs:
         poetry run python -c 'from scripts.quantized_mnist import require_environment; require_environment(qwix=True)'
         poetry run pytest -q tests/extra_tests/test_qwix_quantized_export.py tests/extra_tests/test_quantized_mnist_example.py
 
+  lignax-qdq:
+    name: Lignax Q/DQ integration (Python 3.13)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      JAX_PLATFORMS: cpu
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Python 3.13
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.13'
+
+    - name: Install Poetry
+      run: pip install "poetry>=2.0,<3.0"
+
+    - name: Install locked dependencies and lignax
+      run: |
+        poetry install --no-interaction
+        # Lignax needs a newer JAX than the Python 3.11/3.12 stack locks, so it
+        # stays out of the lockfile.
+        poetry run pip install --no-deps "lignax==0.1.2"
+        poetry run pip check
+
+    - name: Execute quantized exports
+      run: |
+        poetry run python scripts/generate_tests.py
+        poetry run pytest -q tests/primitives/test_lignax.py tests/extra_tests/test_lignax_qdq_export.py
+        poetry run pytest -q tests/extra_tests/test_vmap_consistency_guard.py -k lignax
+
   normalization-accuracy:
     name: normalization accuracy (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest

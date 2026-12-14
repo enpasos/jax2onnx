@@ -217,6 +217,46 @@ scheme as well as its integer contractions. The
 activation scales and validates its complete held-out set; it does not
 establish support for arbitrary Qwix recipes.
 
+### Q/DQ Graphs
+
+[Models quantized with lignax](quantization_qdq.md) export as `QuantizeLinear`
+and `DequantizeLinear` nodes. These limits were checked on CPU ONNX Runtime
+only; no other engine has been tested.
+
+* **INT8 activations before `MaxPool` from opset 21.** ONNX Runtime 1.27 to 1.32
+  fails to load such a model. `Transpose`, `Reshape`, `Squeeze`, `Unsqueeze` and
+  `Slice` would fail the same way, so the export applies them before the
+  quantization instead. See [If the model does not load](quantization_qdq.md#if-the-model-does-not-load).
+* **4-bit weights with default optimizations.** ONNX Runtime turns a weight-only
+  Q/DQ `MatMul` into `MatMulNBits` and then quantizes the activations as well,
+  which changes results. Set `session.qdq_matmulnbits_accuracy_level` to `"0"`
+  to keep them in FP32.
+* **Not every product becomes an integer kernel.** `x @ kernel`,
+  `jnp.tensordot`, `eqx.nn.Linear` and Flax `nnx.Linear` do, with or without a
+  bias, and so does a `jnp.einsum` that is a matrix product, alone or under
+  `jax.vmap`: one contracted axis, and one axis that only the second operand
+  has, as in `"bhqd,bhkd->bhqk"`. Other equations export correct Q/DQ graphs that
+  ONNX Runtime computes in FP32: several contracted axes, repeated labels, or a
+  size-1 axis that broadcasts.
+* **Loops compute on integers only what they receive unchanged.** An activation
+  that is quantized before `lax.map` or `lax.scan` is quantized again inside
+  the loop body, which returns the same values and lets the body use integer
+  kernels. This needs one float32 scale for the whole tensor and a body that
+  does not modify the array. A quantized weight that a body closes over enters
+  the loop as its integer codes and is dequantized in the body. This needs a
+  `DequantizeLinear` that feeds the loop directly: a weight that is rearranged
+  between its dequantization and the loop stays in FP32, and so do its
+  products.
+* **Types without a CPU kernel.** `FLOAT4E2M1` codes and `FLOAT8E8M0` scales
+  produce valid ONNX files that CPU ONNX Runtime cannot load. A BF16 result is
+  dequantized in FP32 and then cast; the BF16 operators that use it are subject
+  to [BF16 Operators by Opset](#bf16-operators-by-opset).
+* **Narrowed activation ranges are rejected.** `QuantizeLinear` saturates to the
+  full range of its code type. A range such as INT8 `[-127, 127]` raises
+  `ValueError`, because an extra `Clip` would prevent integer kernels.
+* **Infinities in `FLOAT8E5M2` activations.** ONNX saturates them to ±57344;
+  lignax keeps them infinite.
+
 ### Execution Targets
 
 ONNX Runtime compatibility depends on:

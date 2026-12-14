@@ -1,0 +1,488 @@
+# jax2onnx/converter/dequantize_placement.py
+
+"""Keep ``DequantizeLinear`` next to the operator that consumes its result.
+
+An engine runs a quantized operator on integers only when ``DequantizeLinear``
+feeds it directly. A traced JAX program separates the two in two ways, and both
+rewrites below are exact.
+
+A layout operator in between, as in ``DequantizeLinear -> Transpose -> MatMul``,
+moves above the whole ``QuantizeLinear -> DequantizeLinear`` pair of an
+activation, or onto the integer codes of a weight. ONNX Runtime reorders such
+nodes itself, and from 1.27 that reordering makes it reject INT8 models at opset
+21 and newer (see "ONNX Runtime kernel gaps" in the dependency guide). The pair
+stays adjacent because ONNX Runtime only converts adjacent INT8 pairs to the
+UINT8 form that its default integer kernels require.
+
+A value that is dequantized before a ``Loop`` enters the body as a float, and no
+engine fuses across that boundary. When the body hands such an input on
+unchanged, it dequantizes the input itself: it receives the codes of a weight in
+place of the float kernel, and it quantizes an activation again, which returns
+the same values.
+"""
+
+from __future__ import annotations
+
+from typing import Final
+
+import onnx_ir as ir
+
+from .optimizer_graph_utils import consumers_in_graph
+
+# Operators that move the elements of their first input without changing them.
+LAYOUT_OPS: Final = frozenset(
+    {"Gather", "Reshape", "Slice", "Squeeze", "Transpose", "Unsqueeze"}
+)
+_QUANTIZE: Final = frozenset({"QuantizeLinear"})
+_DEQUANTIZE: Final = frozenset({"DequantizeLinear"})
+_PAD: Final = frozenset({"Pad"})
+_CAST: Final = frozenset({"Cast"})
+_IDENTITY: Final = frozenset({"Identity"})
+_GEMM: Final = frozenset({"Gemm"})
+# Code types that every version of the layout operators accepts.
+_CODE_DTYPES: Final = frozenset(
+    {
+        ir.DataType.INT8,
+        ir.DataType.UINT8,
+        ir.DataType.INT16,
+        ir.DataType.UINT16,
+    }
+)
+
+
+def _is_standard(node: ir.Node, op_types: frozenset[str]) -> bool:
+    return (
+        node.op_type in op_types
+        and node.domain == ""
+        and not node.overload
+        and len(node.outputs) == 1
+        and not any(attribute.is_ref() for attribute in node.attributes.values())
+    )
+
+
+def _pads_with_zeros(node: ir.Node) -> bool:
+    if (
+        not _is_standard(node, _PAD)
+        or node.attributes.get_string("mode", "constant") != "constant"
+    ):
+        return False
+    # Opset 11 turned the fill value from an attribute into an optional input.
+    if len(node.inputs) < 3 or node.inputs[2] is None:
+        return node.attributes.get_float("value", 0.0) == 0.0
+    fill = node.inputs[2]
+    # A traced literal reaches the operator through a Cast, which keeps a zero.
+    while (producer := fill.producer()) is not None and _is_standard(producer, _CAST):
+        assert producer.inputs[0] is not None
+        fill = producer.inputs[0]
+    tensor = ir.convenience.get_const_tensor(fill)
+    return tensor is not None and not tensor.numpy().any()
+
+
+def dequantized_source(value: ir.Value | None) -> ir.Node | None:
+    """Return the ``DequantizeLinear`` whose results ``value`` holds.
+
+    Layout operators only move those results, and padding adds zeros, which the
+    codes always represent.
+    """
+    while value is not None:
+        producer = value.producer()
+        if producer is None or _is_standard(producer, _DEQUANTIZE):
+            return producer
+        if not (_is_standard(producer, LAYOUT_OPS) or _pads_with_zeros(producer)):
+            return None
+        value = producer.inputs[0]
+    return None
+
+
+def _can_move(dequantize: ir.Node, layout: ir.Node) -> bool:
+    codes, scale = dequantize.inputs[0], dequantize.inputs[1]
+    moved = dequantize.outputs[0]
+    if (
+        codes is None
+        or scale is None
+        or scale.shape is None
+        or codes.dtype not in _CODE_DTYPES
+        or not _is_standard(layout, LAYOUT_OPS)
+        or layout.inputs[0] is not moved
+        or moved in layout.inputs[1:]
+    ):
+        return False
+    if len(scale.shape) == 0:
+        return True
+    # A scale per channel follows its axis through a Transpose and nothing else.
+    return (
+        layout.op_type == "Transpose"
+        and layout.attributes.get_ints("perm") is not None
+        and len(scale.shape) == 1
+        and not dequantize.attributes.get_int("block_size", 0)
+    )
+
+
+def _attributes_below(node: ir.Node, layout: ir.Node) -> list[ir.Attr]:
+    """Copy the attributes of a Q/DQ node, sending a channel axis through ``layout``."""
+    attributes = dict(node.attributes)
+    scale = node.inputs[1]
+    assert scale is not None and scale.shape is not None
+    if len(scale.shape) == 1:
+        perm = list(layout.attributes.get_ints("perm"))
+        axis = node.attributes.get_int("axis", 1) % len(perm)
+        attributes["axis"] = ir.AttrInt64("axis", perm.index(axis))
+    return list(attributes.values())
+
+
+def _paired_quantize(dequantize: ir.Node) -> ir.Node | None:
+    """Return the QuantizeLinear that feeds ``dequantize`` with the same parameters."""
+    codes = dequantize.inputs[0]
+    quantize = None if codes is None else codes.producer()
+    if (
+        quantize is None
+        or quantize.graph is not dequantize.graph
+        or not _is_standard(quantize, _QUANTIZE)
+        or len(quantize.inputs) != len(dequantize.inputs)
+        or any(
+            ours is not theirs
+            for ours, theirs in zip(quantize.inputs[1:], dequantize.inputs[1:])
+        )
+    ):
+        return None
+    return quantize
+
+
+def _move_below(dequantize: ir.Node, layout: ir.Node) -> ir.Node:
+    """Apply ``layout`` to the source of ``dequantize`` and dequantize its result."""
+    graph = layout.graph
+    codes = dequantize.inputs[0]
+    assert graph is not None and codes is not None
+    quantize = _paired_quantize(dequantize)
+    source = codes if quantize is None else quantize.inputs[0]
+    assert source is not None
+    result = layout.outputs[0]
+    # Serialization names unnamed values per graph, which collides across a
+    # Loop body and its parent.
+    rearranged = ir.Value(
+        name=f"{result.name}_rearranged", type=source.type, shape=result.shape
+    )
+    nodes = [
+        ir.Node(
+            "",
+            layout.op_type,
+            inputs=[source, *layout.inputs[1:]],
+            attributes=list(layout.attributes.values()),
+            outputs=[rearranged],
+            version=layout.version,
+            name=layout.name,
+            metadata_props=dict(layout.metadata_props),
+        )
+    ]
+    new_codes = rearranged
+    if quantize is not None:
+        new_codes = ir.Value(
+            name=f"{result.name}_codes", type=codes.type, shape=result.shape
+        )
+        nodes.append(
+            ir.Node(
+                "",
+                "QuantizeLinear",
+                inputs=[rearranged, *quantize.inputs[1:]],
+                attributes=_attributes_below(quantize, layout),
+                outputs=[new_codes],
+                version=quantize.version,
+                metadata_props=dict(quantize.metadata_props),
+            )
+        )
+    # The new value takes over the name and metadata of the layout result, which
+    # can be a graph output.
+    new_result = ir.Value(
+        name=result.name,
+        shape=result.shape,
+        type=result.type,
+        metadata_props=dict(result.metadata_props),
+    )
+    moved_dequantize = ir.Node(
+        "",
+        "DequantizeLinear",
+        inputs=[new_codes, *dequantize.inputs[1:]],
+        attributes=_attributes_below(dequantize, layout),
+        outputs=[new_result],
+        version=dequantize.version,
+        metadata_props=dict(dequantize.metadata_props),
+    )
+    nodes.append(moved_dequantize)
+    graph.insert_before(layout, nodes)
+    ir.convenience.replace_all_uses_with(result, new_result, replace_graph_outputs=True)
+    # A safe removal also releases the inputs, so that an unused pair can go.
+    graph.remove(layout, safe=True)
+    return moved_dequantize
+
+
+def _remove_if_unused(node: ir.Node) -> bool:
+    output = node.outputs[0]
+    if output.uses() or output.is_graph_output():
+        return False
+    assert node.graph is not None
+    node.graph.remove(node, safe=True)
+    return True
+
+
+def _is_loop_invariant(state: ir.Value, carried: ir.Value) -> bool:
+    producer = carried.producer()
+    return carried is state or (
+        producer is not None
+        and _is_standard(producer, _IDENTITY)
+        and producer.inputs[0] is state
+    )
+
+
+def _constant_parameters(dequantize: ir.Node) -> list[ir.TensorProtocol] | None:
+    """Return the scale and zero point of ``dequantize`` if they are constants."""
+    tensors = []
+    for parameter in dequantize.inputs[1:]:
+        tensor = (
+            None if parameter is None else ir.convenience.get_const_tensor(parameter)
+        )
+        if tensor is None:
+            return None
+        tensors.append(tensor)
+    return tensors
+
+
+def _requantizing_returns_codes(dequantize: ir.Node, state: ir.Value) -> bool:
+    codes, scale = dequantize.inputs[0], dequantize.inputs[1]
+    return (
+        len(dequantize.inputs) == 3
+        and codes is not None
+        and scale is not None
+        and codes.dtype in _CODE_DTYPES
+        # One float32 step per tensor: rounding errors stay far below half a code.
+        and scale.dtype == ir.DataType.FLOAT
+        and state.dtype == ir.DataType.FLOAT
+        and scale.shape is not None
+        and len(scale.shape) == 0
+    )
+
+
+def _dequantize_in_body(
+    state: ir.Value,
+    dequantize: ir.Node,
+    parameters: list[ir.TensorProtocol],
+    *,
+    quantize_first: bool,
+) -> list[ir.Node]:
+    """Dequantize ``state`` at the start of its loop body and return its readers.
+
+    ``state`` holds the codes of ``dequantize``, or its results, which are
+    quantized first.
+    """
+    body, codes_above, result_above = (
+        state.graph,
+        dequantize.inputs[0],
+        dequantize.outputs[0],
+    )
+    assert body is not None and codes_above is not None
+    uses = [
+        (consumer, index)
+        for consumer, index in state.uses()
+        if not _is_standard(consumer, _IDENTITY)
+    ]
+    # The body holds its own constants, like every body the converter builds.
+    nodes = [
+        ir.Node(
+            "",
+            "Constant",
+            inputs=[],
+            attributes=[ir.AttrTensor("value", tensor)],
+            outputs=[
+                ir.Value(
+                    name=f"{state.name}_{role}",
+                    type=ir.TensorType(tensor.dtype),
+                    shape=ir.Shape(tensor.numpy().shape),
+                )
+            ],
+        )
+        for role, tensor in zip(("scale", "zero_point"), parameters)
+    ]
+    constants = [node.outputs[0] for node in nodes]
+    codes = state
+    attributes = list(dequantize.attributes.values())
+    if quantize_first:
+        codes = ir.Value(
+            name=f"{state.name}_codes", type=codes_above.type, shape=state.shape
+        )
+        nodes.append(
+            ir.Node(
+                "",
+                "QuantizeLinear",
+                inputs=[state, *constants],
+                outputs=[codes],
+                version=dequantize.version,
+            )
+        )
+        # One step per tensor has no axis, and layout operators above the loop
+        # can have moved the one that ``dequantize`` names.
+        attributes = []
+    dequantized = ir.Value(
+        name=f"{state.name}_dequantized", type=result_above.type, shape=state.shape
+    )
+    nodes.append(
+        ir.Node(
+            "",
+            "DequantizeLinear",
+            inputs=[codes, *constants],
+            attributes=attributes,
+            outputs=[dequantized],
+            version=dequantize.version,
+        )
+    )
+    body.insert_before(body[0], nodes)
+    for consumer, index in uses:
+        consumer.replace_input_with(index, dequantized)
+    return [consumer for consumer, _ in uses]
+
+
+def _has_float_bias_on_dequantized_operands(node: ir.Node) -> bool:
+    return (
+        _is_standard(node, _GEMM)
+        and len(node.inputs) == 3
+        and node.inputs[2] is not None
+        and dequantized_source(node.inputs[2]) is None
+        and node.attributes.get_float("beta", 1.0) == 1.0
+        and all(dequantized_source(operand) is not None for operand in node.inputs[:2])
+    )
+
+
+def _add_bias_separately(gemm: ir.Node) -> None:
+    """Rewrite ``Gemm(a, b, c)`` as ``Gemm(a, b) + c``.
+
+    ONNX Runtime has no integer kernel for a ``Gemm`` with a float bias. A plugin
+    avoids one with ``dense_on_dequantized_kernel``, but it lowers a loop body
+    before the kernel is dequantized there.
+    """
+    graph, result = gemm.graph, gemm.outputs[0]
+    assert graph is not None
+    product = ir.Value(
+        name=f"{result.name}_product", type=result.type, shape=result.shape
+    )
+    # The sum takes over the name and metadata of the result, which can be a
+    # graph output.
+    total = ir.Value(
+        name=result.name,
+        shape=result.shape,
+        type=result.type,
+        metadata_props=dict(result.metadata_props),
+    )
+    graph.insert_before(
+        gemm,
+        [
+            ir.Node(
+                "",
+                "Gemm",
+                inputs=gemm.inputs[:2],
+                attributes=[
+                    attribute
+                    for attribute in gemm.attributes.values()
+                    if attribute.name != "beta"
+                ],
+                outputs=[product],
+                version=gemm.version,
+                name=gemm.name,
+                metadata_props=dict(gemm.metadata_props),
+            ),
+            ir.Node(
+                "",
+                "Add",
+                inputs=[product, gemm.inputs[2]],
+                outputs=[total],
+                version=gemm.version,
+            ),
+        ],
+    )
+    ir.convenience.replace_all_uses_with(result, total, replace_graph_outputs=True)
+    graph.remove(gemm, safe=True)
+
+
+def _carry_codes(
+    loop: ir.Node,
+    position: int,
+    dequantize: ir.Node,
+    parameters: list[ir.TensorProtocol],
+) -> None:
+    """Hand the codes of ``dequantize`` to ``loop`` and dequantize them in its body."""
+    body = loop.attributes["body"].as_graph()
+    state, carried = body.inputs[2 + position], body.outputs[1 + position]
+    final, codes = loop.outputs[position], dequantize.inputs[0]
+    assert codes is not None
+    # The loop returns the state that it received.
+    ir.convenience.replace_all_uses_with(final, dequantize.outputs[0])
+    loop.replace_input_with(2 + position, codes)
+    # Every iteration reads these codes, so the body knows their shape. ONNX
+    # Runtime needs the shape of a kernel to run its Gemm on integers.
+    for value in (state, carried, final):
+        value.type, value.shape = codes.type, codes.shape
+    readers = _dequantize_in_body(state, dequantize, parameters, quantize_first=False)
+    for reader in readers:
+        if _has_float_bias_on_dequantized_operands(reader):
+            _add_bias_separately(reader)
+    _remove_if_unused(dequantize)
+
+
+def dequantize_in_loop_bodies(graph: ir.Graph) -> None:
+    """Dequantize loop-invariant inputs inside the ``Loop`` bodies that read them.
+
+    An engine then finds ``DequantizeLinear`` next to the products of such an
+    input and runs them on integers. The body receives the codes of a weight,
+    which costs nothing: the engine reads them where it read the float kernel.
+    It quantizes an activation again, because layout operators and padding can
+    separate that one from its codes above the loop.
+    """
+    for loop in ir.traversal.RecursiveGraphIterator(graph):
+        if loop.op_type != "Loop" or loop.domain:
+            continue
+        body = loop.attributes["body"].as_graph()
+        for position, (outer, state, carried) in enumerate(
+            zip(loop.inputs[2:], body.inputs[2:], body.outputs[1:])
+        ):
+            dequantize = dequantized_source(outer)
+            if (
+                dequantize is None
+                or not _is_loop_invariant(state, carried)
+                or all(
+                    _is_standard(consumer, _IDENTITY) for consumer in state.consumers()
+                )
+            ):
+                continue
+            parameters, codes = _constant_parameters(dequantize), dequantize.inputs[0]
+            if parameters is None or codes is None:
+                continue
+            if _paired_quantize(dequantize) is not None:
+                if _requantizing_returns_codes(dequantize, state):
+                    _dequantize_in_body(
+                        state, dequantize, parameters, quantize_first=True
+                    )
+            elif (
+                outer is dequantize.outputs[0]
+                and codes.dtype in _CODE_DTYPES
+                and not loop.outputs[position].is_graph_output()
+            ):
+                _carry_codes(loop, position, dequantize, parameters)
+
+
+def move_dequantize_below_layout_ops(graph: ir.Graph) -> None:
+    """Rewrite ``DequantizeLinear -> layout`` as ``layout -> DequantizeLinear``.
+
+    Nested graphs are rewritten too. Nodes with other consumers stay for them.
+    """
+    pending = [
+        node
+        for node in ir.traversal.RecursiveGraphIterator(graph)
+        if _is_standard(node, _DEQUANTIZE)
+    ]
+    while pending:
+        dequantize = pending.pop()
+        owner = dequantize.graph
+        assert owner is not None
+        quantize = _paired_quantize(dequantize)
+        for layout in consumers_in_graph(owner, dequantize.outputs[0]):
+            if _can_move(dequantize, layout):
+                pending.append(_move_below(dequantize, layout))
+        if _remove_if_unused(dequantize) and quantize is not None:
+            _remove_if_unused(quantize)

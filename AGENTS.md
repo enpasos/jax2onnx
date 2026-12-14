@@ -95,6 +95,11 @@ Read the relevant guide before editing a subsystem:
   a policy test rejects `CastLike`, which ONNX Runtime before 1.30 cannot load
   on a float16 constant. Preserve integer arithmetic and overflow semantics.
   Check low-precision changes with caller-owned x64 both disabled and enabled.
+- **Emit Q/DQ nodes through `plugins/_qdq_utils.py`.** Keep the explicit zero
+  point on both nodes and dequantize in the scale's precision before casting;
+  the dependency guide records the runtime failures behind the first rule.
+  Lower a dequantized kernel with `dense_on_dequantized_kernel(...)`, and keep
+  `QuantizeLinear` adjacent to its `DequantizeLinear` in graph rewrites.
 - **Construct fixtures deterministically.** Use constructor arguments such as
   `construct_and_call(MyModule, dtype=with_requested_dtype(), rngs=with_rng_seed(0))`.
   Each dtype variant must configure the callable. Keep fixed

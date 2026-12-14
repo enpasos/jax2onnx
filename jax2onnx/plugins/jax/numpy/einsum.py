@@ -23,6 +23,7 @@ from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
+from jax2onnx.plugins.jax.lax.dot_general import lower_batched_matmul
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -31,6 +32,8 @@ from jax2onnx.plugins.plugin_system import (
 
 _EINSUM_PRIM: Final = make_jnp_primitive("jax.numpy.einsum")
 _JNP_EINSUM_ORIG: Final = jnp.einsum
+# ONNX Runtime implements MatMul for these floating-point types only.
+_MATMUL_DTYPES: Final = frozenset({ir.DataType.FLOAT, ir.DataType.DOUBLE})
 
 
 def _einsum_shape(
@@ -63,6 +66,33 @@ def _axis_labels_for_spec(spec: str, ellipsis_rank: int) -> list[str]:
         list(prefix)
         + [f"__ellipsis_{idx}" for idx in range(ellipsis_rank)]
         + list(suffix)
+    )
+
+
+def _matmul_axes(
+    lhs: list[str], rhs: list[str], out: list[str]
+) -> tuple[tuple[int, ...], tuple[int, ...], int, int, list[int]] | None:
+    """Read a two-operand equation as a batched matrix product.
+
+    Returns the batch axes and the contracted axis of each operand, then the
+    permutation from the ``dot_general`` result order (batch, free lhs, free
+    rhs) to the requested one. Returns None for any other kind of equation.
+    """
+    if any(len(set(labels)) != len(labels) for labels in (lhs, rhs, out)):
+        return None
+    batch = [label for label in lhs if label in rhs and label in out]
+    contracted = [label for label in lhs if label in rhs and label not in out]
+    lhs_free = [label for label in lhs if label not in rhs]
+    rhs_free = [label for label in rhs if label not in lhs]
+    result = batch + lhs_free + rhs_free
+    if len(contracted) != 1 or set(result) != set(out):
+        return None
+    return (
+        tuple(lhs.index(label) for label in batch),
+        tuple(rhs.index(label) for label in batch),
+        lhs.index(contracted[0]),
+        rhs.index(contracted[0]),
+        [result.index(label) for label in out],
     )
 
 
@@ -161,7 +191,11 @@ def _expand_broadcasted_einsum_inputs(
         {
             "component": "Einsum",
             "doc": "https://onnx.ai/onnx/operators/onnx__Einsum.html",
-        }
+        },
+        {
+            "component": "MatMul",
+            "doc": "https://onnx.ai/onnx/operators/onnx__MatMul.html",
+        },
     ],
     since="0.1.0",
     context="primitives.jnp",
@@ -190,8 +224,9 @@ def _expand_broadcasted_einsum_inputs(
             "callable": lambda x, y: jnp.einsum("ij,jk->ik", x, y),
             "input_shapes": [("B", 5), (5, 2)],
             "post_check_onnx_graph": EG(
-                ["Einsum:Bx2"],
+                ["MatMul:Bx2"],
                 symbols={"B": None},
+                must_absent=["Einsum"],
                 no_unused_inputs=True,
             ),
         },
@@ -246,8 +281,9 @@ def _expand_broadcasted_einsum_inputs(
             "callable": lambda q, k: jnp.einsum("BTNH,BSNH->BNTS", q, k),
             "input_shapes": [("B", 4, 8, 32), ("B", 4, 8, 32)],
             "post_check_onnx_graph": EG(
-                ["Einsum:Bx8x4x4"],
+                ["Transpose:Bx8x4x32 -> MatMul:Bx8x4x4"],
                 symbols={"B": None},
+                must_absent=["Einsum"],
                 no_unused_inputs=True,
             ),
         },
@@ -256,8 +292,31 @@ def _expand_broadcasted_einsum_inputs(
             "callable": lambda attn, v: jnp.einsum("BNTS,BSNH->BTNH", attn, v),
             "input_shapes": [("B", 8, 4, 4), ("B", 4, 8, 32)],
             "post_check_onnx_graph": EG(
-                ["Einsum:Bx4x8x32"],
+                ["MatMul:Bx8x4x32 -> Transpose:Bx4x8x32"],
                 symbols={"B": None},
+                must_absent=["Einsum"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "einsum_attention_output_grouped",
+            "callable": lambda attn, v: jnp.einsum("bhgqk,bhkd->bhgqd", attn, v),
+            "input_shapes": [("B", 2, 3, 4, 5), ("B", 2, 5, 8)],
+            "post_check_onnx_graph": EG(
+                ["Unsqueeze:Bx2x1x5x8 -> MatMul:Bx2x3x4x8"],
+                symbols={"B": None},
+                must_absent=["Einsum"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "einsum_dense_on_last_axis",
+            "callable": lambda x, kernel: jnp.einsum("...i,oi->...o", x, kernel),
+            "input_shapes": [("B", 3, 5), (4, 5)],
+            "post_check_onnx_graph": EG(
+                ["Transpose:5x4 -> MatMul:Bx3x4"],
+                symbols={"B": None},
+                must_absent=["Einsum"],
                 no_unused_inputs=True,
             ),
         },
@@ -359,6 +418,23 @@ class JnpEinsumPlugin(PrimitiveLeafPlugin):
 
         max_ellipsis_rank = max(ellipsis_ranks) if ellipsis_ranks else 0
 
+        desired_name = getattr(out_spec, "name", None) or ctx.fresh_name("einsum_out")
+        producer = getattr(out_spec, "producer", None)
+        if callable(producer) and producer() is not None:
+            desired_name = ctx.fresh_name("einsum_out")
+
+        if self._lower_as_matmul(
+            ctx,
+            eqn,
+            input_vals,
+            in_specs,
+            rhs,
+            var_shapes,
+            max_ellipsis_rank,
+            desired_name,
+        ):
+            return
+
         adjusted_specs: list[str] = []
         for spec, er in zip(in_specs, ellipsis_ranks):
             if "..." not in spec and er < max_ellipsis_rank:
@@ -408,11 +484,6 @@ class JnpEinsumPlugin(PrimitiveLeafPlugin):
             ellipsis_rank=max_ellipsis_rank,
         )
 
-        desired_name = getattr(out_spec, "name", None) or ctx.fresh_name("einsum_out")
-        producer = getattr(out_spec, "producer", None)
-        if callable(producer) and producer() is not None:
-            desired_name = ctx.fresh_name("einsum_out")
-
         result = ctx.builder.Einsum(
             *adjusted_inputs,
             equation=adjusted_equation,
@@ -436,6 +507,76 @@ class JnpEinsumPlugin(PrimitiveLeafPlugin):
         _stamp_type_and_shape(result, out_shape)
         _ensure_value_metadata(ctx, result)
         ctx.bind_value_for_var(out_var, result)
+
+    @staticmethod
+    def _lower_as_matmul(
+        ctx: LoweringContextProtocol,
+        eqn: JaxprEqn,
+        input_vals: list[ir.Value],
+        in_specs: list[str],
+        out_spec: str,
+        var_shapes: list[tuple[Any, ...]],
+        ellipsis_rank: int,
+        output_name: str,
+    ) -> bool:
+        """Lower a batched matrix product to ``MatMul``, which engines can quantize."""
+        out_var = eqn.outvars[0]
+        out_shape = tuple(out_var.aval.shape)
+        dtype = ctx.get_value_for_var(out_var).dtype
+        if (
+            len(input_vals) != 2
+            or dtype not in _MATMUL_DTYPES
+            or any(value.dtype != dtype for value in input_vals)
+        ):
+            return False
+        lhs_val, rhs_val = input_vals
+        lhs_shape, rhs_shape = var_shapes
+        lhs_labels, rhs_labels = (
+            _axis_labels_for_spec(spec, ellipsis_rank) for spec in in_specs
+        )
+        # Operands whose ellipses differ in rank broadcast; Einsum handles them.
+        if len(lhs_labels) != len(lhs_shape) or len(rhs_labels) != len(rhs_shape):
+            return False
+        axes = _matmul_axes(
+            lhs_labels, rhs_labels, _axis_labels_for_spec(out_spec, ellipsis_rank)
+        )
+        if axes is None:
+            return False
+        lhs_batch, rhs_batch, lhs_contract_axis, rhs_contract_axis, out_perm = axes
+        # A size-1 axis that broadcasts against its label keeps Einsum as well.
+        if any(
+            lhs_shape[lhs_axis] != rhs_shape[rhs_axis]
+            for lhs_axis, rhs_axis in zip(
+                (*lhs_batch, lhs_contract_axis), (*rhs_batch, rhs_contract_axis)
+            )
+        ):
+            return False
+        is_ordered = out_perm == list(range(len(out_perm)))
+        product = lower_batched_matmul(
+            ctx,
+            lhs_val,
+            rhs_val,
+            lhs_shape,
+            rhs_shape,
+            tuple(out_shape[out_perm.index(axis)] for axis in range(len(out_perm))),
+            lhs_batch=lhs_batch,
+            rhs_batch=rhs_batch,
+            lhs_contract_axis=lhs_contract_axis,
+            rhs_contract_axis=rhs_contract_axis,
+            dtype=dtype,
+            output_name=output_name if is_ordered else ctx.fresh_name("einsum_matmul"),
+        )
+        if product is None:
+            return False
+        if not is_ordered:
+            product = ctx.builder.Transpose(
+                product, _outputs=[output_name], perm=out_perm
+            )
+            product.type = ir.TensorType(dtype)
+            _stamp_type_and_shape(product, out_shape)
+            _ensure_value_metadata(ctx, product)
+        ctx.bind_value_for_var(out_var, product)
+        return True
 
     @classmethod
     def binding_specs(cls) -> list[AssignSpec | MonkeyPatchSpec]:

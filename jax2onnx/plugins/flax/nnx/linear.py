@@ -18,6 +18,10 @@ from jax2onnx.plugins.plugin_system import (
     with_rng_seed,
 )
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
+from jax2onnx.plugins._qdq_utils import (
+    dense_on_dequantized_kernel,
+    is_dequantized,
+)
 from jax2onnx.plugins._utils import cast_param_like
 from jax2onnx.plugins._ir_shapes import (
     DimInput,
@@ -372,6 +376,18 @@ class LinearPlugin(PrimitiveLeafPlugin):
         k_val = cast_param_like(ctx, k_val, x_val, "kernel_cast")
         if use_bias and b_val is not None:
             b_val = cast_param_like(ctx, b_val, x_val, "bias_cast")
+
+        if is_dequantized(k_val):
+            result = dense_on_dequantized_kernel(
+                ctx,
+                x_val,
+                k_val,
+                b_val,
+                kernel_is_out_in=False,
+                output=ctx.get_value_for_var(out_var, name_hint=ctx.fresh_name("out")),
+            )
+            ctx.bind_value_for_var(out_var, result)
+            return
 
         k_shape = tuple(getattr(getattr(kernel_var, "aval", None), "shape", ()))
         in_features = int(k_shape[0])

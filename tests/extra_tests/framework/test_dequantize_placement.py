@@ -1,0 +1,577 @@
+# tests/extra_tests/framework/test_dequantize_placement.py
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Final
+
+import numpy as np
+import onnx
+import onnx_ir as ir
+import pytest
+
+from jax2onnx.converter.dequantize_placement import (
+    dequantize_in_loop_bodies,
+    move_dequantize_below_layout_ops,
+)
+from jax2onnx.converter.ir_context import IRContext
+from jax2onnx.converter.ir_optimizations import optimize_graph
+from jax2onnx.plugins._qdq_utils import dequantize_linear, quantize_linear
+
+ort: Any = pytest.importorskip("onnxruntime")
+
+_FLOAT: Final[ir.DataType] = ir.DataType.FLOAT
+_SCALE: Final[float] = 0.25
+_SHAPE: Final[tuple[int, ...]] = (2, 1, 4)
+# Operator, integer inputs, attributes and the NumPy function it computes on _SHAPE.
+_LAYOUTS: Final[dict[str, tuple[list[list[int]], dict[str, ir.Attr], Any]]] = {
+    "Transpose": (
+        [],
+        {"perm": ir.AttrInt64s("perm", [2, 1, 0])},
+        lambda a: a.transpose(2, 1, 0),
+    ),
+    "Reshape": ([[4, 2]], {}, lambda a: a.reshape(4, 2)),
+    "Squeeze": ([[1]], {}, lambda a: a.squeeze(1)),
+    "Unsqueeze": ([[0]], {}, lambda a: a[None]),
+    "Slice": ([[1], [3], [2]], {}, lambda a: a[:, :, 1:3]),
+    "Gather": ([[1, 0, 1]], {}, lambda a: a[[1, 0, 1]]),
+}
+
+
+def _quantize(x: np.ndarray, scale: Any, zero_point: Any) -> np.ndarray:
+    limits = np.iinfo(np.asarray(zero_point).dtype)
+    codes = np.rint(x / scale) + zero_point
+    return np.clip(codes, limits.min, limits.max).astype(limits.dtype)
+
+
+def _dequantize(codes: np.ndarray, scale: Any, zero_point: Any) -> np.ndarray:
+    difference = codes.astype(np.int32) - np.asarray(zero_point, np.int32)
+    return (difference * np.asarray(scale, np.float32)).astype(np.float32)
+
+
+class _Graph:
+    """Build ``DequantizeLinear -> layout`` graphs with the production emitter."""
+
+    def __init__(self, opset: int = 21) -> None:
+        self.ctx = IRContext(opset=opset)
+        self.builder = self.ctx.builder
+
+    def input(self, name: str, dtype: ir.DataType, shape: tuple[int, ...]) -> ir.Value:
+        value = ir.val(name, dtype=dtype, shape=shape)
+        self.builder.inputs.append(value)
+        return value
+
+    def constant(self, name: str, array: Any) -> ir.Value:
+        return self.builder.add_initializer_from_array(name, np.asarray(array))
+
+    def dequantized(
+        self,
+        source: ir.Value,
+        scale: Any,
+        zero_point: Any,
+        *,
+        axis: int | None = None,
+    ) -> ir.Value:
+        """Dequantize codes, or quantize and dequantize a float ``source``."""
+        name = source.name
+        scale_value = self.constant(f"{name}_scale", np.asarray(scale, np.float32))
+        zero_value = self.constant(f"{name}_zero_point", zero_point)
+        if source.dtype == _FLOAT:
+            source = quantize_linear(
+                self.ctx, source, scale_value, zero_value, axis=axis, block_size=None
+            )
+        return dequantize_linear(
+            self.ctx,
+            source,
+            scale_value,
+            zero_value,
+            axis=axis,
+            block_size=None,
+            output=ir.val(f"{name}_dequantized", dtype=_FLOAT, shape=source.shape),
+        )
+
+    def layout(self, op_type: str, value: ir.Value, name: str) -> ir.Value:
+        integers, attributes, function = _LAYOUTS[op_type]
+        assert value.shape is not None
+        shape = function(np.zeros(value.shape.numpy())).shape
+        return self.builder.op(
+            op_type,
+            [value]
+            + [
+                self.builder.const_i64(f"{name}_{i}", v) for i, v in enumerate(integers)
+            ],
+            attributes,
+            output=ir.val(name, dtype=value.dtype, shape=shape),
+        )
+
+    def model(self, *outputs: ir.Value) -> ir.Model:
+        self.builder.outputs.extend(outputs)
+        return self.builder.to_ir_model(name="layout", ir_version=10)
+
+    def scan_products(
+        self,
+        sequence: ir.Value,
+        operand: ir.Value,
+        *,
+        carried: str = "Identity",
+        bias: np.ndarray | None = None,
+    ) -> ir.Value:
+        """Loop over ``sequence`` and stack ``sequence[i] @ operand``.
+
+        ``carried`` is the operator that hands ``sequence`` to the next iteration.
+        A ``bias`` makes the product a ``Gemm`` that adds it.
+        """
+        assert sequence.shape is not None and operand.shape is not None
+        steps, rows = sequence.shape.numpy()[:2]
+        columns = operand.shape.numpy()[1]
+        iteration = ir.val("iteration", dtype=ir.DataType.INT64, shape=())
+        proceed = ir.val("proceed", dtype=ir.DataType.BOOL, shape=())
+        # Only the rank, as for the loop state of a traced body.
+        states = [
+            ir.val(f"{value.name}_state", dtype=_FLOAT, shape=[None] * len(value.shape))
+            for value in (sequence, operand)
+        ]
+        row = ir.Node(
+            "", "Gather", [states[0], iteration], outputs=[ir.val("row", dtype=_FLOAT)]
+        )
+        constants = (
+            []
+            if bias is None
+            else [
+                ir.Node(
+                    "",
+                    "Constant",
+                    [],
+                    [ir.AttrTensor("value", ir.tensor(bias))],
+                    outputs=[ir.val("bias", dtype=_FLOAT, shape=bias.shape)],
+                )
+            ]
+        )
+        product = ir.Node(
+            "",
+            "Gemm" if constants else "MatMul",
+            [row.outputs[0], states[1], *(node.outputs[0] for node in constants)],
+            outputs=[ir.val("product", dtype=_FLOAT, shape=(rows, columns))],
+        )
+        handed_on = [
+            ir.Node(
+                "",
+                op_type,
+                [value],
+                outputs=[ir.val(f"{value.name}_out", dtype=value.dtype)],
+            )
+            for value, op_type in zip(
+                (proceed, *states), ("Identity", carried, "Identity")
+            )
+        ]
+        body = ir.Graph(
+            [iteration, proceed, *states],
+            [*(node.outputs[0] for node in handed_on), product.outputs[0]],
+            nodes=[*constants, row, product, *handed_on],
+            name="body",
+        )
+        results = self.builder.op_multi_out(
+            "Loop",
+            [
+                self.constant("trip_count", np.int64(steps)),
+                self.constant("condition", np.bool_(True)),
+                sequence,
+                operand,
+            ],
+            {"body": ir.AttrGraph("body", body)},
+            outputs=[
+                ir.val("sequence_end", dtype=_FLOAT, shape=sequence.shape),
+                ir.val("operand_end", dtype=_FLOAT, shape=operand.shape),
+                ir.val("products", dtype=_FLOAT, shape=(steps, rows, columns)),
+            ],
+        )
+        return results[2]
+
+
+def _op_types(graph: ir.Graph) -> list[str]:
+    return [node.op_type for node in graph]
+
+
+def _loop_body(graph: ir.Graph) -> ir.Graph:
+    (loop,) = [node for node in graph if node.op_type == "Loop"]
+    return loop.attributes["body"].as_graph()
+
+
+def _run(
+    model: ir.Model,
+    feeds: dict[str, np.ndarray],
+    *,
+    optimized_path: Path | None = None,
+) -> list[np.ndarray]:
+    """Run with default optimizations when a path for the optimized model is given."""
+    proto = ir.to_proto(model)
+    onnx.checker.check_model(proto, full_check=True)
+    options = ort.SessionOptions()
+    if optimized_path is None:
+        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    else:
+        options.optimized_model_filepath = str(optimized_path)
+    session = ort.InferenceSession(
+        proto.SerializeToString(), options, providers=["CPUExecutionProvider"]
+    )
+    results: list[np.ndarray] = session.run(None, feeds)
+    return results
+
+
+def _values(seed: int, shape: tuple[int, ...]) -> np.ndarray:
+    return np.random.default_rng(seed).uniform(-40.0, 40.0, shape).astype(np.float32)
+
+
+@pytest.mark.parametrize("zero_point", [np.int8(3), np.uint8(128), np.int16(-7)])
+@pytest.mark.parametrize("op_type", sorted(_LAYOUTS))
+def test_layout_moves_above_an_activation_pair(
+    op_type: str, zero_point: np.generic, tmp_path: Path
+) -> None:
+    graph = _Graph()
+    x = graph.input("x", _FLOAT, _SHAPE)
+    result = graph.layout(op_type, graph.dequantized(x, _SCALE, zero_point), "y")
+    model = graph.model(result)
+
+    optimize_graph(model)
+
+    assert _op_types(model.graph) == [op_type, "QuantizeLinear", "DequantizeLinear"]
+    (output,) = model.graph.outputs
+    assert (output.name, output.dtype) == ("y", _FLOAT)
+    values = _values(0, _SHAPE)
+    expected = _LAYOUTS[op_type][2](
+        _dequantize(_quantize(values, _SCALE, zero_point), _SCALE, zero_point)
+    )
+    np.testing.assert_array_equal(_run(model, {"x": values})[0], expected)
+    # ONNX Runtime 1.27 to 1.32 rejects the unmoved INT8 form at this opset.
+    np.testing.assert_array_equal(
+        _run(model, {"x": values}, optimized_path=tmp_path / "optimized.onnx")[0],
+        expected,
+    )
+
+
+def test_weight_codes_are_rearranged_and_keep_their_channel_axis() -> None:
+    scale = np.array([0.5, 0.25, 2.0, 1.0], np.float32)
+    graph = _Graph()
+    codes = graph.input("codes", ir.DataType.INT8, _SHAPE)
+    weight = graph.dequantized(codes, scale, np.zeros(4, np.int8), axis=2)
+    model = graph.model(graph.layout("Transpose", weight, "y"))
+
+    move_dequantize_below_layout_ops(model.graph)
+
+    transpose, dequantize = model.graph
+    assert (transpose.op_type, dequantize.op_type) == ("Transpose", "DequantizeLinear")
+    assert transpose.outputs[0].dtype == ir.DataType.INT8
+    assert dequantize.attributes.get_int("axis") == 0
+    values = np.random.default_rng(0).integers(-128, 128, _SHAPE, dtype=np.int8)
+    np.testing.assert_array_equal(
+        _run(model, {"codes": values})[0],
+        (values.astype(np.float32) * scale).transpose(2, 1, 0),
+    )
+
+
+def test_chained_layouts_all_move() -> None:
+    graph = _Graph()
+    x = graph.input("x", _FLOAT, _SHAPE)
+    squeezed = graph.layout("Squeeze", graph.dequantized(x, _SCALE, np.int8(0)), "s")
+    model = graph.model(graph.layout("Unsqueeze", squeezed, "y"))
+
+    move_dequantize_below_layout_ops(model.graph)
+
+    assert _op_types(model.graph) == [
+        "Squeeze",
+        "Unsqueeze",
+        "QuantizeLinear",
+        "DequantizeLinear",
+    ]
+    values = _values(1, _SHAPE)
+    expected = _dequantize(_quantize(values, _SCALE, np.int8(0)), _SCALE, np.int8(0))
+    np.testing.assert_array_equal(
+        _run(model, {"x": values})[0], expected.squeeze(1)[None]
+    )
+
+
+def test_pair_with_another_consumer_stays_for_it() -> None:
+    graph = _Graph()
+    x = graph.input("x", _FLOAT, _SHAPE)
+    dequantized = graph.dequantized(x, _SCALE, np.int8(0))
+    model = graph.model(graph.layout("Reshape", dequantized, "y"), dequantized)
+
+    move_dequantize_below_layout_ops(model.graph)
+
+    assert sorted(_op_types(model.graph)) == [
+        "DequantizeLinear",
+        "DequantizeLinear",
+        "QuantizeLinear",
+        "QuantizeLinear",
+        "Reshape",
+    ]
+    values = _values(2, _SHAPE)
+    expected = _dequantize(_quantize(values, _SCALE, np.int8(0)), _SCALE, np.int8(0))
+    reshaped, kept = _run(model, {"x": values})
+    np.testing.assert_array_equal(reshaped, expected.reshape(4, 2))
+    np.testing.assert_array_equal(kept, expected)
+
+
+def _channel_scale_before_reshape(graph: _Graph) -> ir.Value:
+    codes = graph.input("codes", ir.DataType.INT8, _SHAPE)
+    scale = np.array([0.5, 0.25, 2.0, 1.0], np.float32)
+    return graph.dequantized(codes, scale, np.zeros(4, np.int8), axis=2)
+
+
+def _int4_codes(graph: _Graph) -> ir.Value:
+    codes = graph.input("codes", ir.DataType.INT4, _SHAPE)
+    return graph.dequantized(codes, _SCALE, np.zeros((), ir.DataType.INT4.numpy()))
+
+
+@pytest.mark.parametrize(
+    "dequantized",
+    [_channel_scale_before_reshape, _int4_codes],
+    ids=["channel scale before Reshape", "codes below 8 bits"],
+)
+def test_leaves_what_it_cannot_move(dequantized: Callable[[_Graph], ir.Value]) -> None:
+    graph = _Graph()
+    model = graph.model(graph.layout("Reshape", dequantized(graph), "y"))
+
+    move_dequantize_below_layout_ops(model.graph)
+
+    assert _op_types(model.graph) == ["DequantizeLinear", "Reshape"]
+
+
+@pytest.mark.parametrize(
+    ("lhs_zero_point", "rhs_zero_point"),
+    [
+        (np.int8(0), np.int8(0)),
+        (np.uint8(128), np.int8(0)),
+        (np.int8(0), np.uint8(128)),
+    ],
+)
+def test_transposed_operand_reaches_an_integer_kernel_in_a_default_session(
+    lhs_zero_point: np.generic, rhs_zero_point: np.generic, tmp_path: Path
+) -> None:
+    graph = _Graph()
+    lhs = graph.dequantized(graph.input("a", _FLOAT, (2, 3, 8)), _SCALE, lhs_zero_point)
+    rhs = graph.dequantized(graph.input("b", _FLOAT, (4, 8, 2)), _SCALE, rhs_zero_point)
+    transposed = graph.layout("Transpose", rhs, "b_transposed")
+    product = graph.builder.op(
+        "MatMul", [lhs, transposed], output=ir.val("y", dtype=_FLOAT, shape=(2, 3, 4))
+    )
+    model = graph.model(product)
+
+    optimize_graph(model)
+
+    feeds = {"a": _values(3, (2, 3, 8)), "b": _values(4, (4, 8, 2))}
+    a, b = (
+        _dequantize(_quantize(feeds[name], _SCALE, zero_point), _SCALE, zero_point)
+        for name, zero_point in (("a", lhs_zero_point), ("b", rhs_zero_point))
+    )
+    expected = a @ b.transpose(2, 1, 0)
+    np.testing.assert_allclose(_run(model, feeds)[0], expected, rtol=1e-6)
+    optimized = tmp_path / "optimized.onnx"
+    np.testing.assert_allclose(
+        _run(model, feeds, optimized_path=optimized)[0], expected, rtol=1e-5
+    )
+    assert "MatMulIntegerToFloat" in {
+        node.op_type for node in onnx.load(optimized).graph.node
+    }
+
+
+_SEQUENCE_SHAPE: Final[tuple[int, ...]] = (3, 2, 8)
+_OPERAND_SHAPE: Final[tuple[int, ...]] = (8, 4)
+_ZERO_POINT: Final[np.int8] = np.int8(5)
+
+
+def _pad_first_axis(graph: _Graph, value: ir.Value, fill: float | None) -> ir.Value:
+    """Append one row of ``fill``, or of the default fill value for ``None``.
+
+    The fill value is a Cast of a float64 constant, as for a traced literal.
+    """
+    assert value.shape is not None
+    rows, *rest = value.shape.numpy()
+    pads = [0] * len(rest) + [0, 1] + [0] * len(rest)
+    inputs = [value, graph.builder.const_i64("pads", pads)]
+    if fill is not None:
+        inputs.append(
+            graph.builder.op(
+                "Cast",
+                [graph.constant("fill", np.float64(fill))],
+                {"to": ir.AttrInt64("to", _FLOAT.value)},
+                output=ir.val("fill_float32", dtype=_FLOAT, shape=()),
+            )
+        )
+    return graph.builder.op(
+        "Pad", inputs, output=ir.val("padded", dtype=_FLOAT, shape=(rows + 1, *rest))
+    )
+
+
+@pytest.mark.parametrize(
+    "fill", ["unpadded", None, 0.0], ids=["direct", "default fill", "zero fill"]
+)
+def test_operands_quantized_before_a_loop_reach_an_integer_kernel_in_its_body(
+    fill: Any, tmp_path: Path
+) -> None:
+    graph = _Graph()
+    sequence = graph.dequantized(
+        graph.input("a", _FLOAT, _SEQUENCE_SHAPE), _SCALE, _ZERO_POINT
+    )
+    if fill != "unpadded":
+        sequence = _pad_first_axis(graph, sequence, fill)
+    operand = graph.dequantized(
+        graph.input("b", _FLOAT, _OPERAND_SHAPE), _SCALE, np.uint8(128)
+    )
+    model = graph.model(graph.scan_products(sequence, operand))
+
+    optimize_graph(model)
+
+    assert _op_types(_loop_body(model.graph))[:6] == [
+        "QuantizeLinear",
+        "DequantizeLinear",
+        "Gather",
+        "QuantizeLinear",
+        "DequantizeLinear",
+        "MatMul",
+    ]
+    feeds = {"a": _values(5, _SEQUENCE_SHAPE), "b": _values(6, _OPERAND_SHAPE)}
+    a = _dequantize(_quantize(feeds["a"], _SCALE, _ZERO_POINT), _SCALE, _ZERO_POINT)
+    b = _dequantize(_quantize(feeds["b"], _SCALE, np.uint8(128)), _SCALE, np.uint8(128))
+    if fill != "unpadded":
+        a = np.concatenate([a, np.zeros((1, *a.shape[1:]), np.float32)])
+    np.testing.assert_array_equal(_run(model, feeds)[0], a @ b)
+    optimized = tmp_path / "optimized.onnx"
+    np.testing.assert_allclose(
+        _run(model, feeds, optimized_path=optimized)[0], a @ b, rtol=1e-5
+    )
+    (loop,) = [n for n in onnx.load(optimized).graph.node if n.op_type == "Loop"]
+    (body,) = [a.g for a in loop.attribute if a.name == "body"]
+    assert "MatMulIntegerToFloat" in {node.op_type for node in body.node}
+
+
+_KERNEL_SCALES: Final[np.ndarray] = np.float32([0.25, 0.5, 1.0, 2.0])
+
+
+@pytest.mark.parametrize(
+    ("bias", "kernel"),
+    [
+        (None, "MatMulIntegerToFloat"),
+        (np.float32([1.0, -2.0, 0.5, 4.0]), "QGemm"),
+    ],
+    ids=["product", "product with a bias"],
+)
+def test_weights_dequantized_before_a_loop_reach_an_integer_kernel_in_its_body(
+    bias: np.ndarray | None, kernel: str, tmp_path: Path
+) -> None:
+    graph = _Graph()
+    sequence = graph.dequantized(
+        graph.input("a", _FLOAT, _SEQUENCE_SHAPE), _SCALE, _ZERO_POINT
+    )
+    codes = np.random.default_rng(7).integers(-127, 128, _OPERAND_SHAPE)
+    weight = graph.dequantized(
+        graph.constant("codes", codes.astype(np.int8)),
+        _KERNEL_SCALES,
+        np.zeros(4, np.int8),
+        axis=1,
+    )
+    model = graph.model(graph.scan_products(sequence, weight, bias=bias))
+
+    optimize_graph(model)
+
+    (loop,) = [node for node in model.graph if node.op_type == "Loop"]
+    # The loop carries the codes, and only the activation is dequantized above it.
+    assert [value.name for value in loop.inputs[2:]] == ["a_dequantized", "codes"]
+    assert _op_types(model.graph).count("DequantizeLinear") == 1
+    body = _loop_body(model.graph)
+    (product,) = [node for node in body if node.op_type in ("MatMul", "Gemm")]
+    activation, weight = (operand.producer() for operand in product.inputs)
+    assert activation.op_type == weight.op_type == "DequantizeLinear"
+    assert weight.inputs[0] is body.inputs[3]
+    assert body.inputs[3].dtype == ir.DataType.INT8
+    assert body.inputs[3].shape == ir.Shape(_OPERAND_SHAPE)
+    # ONNX Runtime has no integer kernel for a Gemm with a float bias.
+    assert [node.op_type for node in product.outputs[0].consumers()] == (
+        [] if bias is None else ["Add"]
+    )
+    feeds = {"a": _values(5, _SEQUENCE_SHAPE)}
+    a = _dequantize(_quantize(feeds["a"], _SCALE, _ZERO_POINT), _SCALE, _ZERO_POINT)
+    expected = a @ (codes * _KERNEL_SCALES).astype(np.float32)
+    if bias is not None:
+        expected = expected + bias
+    np.testing.assert_array_equal(_run(model, feeds)[0], expected)
+    optimized = tmp_path / "optimized.onnx"
+    np.testing.assert_allclose(
+        _run(model, feeds, optimized_path=optimized)[0], expected, rtol=1e-5
+    )
+    (fused_loop,) = [n for n in onnx.load(optimized).graph.node if n.op_type == "Loop"]
+    (fused_body,) = [a.g for a in fused_loop.attribute if a.name == "body"]
+    assert kernel in {node.op_type for node in fused_body.node}
+
+
+def test_a_weight_that_the_graph_returns_from_its_loop_stays_a_float() -> None:
+    graph = _Graph()
+    sequence = graph.input("a", _FLOAT, _SEQUENCE_SHAPE)
+    weight = graph.dequantized(
+        graph.input("codes", ir.DataType.INT8, _OPERAND_SHAPE), _SCALE, _ZERO_POINT
+    )
+    products = graph.scan_products(sequence, weight)
+    (loop,) = [node for node in graph.builder.nodes if node.op_type == "Loop"]
+    model = graph.model(products, loop.outputs[1])
+
+    dequantize_in_loop_bodies(model.graph)
+
+    assert loop.inputs[3] is weight
+    assert "DequantizeLinear" not in _op_types(_loop_body(model.graph))
+
+
+def _activation(graph: _Graph) -> ir.Value:
+    x = graph.input("a", _FLOAT, _SEQUENCE_SHAPE)
+    return graph.dequantized(x, _SCALE, _ZERO_POINT)
+
+
+def _changed_by_the_body(graph: _Graph) -> tuple[ir.Value, str]:
+    return _activation(graph), "Neg"
+
+
+def _channel_scale(graph: _Graph) -> tuple[ir.Value, str]:
+    x = graph.input("a", _FLOAT, _SEQUENCE_SHAPE)
+    scale = np.linspace(0.25, 2.0, _SEQUENCE_SHAPE[-1], dtype=np.float32)
+    zero_point = np.zeros(_SEQUENCE_SHAPE[-1], np.int8)
+    return graph.dequantized(x, scale, zero_point, axis=2), "Identity"
+
+
+def _padded_off_the_grid(graph: _Graph) -> tuple[ir.Value, str]:
+    return _pad_first_axis(graph, _activation(graph), 0.1), "Identity"
+
+
+def _rearranged_weight(graph: _Graph) -> tuple[ir.Value, str]:
+    codes = graph.input("a", ir.DataType.INT8, _SEQUENCE_SHAPE[::-1])
+    weight = graph.dequantized(codes, _SCALE, _ZERO_POINT)
+    return graph.layout("Transpose", weight, "a_transposed"), "Identity"
+
+
+@pytest.mark.parametrize(
+    "sequence",
+    [
+        _changed_by_the_body,
+        _channel_scale,
+        _padded_off_the_grid,
+        _rearranged_weight,
+    ],
+    ids=[
+        "changed by the body",
+        "channel scale",
+        "padded off the grid",
+        "rearranged weight",
+    ],
+)
+def test_leaves_loop_state_that_it_cannot_dequantize_in_the_body(
+    sequence: Callable[[_Graph], tuple[ir.Value, str]],
+) -> None:
+    graph = _Graph()
+    state, carried = sequence(graph)
+    operand = graph.input("b", _FLOAT, _OPERAND_SHAPE)
+    model = graph.model(graph.scan_products(state, operand, carried=carried))
+
+    dequantize_in_loop_bodies(model.graph)
+
+    assert not {"QuantizeLinear", "DequantizeLinear"} & set(
+        _op_types(_loop_body(model.graph))
+    )

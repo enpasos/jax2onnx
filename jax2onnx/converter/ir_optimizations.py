@@ -38,6 +38,10 @@ from .optimizer_graph_utils import (
     _v_name,
 )
 from .conv_transpose_bias_folding import fold_conv_transpose_constant_bias
+from .dequantize_placement import (
+    move_dequantize_below_layout_ops,
+    dequantize_in_loop_bodies,
+)
 
 # ---------------- Config ----------------
 
@@ -2589,6 +2593,8 @@ _OPTIMIZER_PASSES: tuple[_OptimizerPass, ...] = (
     ),
     _graph_pass("remove_redundant_reshape_pairs", remove_redundant_reshape_pairs_ir),
     _graph_pass("remove_identity_reshapes", remove_identity_reshapes_ir),
+    _graph_pass("dequantize_in_loop_bodies", dequantize_in_loop_bodies),
+    _graph_pass("move_dequantize_below_layout_ops", move_dequantize_below_layout_ops),
     _model_pass(
         "common_subexpression_elimination",
         _run_common_subexpression_elimination_pass,

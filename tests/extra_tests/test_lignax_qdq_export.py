@@ -1,0 +1,454 @@
+# tests/extra_tests/test_lignax_qdq_export.py
+
+"""Export models quantized with lignax and compare ONNX Runtime with JAX."""
+
+from __future__ import annotations
+
+from collections import Counter
+from pathlib import Path
+import subprocess
+import sys
+from typing import Any, Final
+
+import equinox as eqx
+import jax
+import jax.numpy as jnp
+import numpy as np
+import onnx
+import pytest
+
+from jax2onnx import StateInput, onnx_function, to_onnx
+
+ort: Any = pytest.importorskip("onnxruntime")
+lignax: Any = pytest.importorskip("lignax")
+
+from lignax import export_ops, formats, presets  # noqa: E402
+
+_ORT_LEVEL: Final[Any] = ort.GraphOptimizationLevel
+_W4_PER_CHANNEL: Final[Any] = lignax.QSpec(
+    encoding=lignax.Encoding(
+        format=formats.get("int4"),
+        scales=(lignax.ScaleLevel(lignax.per_channel_linear()),),
+    ),
+    range=lignax.absmax,
+)
+
+
+def _random(shape: tuple[int, ...], seed: int = 0) -> jax.Array:
+    values = np.random.default_rng(seed).normal(size=shape)
+    return jnp.asarray(values, jnp.float32)
+
+
+def _activation(low: float, high: float) -> Any:
+    return lignax.StaticQuantizer.from_range(
+        jnp.float32(low), jnp.float32(high), presets.a8_static_per_tensor
+    )
+
+
+def _apply(params: dict[str, Any], x: jax.Array) -> jax.Array:
+    """One dense layer; the kernel is stored as ``(out, in)``."""
+    if "activation" in params:
+        x = params["activation"](x)
+    return x @ params["kernel"].dequantize().T
+
+
+def _export(
+    params: dict[str, Any],
+    *,
+    batch: tuple[str, ...] = ("B",),
+    overridable: bool = False,
+    **options: Any,
+) -> onnx.ModelProto:
+    codes = params["kernel"].values
+    with export_ops.lowering_context(mode="qdq"):
+        model = to_onnx(
+            jax.tree_util.Partial(_apply, params),
+            inputs=[(*batch, codes.shape[1])],
+            state=[StateInput(codes, name="kernel", overridable=overridable)],
+            input_names=["x"],
+            **options,
+        )
+    onnx.checker.check_model(model, full_check=True)
+    return model
+
+
+def _run(
+    model: onnx.ModelProto,
+    x: Any,
+    level: Any = _ORT_LEVEL.ORT_DISABLE_ALL,
+    optimized_path: Path | None = None,
+    session_config: dict[str, str] | None = None,
+    **feeds: Any,
+) -> np.ndarray:
+    options = ort.SessionOptions()
+    options.graph_optimization_level = level
+    for key, value in (session_config or {}).items():
+        options.add_session_config_entry(key, value)
+    if optimized_path is not None:
+        options.optimized_model_filepath = str(optimized_path)
+    session = ort.InferenceSession(
+        model.SerializeToString(), options, providers=["CPUExecutionProvider"]
+    )
+    result: np.ndarray = session.run(None, {"x": np.asarray(x), **feeds})[0]
+    return result
+
+
+def _op_counts(model: onnx.ModelProto) -> Counter[str]:
+    return Counter(node.op_type for node in model.graph.node)
+
+
+@pytest.mark.parametrize("opset", [13, 21, 23])
+@pytest.mark.parametrize(
+    ("batch", "kernel_op"),
+    [(("B",), "QGemm"), (("B", "T"), "MatMulIntegerToFloat")],
+    ids=["matrix", "sequence"],
+)
+def test_w8a8_matches_jax_and_fuses_into_an_integer_kernel(
+    batch: tuple[str, ...], kernel_op: str, opset: int, tmp_path: Path
+) -> None:
+    params = {
+        "kernel": lignax.quantize(_random((8, 16)), presets.w8_per_channel),
+        "activation": _activation(-3.0, 3.0),
+    }
+    x = _random((*range(5, 5 + len(batch)), 16), seed=1)
+    expected = _apply(params, x)
+
+    model = _export(params, batch=batch, opset=opset)
+
+    counts = _op_counts(model)
+    assert (counts["QuantizeLinear"], counts["DequantizeLinear"]) == (1, 2)
+    assert not counts.keys() & {"Div", "Round", "Clip", "Cast", "Mul"}
+    np.testing.assert_allclose(_run(model, x), expected, rtol=1e-5, atol=1e-5)
+    optimized = tmp_path / "optimized.onnx"
+    np.testing.assert_allclose(
+        _run(model, x, _ORT_LEVEL.ORT_ENABLE_ALL, optimized),
+        expected,
+        rtol=1e-5,
+        atol=1e-5,
+    )
+    assert kernel_op in _op_counts(onnx.load(optimized))
+
+
+@pytest.mark.parametrize("overridable", [False, True], ids=["fixed", "overridable"])
+@pytest.mark.parametrize("opset", [20, 23])
+@pytest.mark.parametrize("use_bias", [True, False])
+@pytest.mark.parametrize(
+    ("batch", "kernel_op"),
+    [((5,), "QGemm"), ((2, 5), "MatMulIntegerToFloat")],
+    ids=["matrix", "sequence"],
+)
+def test_equinox_linear_fuses_into_an_integer_kernel(
+    batch: tuple[int, ...],
+    kernel_op: str,
+    use_bias: bool,
+    opset: int,
+    overridable: bool,
+    tmp_path: Path,
+) -> None:
+    linear = eqx.nn.Linear(16, 8, use_bias=use_bias, key=jax.random.key(0))
+    kernel = lignax.quantize(linear.weight, presets.w8_per_channel)
+    quantizer = _activation(-3.0, 3.0)
+
+    def apply(kernel: Any, x: jax.Array) -> jax.Array:
+        layer = eqx.tree_at(lambda m: m.weight, linear, kernel.dequantize())
+        fn = lambda row: layer(quantizer(row))  # noqa: E731
+        for _ in batch:
+            fn = jax.vmap(fn)
+        return fn(x)
+
+    x = _random((*batch, 16), seed=1)
+    with export_ops.lowering_context(mode="qdq"):
+        model = to_onnx(
+            jax.tree_util.Partial(apply, kernel),
+            [x],
+            state=[StateInput(kernel.values, name="kernel", overridable=overridable)],
+            input_names=["x"],
+            opset=opset,
+        )
+
+    optimized = tmp_path / "optimized.onnx"
+    feeds = {"kernel": np.asarray(kernel.values)} if overridable else {}
+    np.testing.assert_allclose(
+        _run(model, x, _ORT_LEVEL.ORT_ENABLE_ALL, optimized, **feeds),
+        apply(kernel, x),
+        rtol=1e-5,
+        atol=1e-5,
+    )
+    assert kernel_op in _op_counts(onnx.load(optimized))
+
+
+@pytest.mark.parametrize("use_bias", [True, False])
+@pytest.mark.parametrize(
+    ("batch", "kernel_op"),
+    [((5,), "QGemm"), ((2, 5), "MatMulIntegerToFloat")],
+    ids=["matrix", "sequence"],
+)
+def test_flax_linear_fuses_into_an_integer_kernel(
+    batch: tuple[int, ...], kernel_op: str, use_bias: bool, tmp_path: Path
+) -> None:
+    nnx: Any = pytest.importorskip("flax.nnx")
+    graphdef, state = nnx.split(nnx.Linear(16, 8, use_bias=use_bias, rngs=nnx.Rngs(0)))
+    # Flax stores (in, out); the preset scales each row of an (out, in) kernel.
+    kernel = lignax.quantize(state["kernel"][...].T, presets.w8_per_channel)
+    quantizer = _activation(-3.0, 3.0)
+
+    def apply(kernel: Any, x: jax.Array) -> jax.Array:
+        layer = nnx.merge(graphdef, state)
+        layer.kernel = nnx.Param(kernel.dequantize().T)
+        return layer(quantizer(x))
+
+    x = _random((*batch, 16), seed=1)
+    with export_ops.lowering_context(mode="qdq"):
+        model = to_onnx(
+            jax.tree_util.Partial(apply, kernel),
+            [x],
+            state=[StateInput(kernel.values, name="kernel", overridable=False)],
+            input_names=["x"],
+        )
+
+    optimized = tmp_path / "optimized.onnx"
+    np.testing.assert_allclose(
+        _run(model, x, _ORT_LEVEL.ORT_ENABLE_ALL, optimized),
+        apply(kernel, x),
+        rtol=1e-5,
+        atol=1e-5,
+    )
+    assert kernel_op in _op_counts(onnx.load(optimized))
+
+
+def test_w4_kernel_is_stored_as_int4_and_matches_jax() -> None:
+    params = {"kernel": lignax.quantize(_random((8, 16)), _W4_PER_CHANNEL)}
+    x = _random((5, 16), seed=1)
+
+    model = _export(params)
+
+    (kernel,) = [item for item in model.graph.initializer if item.name == "kernel"]
+    assert kernel.data_type == onnx.TensorProto.INT4
+    assert [value.name for value in model.graph.input] == ["x"]
+    # By default, ONNX Runtime also quantizes the activations of a 4-bit product.
+    config = {"session.qdq_matmulnbits_accuracy_level": "0"}
+    for level in (_ORT_LEVEL.ORT_DISABLE_ALL, _ORT_LEVEL.ORT_ENABLE_ALL):
+        np.testing.assert_allclose(
+            _run(model, x, level, session_config=config),
+            _apply(params, x),
+            rtol=1e-5,
+            atol=1e-5,
+        )
+
+
+def test_overridable_kernel_accepts_new_codes() -> None:
+    params = {"kernel": lignax.quantize(_random((8, 16)), presets.w8_per_channel)}
+    x = _random((5, 16), seed=1)
+
+    model = _export(params, overridable=True)
+
+    codes = np.asarray(params["kernel"].values)
+    np.testing.assert_allclose(
+        _run(model, x, kernel=-codes), -_apply(params, x), rtol=1e-5, atol=1e-5
+    )
+
+
+def test_activation_behind_a_layout_change_loads_in_a_default_session() -> None:
+    quantizer = _activation(-2.0, 2.0)
+
+    def apply(x: jax.Array) -> jax.Array:
+        return quantizer(x).reshape(2, 3, 4).transpose(1, 0, 2)
+
+    x = _random((6, 4))
+    with export_ops.lowering_context(mode="qdq"):
+        model = to_onnx(apply, [x], input_names=["x"])
+
+    # ONNX Runtime 1.27 to 1.32 rejects INT8 codes dequantized before the layout change.
+    assert [node.op_type for node in model.graph.node][-2:] == [
+        "QuantizeLinear",
+        "DequantizeLinear",
+    ]
+    for level in (_ORT_LEVEL.ORT_DISABLE_ALL, _ORT_LEVEL.ORT_ENABLE_ALL):
+        np.testing.assert_allclose(_run(model, x, level), apply(x))
+
+
+def _attend(
+    quantizers: dict[str, Any], query: jax.Array, key: jax.Array, value: jax.Array
+) -> jax.Array:
+    """Grouped attention: ``query`` is (heads, groups, tokens, dim)."""
+    logits = jnp.einsum(
+        "hgqd,hkd->hgqk", quantizers["query"](query), quantizers["key"](key)
+    )
+    weights = quantizers["weights"](jax.nn.softmax(logits, axis=-1))
+    return jnp.einsum("hgqk,hkd->hgqd", weights, quantizers["value"](value))
+
+
+@pytest.mark.parametrize("opset", [20, 21])
+@pytest.mark.parametrize("batched", [False, True], ids=["einsum", "vmap"])
+def test_attention_products_run_on_integer_kernels_in_a_default_session(
+    batched: bool, opset: int, tmp_path: Path
+) -> None:
+    quantizers = {name: _activation(-3.0, 3.0) for name in ("query", "key", "value")}
+    quantizers["weights"] = _activation(0.0, 1.0)
+    # jax.vmap sends jnp.einsum through lax.dot_general.
+    attend = jax.tree_util.Partial(_attend, quantizers)
+    fn = jax.vmap(attend) if batched else attend
+    lead = (3,) if batched else ()
+    operands = [
+        _random((*lead, *shape), seed)
+        for seed, shape in enumerate([(2, 3, 5, 8), (2, 7, 8), (2, 7, 8)])
+    ]
+
+    with export_ops.lowering_context(mode="qdq"):
+        model = to_onnx(fn, operands, input_names=["x", "key", "value"], opset=opset)
+
+    feeds = {"key": np.asarray(operands[1]), "value": np.asarray(operands[2])}
+    optimized = tmp_path / "optimized.onnx"
+    np.testing.assert_allclose(
+        _run(model, operands[0], _ORT_LEVEL.ORT_ENABLE_ALL, optimized, **feeds),
+        fn(*operands),
+        rtol=1e-5,
+        atol=1e-5,
+    )
+    counts = _op_counts(onnx.load(optimized))
+    assert counts["MatMulIntegerToFloat"] == 2
+    assert not counts.keys() & {"MatMul", "FusedMatMul", "Einsum"}
+
+
+@pytest.mark.parametrize("quantized", ["before the loop", "in the body"])
+def test_products_in_a_mapped_body_run_on_integer_kernels(
+    quantized: str, tmp_path: Path
+) -> None:
+    quantizer = _activation(-3.0, 3.0)
+
+    def scores(blocks: jax.Array, keys: jax.Array) -> jax.Array:
+        if quantized == "before the loop":
+            blocks, keys = quantizer(blocks), quantizer(keys)
+            return jax.lax.map(
+                lambda block: jnp.einsum("qd,kd->qk", block, keys), blocks
+            )
+        return jax.lax.map(
+            lambda block: jnp.einsum("qd,kd->qk", quantizer(block), quantizer(keys)),
+            blocks,
+        )
+
+    blocks, keys = _random((3, 5, 8)), _random((7, 8), seed=1)
+    with export_ops.lowering_context(mode="qdq"):
+        model = to_onnx(scores, [blocks, keys], input_names=["x", "keys"])
+
+    optimized = tmp_path / "optimized.onnx"
+    np.testing.assert_allclose(
+        _run(
+            model, blocks, _ORT_LEVEL.ORT_ENABLE_ALL, optimized, keys=np.asarray(keys)
+        ),
+        scores(blocks, keys),
+        rtol=1e-5,
+        atol=1e-5,
+    )
+    (loop,) = [n for n in onnx.load(optimized).graph.node if n.op_type == "Loop"]
+    (body,) = [a.g for a in loop.attribute if a.name == "body"]
+    assert "MatMulIntegerToFloat" in {node.op_type for node in body.node}
+
+
+@pytest.mark.parametrize("use_bias", [True, False])
+def test_a_kernel_dequantized_before_a_mapped_body_runs_on_integers_there(
+    use_bias: bool, tmp_path: Path
+) -> None:
+    linear = eqx.nn.Linear(16, 8, use_bias=use_bias, key=jax.random.key(0))
+    kernel = lignax.quantize(linear.weight, presets.w8_per_channel)
+    quantizer = _activation(-3.0, 3.0)
+
+    def apply(kernel: Any, x: jax.Array) -> jax.Array:
+        # As for a model whose kernels are all dequantized before it runs.
+        layer = eqx.tree_at(lambda m: m.weight, linear, kernel.dequantize())
+        return jax.lax.map(jax.vmap(lambda row: layer(quantizer(row))), x)
+
+    x = _random((3, 5, 16), seed=1)
+    with export_ops.lowering_context(mode="qdq"):
+        model = to_onnx(
+            jax.tree_util.Partial(apply, kernel),
+            [x],
+            state=[StateInput(kernel.values, name="kernel", overridable=False)],
+            input_names=["x"],
+        )
+
+    (loop,) = [node for node in model.graph.node if node.op_type == "Loop"]
+    assert "kernel" in loop.input
+    optimized = tmp_path / "optimized.onnx"
+    np.testing.assert_allclose(
+        _run(model, x, _ORT_LEVEL.ORT_ENABLE_ALL, optimized),
+        apply(kernel, x),
+        rtol=1e-5,
+        atol=1e-5,
+    )
+    (fused,) = [n for n in onnx.load(optimized).graph.node if n.op_type == "Loop"]
+    (body,) = [a.g for a in fused.attribute if a.name == "body"]
+    assert "QGemm" in {node.op_type for node in body.node}
+
+
+_FUNCTION_QUANTIZER: Final[Any] = _activation(-2.0, 2.0)
+
+
+@onnx_function
+def _quantize_in_function(x: jax.Array) -> jax.Array:
+    return _FUNCTION_QUANTIZER(x)
+
+
+def test_onnx_function_body_holds_its_own_constants() -> None:
+    x = _random((6, 4))
+
+    # A Function that is the whole graph would be inlined.
+    with export_ops.lowering_context(mode="qdq"):
+        model = to_onnx(lambda x: -_quantize_in_function(x), [x], input_names=["x"])
+
+    (function,) = model.functions
+    assert {"QuantizeLinear", "DequantizeLinear", "Constant"} <= {
+        node.op_type for node in function.node
+    }
+    np.testing.assert_allclose(_run(model, x), -_FUNCTION_QUANTIZER(x))
+
+
+@pytest.mark.parametrize("preset", ["mxfp4", "mxfp8"])
+def test_microscaling_kernels_are_valid_onnx(preset: str) -> None:
+    # ONNX Runtime has no kernels for these types; the checker runs in _export.
+    params = {"kernel": lignax.quantize(_random((8, 64)), getattr(presets, preset))}
+
+    model = _export(params, opset=24)
+
+    (dequantize,) = [
+        node for node in model.graph.node if node.op_type == "DequantizeLinear"
+    ]
+    attributes = {
+        item.name: onnx.helper.get_attribute_value(item)
+        for item in dequantize.attribute
+    }
+    assert attributes == {
+        "axis": 1,
+        "block_size": 32,
+        "output_dtype": onnx.TensorProto.FLOAT,
+    }
+    with pytest.raises(NotImplementedError, match="requires opset 24"):
+        _export(params, opset=23)
+
+
+def test_exports_without_quantization_do_not_import_lignax() -> None:
+    script = (
+        "import sys, jax2onnx; jax2onnx.to_onnx(lambda x: -x, [(2,)]); "
+        "assert 'lignax' not in sys.modules"
+    )
+    subprocess.run([sys.executable, "-c", script], check=True)
+
+
+def test_rejects_a_narrowed_activation_range() -> None:
+    def apply(x: jax.Array) -> jax.Array:
+        return export_ops.quantize_dequantize_linear(
+            x,
+            jnp.float32(0.5),
+            None,
+            qmin=-127,
+            qmax=127,
+            code_dtype="int8",
+            axis=None,
+            block_size=None,
+        )
+
+    with (
+        export_ops.lowering_context(mode="qdq"),
+        pytest.raises(ValueError, match=r"full INT8 range \[-128, 127\]"),
+    ):
+        to_onnx(apply, [(4,)])

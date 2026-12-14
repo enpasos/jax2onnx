@@ -47,6 +47,35 @@ inspect how it works and upgrade without surprises.
 
 ### **jax2onnx 0.20.1**
 
+#### Quantized models as Q/DQ graphs
+
+* **Models quantized with lignax export as `QuantizeLinear` and
+  `DequantizeLinear`.** Weights keep their integer or low-precision float type
+  in the file, from INT2 to FP8, with one scale per tensor, channel or block.
+  ONNX Runtime can then run the matrix products in integer kernels. See
+  [Quantized Models](../user_guide/quantization_qdq.md) and
+  [#324](https://github.com/enpasos/jax2onnx/discussions/324).
+* **Matrix products keep a form that ONNX Runtime can fuse.** `lax.dot_general`
+  no longer adds an unused zero bias to `Gemm` from opset 11. A matrix applied
+  to the last axis of a higher-rank array, such as `x @ kernel` with
+  `(batch, time, features)` inputs, exports as `MatMul` instead of `Einsum`,
+  and so do batched products with several free axes and every `jnp.einsum`
+  that is a matrix product, such as the attention products
+  `"bhqd,bhkd->bhqk"` and `"bhqk,bhkd->bhqd"`. `eqx.nn.Linear` and Flax
+  `nnx.Linear` add their bias separately when their kernel is quantized.
+* **Quantized activations stay next to the operator that uses them.** A new
+  optimizer pass applies `Transpose`, `Reshape`, `Squeeze`, `Unsqueeze`,
+  `Slice` and `Gather` before a `QuantizeLinear` → `DequantizeLinear` pair
+  instead of after it, in `Loop` bodies too. ONNX Runtime then finds its
+  integer kernels in a default session, and INT8 models no longer hit the load
+  failure of ONNX Runtime 1.27 to 1.32 at opset 21 and later.
+* **Loop bodies compute on integers.** An activation that is quantized before
+  `lax.map` or `lax.scan` is quantized again inside the body, which returns the
+  same values. Chunked attention with quantized queries, keys and values then
+  runs on integer kernels. A quantized weight that the body closes over enters
+  the loop as its integer codes, so layers of a model that is mapped over its
+  inputs run on integer kernels too.
+
 #### Keep symbolic batch sizes in loops and broadcasts
 
 * **Batch size and loop length are independent.** When `jax.vmap` wraps a
