@@ -18,6 +18,8 @@ from jax2onnx.plugins.plugin_system import (
 )
 
 _BITCAST_MIN_OPSET: Final[int] = 26
+# The decoding without BitCast extracts the fields with BitwiseAnd.
+_DECODE_MIN_OPSET: Final[int] = 18
 
 # Float formats that an integer of the same width can be decoded into without
 # BitCast: (exponent bits, mantissa bits, exponent bias, compute dtype).
@@ -55,6 +57,22 @@ _INTEGER_TYPES: Final[frozenset[ir.DataType]] = frozenset(
         {
             "component": "Identity",
             "doc": "https://onnx.ai/onnx/operators/onnx__Identity.html",
+        },
+        {
+            "component": "BitShift",
+            "doc": "https://onnx.ai/onnx/operators/onnx__BitShift.html",
+        },
+        {
+            "component": "BitwiseAnd",
+            "doc": "https://onnx.ai/onnx/operators/onnx__BitwiseAnd.html",
+        },
+        {
+            "component": "Gather",
+            "doc": "https://onnx.ai/onnx/operators/onnx__Gather.html",
+        },
+        {
+            "component": "Where",
+            "doc": "https://onnx.ai/onnx/operators/onnx__Where.html",
         },
     ],
     since="0.7.2",
@@ -194,6 +212,13 @@ class BitcastConvertTypePlugin(PrimitiveLeafPlugin):
         else:
             opset = int(getattr(ctx.builder, "opset", 21))
             if opset < _BITCAST_MIN_OPSET and _can_decode(operand_dtype, target_dtype):
+                if opset < _DECODE_MIN_OPSET:
+                    raise NotImplementedError(
+                        f"Below opset {_BITCAST_MIN_OPSET}, "
+                        "lax.bitcast_convert_type from an integer to a float "
+                        "uses BitwiseAnd, which requires opset "
+                        f"{_DECODE_MIN_OPSET} or newer; got opset {opset}"
+                    )
                 # BitCast does not exist yet; assemble the float arithmetically.
                 result = _decode_float_bits(
                     ctx, operand_val, target_dtype, desired_name

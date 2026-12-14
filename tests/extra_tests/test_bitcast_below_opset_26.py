@@ -131,3 +131,14 @@ def test_width_change_below_opset_26_still_names_the_limit() -> None:
             [jax.ShapeDtypeStruct((3,), jnp.uint32)],
             opset=25,
         )
+
+
+@pytest.mark.parametrize("opset", [13, 17])
+def test_integer_to_float_below_opset_18_names_the_limit(opset: int) -> None:
+    # The fields are extracted with BitwiseAnd, which entered ONNX in opset 18.
+    with pytest.raises(NotImplementedError, match="opset 18"):
+        to_onnx(
+            lambda v: jax.lax.bitcast_convert_type(v, jnp.float32),
+            [jax.ShapeDtypeStruct((3,), jnp.uint32)],
+            opset=opset,
+        )
