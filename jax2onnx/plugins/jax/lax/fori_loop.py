@@ -27,7 +27,8 @@ from jax2onnx.plugins.jax.lax._control_flow_utils import (
     relax_value_to_rank_only,
 )
 from jax2onnx.plugins.jax.lax._index_utils import _scalar_i64
-from jax2onnx._compat.jax import Jaxpr, Primitive
+from jax2onnx._compat.jax import ClosedJaxpr, Jaxpr, Primitive, jaxpr_as_fun
+from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     construct_and_call,
@@ -63,6 +64,36 @@ def _fori_loop_example(dtype: Any) -> Callable[[], jax.Array]:
         )[0]
 
     return call
+
+
+def _fori_loop_loss(w: Any, b: Any, x: Any) -> Any:
+    # ``w`` and ``b`` are closure values of the body, so their cotangents
+    # accumulate across iterations; the index enters through ``i``.
+    def body(i: Any, carry: tuple[Any, Any]) -> tuple[Any, Any]:
+        value, total = carry
+        value = jnp.sin(value * w) + b * i.astype(value.dtype)
+        return value, total + jnp.sum(value * value)
+
+    value, total = jax.lax.fori_loop(1, 5, body, (x, jnp.zeros((), x.dtype)))
+    return jnp.sum(value) + total
+
+
+def _fori_loop_grad(w: Any, b: Any, x: Any) -> Any:
+    return jax.grad(_fori_loop_loss, argnums=(0, 1, 2))(w, b, x)
+
+
+def _fori_loop_jvp(w: Any, b: Any, x: Any) -> Any:
+    return jax.jvp(lambda x_in: _fori_loop_loss(w, b, x_in), (x,), (jnp.ones_like(x),))
+
+
+def _fori_loop_nested_grad(w: Any, x: Any) -> Any:
+    def loss(w_in: Any, x_in: Any) -> Any:
+        def outer(i: Any, carry: Any) -> Any:
+            return jax.lax.fori_loop(0, 2, lambda j, c: jnp.tanh(c * w_in), carry)
+
+        return jnp.sum(jax.lax.fori_loop(0, 3, outer, x_in))
+
+    return jax.grad(loss, argnums=(0, 1))(w, x)
 
 
 def _build_body_graph(
@@ -248,6 +279,39 @@ def _build_body_graph(
             "run_only_f64_variant": True,
             "post_check_onnx_graph": EG(["Loop"], no_unused_inputs=True),
         },
+        {
+            "testcase": "fori_loop_grad",
+            "callable": _fori_loop_grad,
+            "input_shapes": [(3,), (3,), (3,)],
+            "expected_output_shapes": [(3,), (3,), (3,)],
+            # Forward Loop stacks the carries; the reverse Loop back-propagates.
+            "post_check_onnx_graph": EG(["Loop", "Loop"], search_functions=True),
+        },
+        {
+            "testcase": "fori_loop_jvp",
+            "callable": _fori_loop_jvp,
+            "input_shapes": [(3,), (3,), (3,)],
+            "expected_output_shapes": [(), ()],
+            "post_check_onnx_graph": EG(["Loop"], search_functions=True),
+        },
+        {
+            "testcase": "fori_loop_nested_grad",
+            "callable": _fori_loop_nested_grad,
+            "input_shapes": [(3,), (3,)],
+            "expected_output_shapes": [(3,), (3,)],
+            "post_check_onnx_graph": EG(["Loop", "Loop"], search_functions=True),
+        },
+        {
+            "testcase": "fori_loop_zero_trip_grad",
+            "callable": lambda w, x: jax.grad(
+                lambda w_in, x_in: jnp.sum(
+                    jax.lax.fori_loop(0, 0, lambda i, c: c * w_in, x_in)
+                ),
+                argnums=(0, 1),
+            )(w, x),
+            "input_shapes": [(2,), (2,)],
+            "expected_output_shapes": [(2,), (2,)],
+        },
     ],
 )
 class ForiLoopPlugin(PrimitiveLeafPlugin):
@@ -375,3 +439,36 @@ class ForiLoopPlugin(PrimitiveLeafPlugin):
             lower=int(lower),
         )
         return tree_util.tree_unflatten(treedef, flat_result)
+
+
+def _fori_loop_as_scan(
+    *args: Any, body_jaxpr: Jaxpr, num_consts: int, trip_count: int, lower: int
+) -> list[Any]:
+    """Run a ``lax.fori_loop`` primitive as a scan that carries the index.
+
+    Used only for differentiation. JAX linearizes this scan (stacking each
+    step's residuals) and transposes it into a reverse scan that applies the
+    body's VJP one step at a time and accumulates closure cotangents in its
+    carry. Both scans lower to ONNX Loop.
+    """
+
+    consts = tuple(args[:num_consts])
+    body = jaxpr_as_fun(ClosedJaxpr(body_jaxpr, ()))
+    index_dtype = np.dtype(body_jaxpr.invars[0].aval.dtype)
+
+    def step(carry: tuple[Any, tuple[Any, ...]], _: Any) -> tuple[Any, None]:
+        index, state = carry
+        new_state = tuple(body(index, *consts, *state))
+        return (index + np.asarray(1, dtype=index_dtype), new_state), None
+
+    init = (np.asarray(lower, dtype=index_dtype), tuple(args[num_consts:]))
+    (_, final_state), _ = jax.lax.scan(step, init, None, length=trip_count)
+    return list(final_state)
+
+
+# Forward and reverse mode both go through the scan form above, so no
+# transpose rule is needed; a fori_loop that is not differentiated still
+# lowers to its own fixed-trip Loop.
+register_jvp_via_jax_jvp(
+    ForiLoopPlugin._PRIM, _fori_loop_as_scan, register_transpose=False
+)

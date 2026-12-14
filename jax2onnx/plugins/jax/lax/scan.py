@@ -255,6 +255,30 @@ def _scan_captured_vector_with_xs_f64(xs: Any) -> Any:
     )[1]
 
 
+def _scan_reverse_with_xs(xs: Any, ys: Any) -> Any:
+    # The carry depends on visiting order, so a forward Loop would differ.
+    return jax.lax.scan(
+        lambda carry, xy: (carry * 0.5 + xy[0], (carry + xy[1], xy[0] - carry)),
+        jnp.zeros(xs.shape[1:], dtype=xs.dtype),
+        (xs, ys),
+        reverse=True,
+    )
+
+
+def _scan_grad_loss(w: Any, xs: Any) -> Any:
+    _, ys = jax.lax.scan(
+        lambda carry, x: (jnp.tanh(carry * w + x), carry * x),
+        jnp.zeros(w.shape, dtype=w.dtype),
+        xs,
+    )
+    return jnp.sum(ys)
+
+
+def _scan_grad(w: Any, xs: Any) -> Any:
+    # The VJP of a scan is a reverse scan over the stacked residuals.
+    return jax.grad(_scan_grad_loss, argnums=(0, 1))(w, xs)
+
+
 @register_native_primitive(
     jaxpr_primitive=jax.lax.scan_p.name,
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.lax.scan.html",
@@ -627,14 +651,82 @@ def _scan_captured_vector_with_xs_f64(xs: Any) -> Any:
             ),
             "check_onnx_load": True,
         },
+        {
+            "testcase": "scan_reverse_with_xs",
+            "callable": _scan_reverse_with_xs,
+            "input_shapes": [(5, 3), (5, 3)],
+            "expected_output_shapes": [
+                (3,),
+                ("JAX2ONNX_DYNAMIC_DIM_SENTINEL", 3),
+                ("JAX2ONNX_DYNAMIC_DIM_SENTINEL", 3),
+            ],
+            "post_check_onnx_graph": EG(
+                ["Loop -> Slice"], search_functions=True, no_unused_inputs=True
+            ),
+        },
+        {
+            "testcase": "scan_reverse_dynamic_length",
+            "callable": lambda xs: jax.lax.scan(
+                lambda carry, x: (carry * 0.5 + x, carry + x),
+                jnp.zeros(xs.shape[1:], dtype=xs.dtype),
+                xs,
+                reverse=True,
+            ),
+            "input_shapes": [("B", 2)],
+            "run_only_dynamic": True,
+            # The flipped ys keep the symbolic trip axis of xs.
+            "expected_output_shapes": [(2,), ("B", 2)],
+            "post_check_onnx_graph": EG(
+                ["Loop -> Slice"], search_functions=True, no_unused_inputs=True
+            ),
+        },
+        {
+            "testcase": "scan_reverse_no_xs",
+            "callable": lambda x: jax.lax.scan(
+                lambda carry, _: (carry * 0.5 + 1, carry),
+                x,
+                xs=None,
+                length=4,
+                reverse=True,
+            ),
+            "input_shapes": [(3,)],
+            "expected_output_shapes": [(3,), ("JAX2ONNX_DYNAMIC_DIM_SENTINEL", 3)],
+            "post_check_onnx_graph": EG(
+                ["Loop -> Slice"], search_functions=True, no_unused_inputs=True
+            ),
+        },
+        {
+            "testcase": "scan_reverse_length_zero",
+            # No inputs: under vmap, a zero-trip Loop reports its stacked
+            # output as (0, 0, 2) for both scan directions (pre-existing).
+            "callable": lambda: jax.lax.scan(
+                lambda carry, x: (carry + x, carry * x),
+                jnp.arange(2.0),
+                jnp.zeros((0, 2)),
+                reverse=True,
+            ),
+            "input_shapes": [],
+            "expected_output_shapes": [(2,), ("JAX2ONNX_DYNAMIC_DIM_SENTINEL", 2)],
+            "post_check_onnx_graph": EG(["Loop"], no_unused_inputs=True),
+        },
+        {
+            "testcase": "scan_grad",
+            "callable": _scan_grad,
+            "input_shapes": [(4,), (3, 4)],
+            "expected_output_shapes": [(4,), ("JAX2ONNX_DYNAMIC_DIM_SENTINEL", 4)],
+            "post_check_onnx_graph": EG(
+                ["Loop", "Loop -> Slice"], search_functions=True
+            ),
+        },
     ],
 )
 class ScanPlugin(PrimitiveLeafPlugin):
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
         params = eqn.params
         closed_jaxpr = params["jaxpr"]
-        if params.get("reverse", False):
-            raise NotImplementedError("Reverse scan is not supported in IR pipeline.")
+        # A reverse scan runs as a forward Loop over flipped indices: step k
+        # reads xs[-1 - k], and the stacked ys are flipped back afterwards.
+        reverse = bool(params.get("reverse", False))
 
         jaxpr = closed_jaxpr.jaxpr
         num_consts, num_carry, num_scan = jax_compat.scan_arity(
@@ -648,7 +740,14 @@ class ScanPlugin(PrimitiveLeafPlugin):
             )
         else:
             node_outputs = self._lower_with_scan_inputs(
-                ctx, eqn, closed_jaxpr, num_carry, num_consts, num_scan, length
+                ctx,
+                eqn,
+                closed_jaxpr,
+                num_carry,
+                num_consts,
+                num_scan,
+                length,
+                reverse=reverse,
             )
 
         carry_outvars = list(closed_jaxpr.jaxpr.outvars[:num_carry])
@@ -716,6 +815,11 @@ class ScanPlugin(PrimitiveLeafPlugin):
                     ctx.bind_value_for_var(var, cast_val)
                     val = cast_val
                 _stamp_type_and_shape(val, desired_shape)
+
+        if reverse:
+            for out_var in eqn.outvars[num_carry:]:
+                if not _is_dropvar(out_var):
+                    _flip_stacked_output(ctx, out_var)
 
     def _lower_without_scan_inputs(
         self,
@@ -1081,6 +1185,8 @@ class ScanPlugin(PrimitiveLeafPlugin):
         num_consts: int,
         num_scan: int,
         length: Any,
+        *,
+        reverse: bool = False,
     ) -> list[ir.Value]:
         jaxpr = closed_jaxpr.jaxpr
 
@@ -1169,10 +1275,22 @@ class ScanPlugin(PrimitiveLeafPlugin):
         scan_input_vars = jaxpr.invars[
             num_consts + num_carry : num_consts + num_carry + num_scan
         ]
+        gather_index = iter_in
+        if reverse:
+            # Gather accepts negative indices, so -1 - k selects xs[T - 1 - k]
+            # without reading the (possibly dynamic) trip count in the body.
+            gather_index = loop_ctx.builder.Sub(
+                _scalar_i64(loop_ctx, -1, "scan_rev_base"),
+                iter_in,
+                _outputs=[loop_ctx.fresh_name("scan_rev_index")],
+            )
+            gather_index.type = ir.TensorType(ir.DataType.INT64)
+            _stamp_type_and_shape(gather_index, ())
+            _ensure_value_metadata(loop_ctx, gather_index)
         for seq_state, per_step_var in zip(sequence_states, scan_input_vars):
             per_step_val = loop_ctx.builder.Gather(
                 seq_state,
-                iter_in,
+                gather_index,
                 axis=0,
                 _outputs=[loop_ctx.fresh_name("GatherScanInput")],
             )
@@ -1443,6 +1561,43 @@ class ScanPlugin(PrimitiveLeafPlugin):
             ctx.bind_value_for_var(out_var, value_results[rel_idx])
 
         return list(loop_results)
+
+
+def _flip_stacked_output(ctx: LoweringContextProtocol, out_var: Any) -> None:
+    """Reverse axis 0 of a reverse scan's stacked output and rebind ``out_var``.
+
+    The Loop stacks scan outputs in iteration order, which for a reverse scan
+    is ``ys[T - 1], ..., ys[0]``.
+    """
+
+    stacked = ctx.get_value_for_var(out_var)
+    flipped = ctx.builder.Slice(
+        stacked,
+        ctx.builder.add_initializer_from_array(
+            name=ctx.fresh_name("scan_rev_starts"),
+            array=np.asarray([-1], dtype=np.int64),
+        ),
+        ctx.builder.add_initializer_from_array(
+            name=ctx.fresh_name("scan_rev_ends"),
+            array=np.asarray([np.iinfo(np.int64).min], dtype=np.int64),
+        ),
+        ctx.builder.add_initializer_from_array(
+            name=ctx.fresh_name("scan_rev_axes"),
+            array=np.asarray([0], dtype=np.int64),
+        ),
+        ctx.builder.add_initializer_from_array(
+            name=ctx.fresh_name("scan_rev_steps"),
+            array=np.asarray([-1], dtype=np.int64),
+        ),
+        _outputs=[ctx.fresh_name("scan_rev_out")],
+    )
+    flipped.type = stacked.type
+    if stacked.shape is not None:
+        flipped.shape = ir.Shape(stacked.shape.dims)
+    for key, value in stacked.meta.items():
+        flipped.meta[key] = value
+    _ensure_value_metadata(ctx, flipped)
+    ctx.bind_value_for_var(out_var, flipped)
 
 
 def _restamp_axis0(

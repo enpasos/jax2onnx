@@ -575,7 +575,10 @@ reproduced.
 
 `jax2onnx` exports ONNX artifacts for inference-style execution. It does not
 attempt to preserve JAX training loops, optimizer state, automatic
-differentiation behavior, or Python-side training control flow.
+differentiation behavior, or Python-side training control flow. A gradient
+that the exported function computes itself, for example with `jax.grad`, is
+traced like any other computation. This includes gradients through `lax.scan`
+and `lax.fori_loop`. `lax.while_loop` has no reverse-mode rule in JAX either.
 
 ## Coverage Pages
 
