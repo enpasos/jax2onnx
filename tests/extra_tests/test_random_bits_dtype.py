@@ -49,3 +49,9 @@ def test_uniform_is_valid_with_and_without_bitcast(dtype: type, opset: int) -> N
     assert model.graph.output[0].type.tensor_type.elem_type == expected
     ops = {node.op_type for node in model.graph.node}
     assert ("BitCast" in ops) == (opset >= 26)
+
+
+def test_uniform_below_opset_18_names_the_limit() -> None:
+    # Without BitCast the float is decoded with BitwiseAnd, an opset-18 operator.
+    with pytest.raises(NotImplementedError, match="opset 18"):
+        to_onnx(lambda: jax.random.uniform(_KEY, (8,)), [], opset=17)

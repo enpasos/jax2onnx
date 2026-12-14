@@ -230,6 +230,15 @@ ONNX Runtime compatibility depends on:
 For browser/WASM deployment, use `export_mode="web"` and the Web validation
 workflow.
 
+Reshapes that place a literal zero at an axis without a corresponding known
+zero input dimension require opset 14 or newer. Earlier opsets interpret zero
+as copying the input dimension at the same axis; these incompatible literal
+zero placements are rejected. Aligned zero dimensions and explicit `-1` entries
+retained in the emitted shape tensor keep ONNX's copy/inference semantics. If
+JAX resolves an inferred size to zero before lowering, the same literal-zero
+restriction applies. Use opset 14 or newer when symbolic reshape dimensions
+may become zero at runtime.
+
 Bit reinterpretation with `lax.bitcast_convert_type` uses `BitCast` from
 opset 26, which needs a validator that contains the `BitCast` schema and a
 runtime kernel. The minimum ONNX package, 1.20.1, contains schemas only through
@@ -246,16 +255,9 @@ the power of two read from tables indexed by the exponent. Every finite value,
 subnormal, signed zero and infinity is bit-exact; a NaN stays a NaN but loses
 its payload and sign. `float16` and `bfloat16` are assembled in `float32` and
 cast, which is exact. Float-to-integer reinterpretation and width changes still
-need opset 26 and raise `NotImplementedError` below it.
-
-Reshapes that place a literal zero at an axis without a corresponding known
-zero input dimension require opset 14 or newer. Earlier opsets interpret zero
-as copying the input dimension at the same axis; these incompatible literal
-zero placements are rejected. Aligned zero dimensions and explicit `-1` entries
-retained in the emitted shape tensor keep ONNX's copy/inference semantics. If
-JAX resolves an inferred size to zero before lowering, the same literal-zero
-restriction applies. Use opset 14 or newer when symbolic reshape dimensions
-may become zero at runtime.
+need opset 26 and raise `NotImplementedError` below it. Because `BitwiseAnd`
+entered ONNX in opset 18, the integer-to-float export also raises
+`NotImplementedError` below opset 18.
 
 ## Numerical Differences
 

@@ -69,6 +69,25 @@ inspect how it works and upgrade without surprises.
   `jnp.zeros((2 * x.shape[0], 3))` or `x.shape[0] + 1` now export, including
   inside loop bodies and `@onnx_function`.
 
+#### Key-faithful samplers at the default opset
+
+* **Threefry samplers no longer need opset 26.** With
+  `prng_mode="threefry"`, samplers that build floats from random bits, such
+  as `uniform`, `normal`, `truncated_normal`, `bernoulli` and `categorical`,
+  now export from opset 18. That includes the default opset 23 and the
+  minimum supported ONNX and ONNX Runtime versions, which cannot use opset
+  26. The samples are the same as with `BitCast` at opset 26. In the default
+  mode, `jax.random.uniform` exports from opset 18 as well. Thanks to
+  [@yutomi7a](https://github.com/yutomi7a) for
+  [#336](https://github.com/enpasos/jax2onnx/pull/336).
+* **Integer-to-float `lax.bitcast_convert_type` below opset 26.** A 16-, 32-
+  or 64-bit integer is reinterpreted as a float of the same width without
+  `BitCast`. Finite values, subnormals, signed zeros and infinities are
+  bit-exact; a NaN stays a NaN but loses its payload and sign. Below opset 18
+  the export raises `NotImplementedError`, and float-to-integer
+  reinterpretation still needs opset 26. See
+  [Bit Reinterpretation below Opset 26](../user_guide/known_limitations.md#bit-reinterpretation-below-opset-26).
+
 ## Current Version
 
 ### **jax2onnx 0.20.0**
