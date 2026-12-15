@@ -64,7 +64,8 @@ inspect how it works and upgrade without surprises.
   `"bhqd,bhkd->bhqk"` and `"bhqk,bhkd->bhqd"`. Under `jax.vmap`, an operand
   without the mapped axis is no longer expanded to the batch size, so a
   product with a shared table, such as relative position logits
-  `"hncd,phd->hncp"`, is a `MatMul` too. `eqx.nn.Linear` and Flax
+  `"hncd,phd->hncp"`, is a `MatMul` too, whichever operand carries the mapped
+  axes. `eqx.nn.Linear` and Flax
   `nnx.Linear` add their bias separately when their kernel is quantized.
 * **Quantized activations stay next to the operator that uses them.** A new
   optimizer pass applies `Transpose`, `Reshape`, `Squeeze`, `Unsqueeze`,

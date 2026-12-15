@@ -335,6 +335,32 @@ def _expand_broadcasted_einsum_inputs(
             ),
         },
         {
+            "testcase": "einsum_vmap_unbatched_queries",
+            "callable": lambda q, k: jax.vmap(
+                lambda rows: jnp.einsum("hmd,hnd->hmn", q, rows)
+            )(k),
+            "input_shapes": [(2, 3, 4), ("B", 2, 5, 4)],
+            "post_check_onnx_graph": EG(
+                ["Transpose:2xBx5x4 -> MatMul:2xBx5x3 -> Transpose:Bx2x3x5"],
+                symbols={"B": None},
+                must_absent=["Einsum", "Expand"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "einsum_vmap_unbatched_queries_two_mapped_axes",
+            "callable": lambda q, k: jax.vmap(
+                jax.vmap(lambda rows: jnp.einsum("hqd,hkd->hqk", q, rows))
+            )(k),
+            "input_shapes": [(2, 3, 4), ("B", 6, 2, 5, 4)],
+            "post_check_onnx_graph": EG(
+                ["Transpose:2xBx6x5x4 -> MatMul:2xBx6x5x3 -> Transpose:Bx6x2x3x5"],
+                symbols={"B": None},
+                must_absent=["Einsum", "Expand"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
             "testcase": "einsum_vmap_unbatched_keys",
             "callable": lambda q, k: jax.vmap(
                 lambda rows: jnp.einsum("hmd,hnd->hmn", rows, k)
@@ -577,6 +603,16 @@ class JnpEinsumPlugin(PrimitiveLeafPlugin):
         # Operands whose ellipses differ in rank broadcast; Einsum handles them.
         if len(lhs_labels) != len(lhs_shape) or len(rhs_labels) != len(rhs_shape):
             return False
+        # The MatMul lowering takes extra free axes on its left operand only. With
+        # one free axis on the left and several on the right, the same product
+        # read with its operands exchanged has that form.
+        if (
+            sum(label not in rhs_labels for label in lhs_labels) == 1
+            and sum(label not in lhs_labels for label in rhs_labels) > 1
+        ):
+            lhs_val, rhs_val = rhs_val, lhs_val
+            lhs_shape, rhs_shape = rhs_shape, lhs_shape
+            lhs_labels, rhs_labels = rhs_labels, lhs_labels
         axes = _matmul_axes(
             lhs_labels, rhs_labels, _axis_labels_for_spec(out_spec, ellipsis_rank)
         )

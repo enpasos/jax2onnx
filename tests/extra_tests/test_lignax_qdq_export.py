@@ -339,6 +339,38 @@ def test_mapped_product_with_a_shared_table_runs_on_an_integer_kernel(
     assert not counts.keys() & {"MatMul", "FusedMatMul", "Einsum", "Expand"}
 
 
+def test_mapped_product_with_shared_queries_runs_on_an_integer_kernel(
+    tmp_path: Path,
+) -> None:
+    quantize_query, quantize_key = _activation(-3.0, 3.0), _activation(-2.0, 2.0)
+    shared = _random((2, 3, 8), seed=1)
+
+    def scores(keys: jax.Array) -> jax.Array:
+        # Only the keys carry the two mapped axes, and they are the right operand.
+        return jax.vmap(
+            jax.vmap(
+                lambda rows: jnp.einsum(
+                    "hqd,hkd->hqk", quantize_query(shared), quantize_key(rows)
+                )
+            )
+        )(keys)
+
+    keys = _random((3, 4, 2, 5, 8))
+    with export_ops.lowering_context(mode="qdq"):
+        model = to_onnx(scores, [("B", 4, 2, 5, 8)], input_names=["x"])
+
+    optimized = tmp_path / "optimized.onnx"
+    np.testing.assert_allclose(
+        _run(model, keys, _ORT_LEVEL.ORT_ENABLE_ALL, optimized),
+        scores(keys),
+        rtol=1e-5,
+        atol=1e-5,
+    )
+    counts = _op_counts(onnx.load(optimized))
+    assert counts["MatMulIntegerToFloat"] == 1
+    assert not counts.keys() & {"MatMul", "FusedMatMul", "Einsum", "Expand"}
+
+
 @pytest.mark.parametrize("quantized", ["before the loop", "in the body"])
 def test_products_in_a_mapped_body_run_on_integer_kernels(
     quantized: str, tmp_path: Path
