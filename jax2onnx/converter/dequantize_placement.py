@@ -30,6 +30,10 @@ engine fuses across that boundary. When the body hands such an input on
 unchanged, it dequantizes the input itself: it receives the codes of a weight in
 place of the float kernel, and it quantizes an activation again, which returns
 the same values.
+
+A quantizer inside a traced body closes over its scale and zero point, which
+then reach the body as loop inputs. The body gets them as constants instead, so
+that the rewrite above also applies to a loop inside that body.
 """
 
 from __future__ import annotations
@@ -380,6 +384,23 @@ def _constant_parameters(dequantize: ir.Node) -> list[ir.TensorProtocol] | None:
     return tensors
 
 
+def _body_constant(name: str, tensor: ir.TensorProtocol) -> ir.Node:
+    # A body holds its own constants, like every body the converter builds.
+    return ir.Node(
+        "",
+        "Constant",
+        inputs=[],
+        attributes=[ir.AttrTensor("value", tensor)],
+        outputs=[
+            ir.Value(
+                name=name,
+                type=ir.TensorType(tensor.dtype),
+                shape=ir.Shape(tensor.numpy().shape),
+            )
+        ],
+    )
+
+
 def _requantizing_returns_codes(dequantize: ir.Node, state: ir.Value) -> bool:
     codes, scale = dequantize.inputs[0], dequantize.inputs[1]
     return (
@@ -418,21 +439,8 @@ def _dequantize_in_body(
         for consumer, index in state.uses()
         if not _is_standard(consumer, _IDENTITY)
     ]
-    # The body holds its own constants, like every body the converter builds.
     nodes = [
-        ir.Node(
-            "",
-            "Constant",
-            inputs=[],
-            attributes=[ir.AttrTensor("value", tensor)],
-            outputs=[
-                ir.Value(
-                    name=f"{state.name}_{role}",
-                    type=ir.TensorType(tensor.dtype),
-                    shape=ir.Shape(tensor.numpy().shape),
-                )
-            ],
-        )
+        _body_constant(f"{state.name}_{role}", tensor)
         for role, tensor in zip(("scale", "zero_point"), parameters)
     ]
     constants = [node.outputs[0] for node in nodes]
@@ -559,6 +567,54 @@ def _carry_codes(
     _remove_if_unused(dequantize)
 
 
+def _is_loop(node: ir.Node) -> bool:
+    return node.op_type == "Loop" and not node.domain
+
+
+def _quantizer_parameter_uses(state: ir.Value) -> list[tuple[ir.Node, int]]:
+    """Return where a body reads its input ``state`` as a scale or a zero point.
+
+    A loop in that body counts when it hands ``state`` on unchanged to such a
+    reader in its own body. Other tensors that a loop closes over, such as
+    kernels, are not parameters and stay loop inputs.
+    """
+    uses = []
+    for consumer, index in state.uses():
+        if _is_standard(consumer, _QUANTIZE | _DEQUANTIZE):
+            if index >= 1:
+                uses.append((consumer, index))
+        elif _is_loop(consumer) and index >= 2:
+            inner = consumer.attributes["body"].as_graph()
+            if _is_loop_invariant(
+                inner.inputs[index], inner.outputs[index - 1]
+            ) and _quantizer_parameter_uses(inner.inputs[index]):
+                uses.append((consumer, index))
+    return uses
+
+
+def _quantizer_parameters_as_constants(loop: ir.Node) -> None:
+    """Give the body of ``loop`` the constant scales and zero points it receives."""
+    body = loop.attributes["body"].as_graph()
+    for outer, state, carried in zip(
+        loop.inputs[2:], body.inputs[2:], body.outputs[1:]
+    ):
+        if (
+            outer is None
+            # A graph input can be overridden when the model runs.
+            or outer.is_graph_input()
+            or not _is_loop_invariant(state, carried)
+        ):
+            continue
+        tensor = ir.convenience.get_const_tensor(outer)
+        uses = _quantizer_parameter_uses(state)
+        if tensor is None or not uses:
+            continue
+        constant = _body_constant(f"{state.name}_constant", tensor)
+        body.insert_before(body[0], [constant])
+        for consumer, index in uses:
+            consumer.replace_input_with(index, constant.outputs[0])
+
+
 def dequantize_in_loop_bodies(graph: ir.Graph) -> None:
     """Dequantize loop-invariant inputs inside the ``Loop`` bodies that read them.
 
@@ -567,10 +623,14 @@ def dequantize_in_loop_bodies(graph: ir.Graph) -> None:
     which costs nothing: the engine reads them where it read the float kernel.
     It quantizes an activation again, because layout operators and padding can
     separate that one from its codes above the loop.
+
+    A loop is visited before the loops in its body, so a ``DequantizeLinear``
+    in a body has constant parameters by the time a loop below it needs them.
     """
     for loop in ir.traversal.RecursiveGraphIterator(graph):
-        if loop.op_type != "Loop" or loop.domain:
+        if not _is_loop(loop):
             continue
+        _quantizer_parameters_as_constants(loop)
         body = loop.attributes["body"].as_graph()
         for position, (outer, state, carried) in enumerate(
             zip(loop.inputs[2:], body.inputs[2:], body.outputs[1:])

@@ -83,7 +83,8 @@ inspect how it works and upgrade without surprises.
   same values. Chunked attention with quantized queries, keys and values then
   runs on integer kernels. A quantized weight that the body closes over enters
   the loop as its integer codes, so layers of a model that is mapped over its
-  inputs run on integer kernels too.
+  inputs run on integer kernels too. This also holds for a loop inside a loop
+  body, such as chunked attention in a model that is mapped over its inputs.
 
 #### Keep symbolic batch sizes in loops and broadcasts
 

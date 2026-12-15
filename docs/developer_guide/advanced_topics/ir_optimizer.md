@@ -181,7 +181,7 @@ belongs to the [canonical plugin example](../plugin_system.md#primitive-plugins)
 | `remove_redundant_transpose_pairs` | graph + functions | Fold inverse transpose pairs across shape-preserving elementwise chains. |
 | `remove_redundant_reshape_pairs` | graph + functions | Fold flatten/unflatten pairs across shape-preserving elementwise chains. |
 | `remove_identity_reshapes` | graph + functions | Drop reshapes whose requested static shape exactly matches the input shape. |
-| `dequantize_in_loop_bodies` | graph + functions + nested graphs | Dequantize inside a `Loop` body what was dequantized before the loop and what the body hands on unchanged: the body receives the codes of a weight, and it repeats `QuantizeLinear` → `DequantizeLinear` for an activation. |
+| `dequantize_in_loop_bodies` | graph + functions + nested graphs | Dequantize inside a `Loop` body what was dequantized before the loop and what the body hands on unchanged: the body receives the codes of a weight, and it repeats `QuantizeLinear` → `DequantizeLinear` for an activation. Constant scales and zero points that a body receives as loop inputs become constants of the body, so loops nested in it are covered. |
 | `move_dequantize_below_layout_ops` | graph + functions + nested graphs | Apply layout operators before a `QuantizeLinear` → `DequantizeLinear` pair, or on the codes of a weight, so that `DequantizeLinear` feeds its consumer directly. |
 | `common_subexpression_elimination` | model | Merge equivalent computations with `onnx_ir.passes.common.CommonSubexpressionEliminationPass`, preserving [signed zero attributes and independent Dropout calls](../../about/dependencies.md#why-jax2onnx-requires-onnx-ir-120). |
 | `lift_constants_to_initializers` | model | Lift eligible `Constant` nodes to graph initializers. |
@@ -315,6 +315,15 @@ computed twice, and a scale per channel is supported.
   kernel is dequantized there, so it cannot choose
   `dense_on_dequantized_kernel(...)`; see "ONNX Runtime kernel gaps" in the
   dependency guide for the reason.
+
+**Quantizer parameters of a body.** A quantizer that runs inside a traced body
+closes over its scale and zero point, so they reach the body as loop inputs and
+are not constants there. The rewrites above could then not apply to a loop
+inside that body, such as chunked attention under `lax.map` over the batch. The
+pass first gives each body the constant parameters it receives as `Constant`
+nodes, read by its `QuantizeLinear` and `DequantizeLinear` nodes and handed to
+the loops it contains. A loop is visited before the loops in its body, so this
+reaches any depth. Graph inputs, which a caller can override, stay loop inputs.
 
 The pass runs before the next one, which moves the `Gather` that selects the
 current element of a scanned sequence above the new pair.

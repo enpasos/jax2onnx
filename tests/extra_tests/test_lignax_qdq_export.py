@@ -406,6 +406,71 @@ def test_products_in_a_mapped_body_run_on_integer_kernels(
     assert "MatMulIntegerToFloat" in {node.op_type for node in body.node}
 
 
+def _tensor_shapes(graph: onnx.GraphProto) -> list[tuple[int, ...]]:
+    """Shapes of the tensors stored in ``graph`` and in the graphs it holds."""
+    shapes = [tuple(tensor.dims) for tensor in graph.initializer]
+    for node in graph.node:
+        for attribute in node.attribute:
+            if attribute.type == onnx.AttributeProto.TENSOR:
+                shapes.append(tuple(attribute.t.dims))
+            elif attribute.type == onnx.AttributeProto.GRAPH:
+                shapes.extend(_tensor_shapes(attribute.g))
+    return shapes
+
+
+@pytest.mark.parametrize("quantized", ["before the inner loop", "in its body"])
+def test_products_of_a_loop_inside_a_mapped_body_run_on_integer_kernels(
+    quantized: str, tmp_path: Path
+) -> None:
+    quantizer = _activation(-3.0, 3.0)
+    projection = _random((8, 6), seed=2)
+
+    def scores(items: jax.Array, keys: jax.Array) -> jax.Array:
+        def per_item(blocks: jax.Array) -> jax.Array:
+            # Either way a quantizer runs inside the body of the outer loop,
+            # which receives its scale as a loop input.
+            if quantized == "before the inner loop":
+                blocks, shared = quantizer(blocks), quantizer(keys)
+                return jax.lax.map(
+                    lambda block: jnp.einsum("qd,kd->qk", block, shared) @ projection,
+                    blocks,
+                )
+            return jax.lax.map(
+                lambda block: (
+                    jnp.einsum("qd,kd->qk", quantizer(block), quantizer(keys))
+                    @ projection
+                ),
+                blocks,
+            )
+
+        return jax.lax.map(per_item, items)
+
+    items, keys = _random((2, 3, 5, 7)), _random((8, 7), seed=1)
+    with export_ops.lowering_context(mode="qdq"):
+        model = to_onnx(scores, [items, keys], input_names=["x", "keys"])
+    onnx.checker.check_model(model, full_check=True)
+    # Only scales and zero points become constants of a body: the inner loop
+    # closes over the projection too, and that one is stored once.
+    assert _tensor_shapes(model.graph).count(projection.shape) == 1
+
+    optimized = tmp_path / "optimized.onnx"
+    for level, path in (
+        (_ORT_LEVEL.ORT_DISABLE_ALL, None),
+        (_ORT_LEVEL.ORT_ENABLE_ALL, optimized),
+    ):
+        np.testing.assert_allclose(
+            _run(model, items, level, path, keys=np.asarray(keys)),
+            scores(items, keys),
+            rtol=1e-5,
+            atol=1e-5,
+        )
+    (outer,) = [n for n in onnx.load(optimized).graph.node if n.op_type == "Loop"]
+    (outer_body,) = [a.g for a in outer.attribute if a.name == "body"]
+    (inner,) = [n for n in outer_body.node if n.op_type == "Loop"]
+    (inner_body,) = [a.g for a in inner.attribute if a.name == "body"]
+    assert [node.op_type for node in inner_body.node].count("MatMulIntegerToFloat") == 1
+
+
 @pytest.mark.parametrize("use_bias", [True, False])
 def test_a_kernel_dequantized_before_a_mapped_body_runs_on_integers_there(
     use_bias: bool, tmp_path: Path
