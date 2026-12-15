@@ -402,6 +402,75 @@ def test_convolution_keeps_its_integer_kernel_when_its_result_has_two_readers(
     assert "QLinearConv" in {node.op_type for node in onnx.load(optimized).graph.node}
 
 
+def test_convolution_result_is_quantized_before_its_layout_operators(
+    tmp_path: Path,
+) -> None:
+    result_scale, zero_point = 0.75, np.uint8(128)
+    kernel_codes = np.array([[[3]]], np.int8)
+    graph = _Graph()
+    x = graph.dequantized(graph.input("x", _FLOAT, _SHAPE), _SCALE, zero_point)
+    kernel = graph.dequantized(graph.constant("kernel", kernel_codes), 0.5, np.int8(0))
+    convolved = graph.builder.op(
+        "Conv", [x, kernel], output=ir.val("convolved", dtype=_FLOAT, shape=_SHAPE)
+    )
+    # A mapped convolution restores its axes before the result is quantized.
+    rearranged = graph.layout(
+        "Reshape", graph.layout("Transpose", convolved, "moved"), "flat"
+    )
+    quantized = graph.dequantized(rearranged, result_scale, zero_point)
+    model = graph.model(
+        graph.builder.op(
+            "Relu", [quantized], output=ir.val("y", dtype=_FLOAT, shape=(4, 2))
+        )
+    )
+
+    optimize_graph(model)
+
+    assert _producer_types(model.graph, "QuantizeLinear") == [None, "Conv", "Reshape"]
+    assert _producer_types(model.graph, "Transpose") == ["DequantizeLinear"]
+    before = _op_types(model.graph)
+    move_dequantize_below_layout_ops(model.graph)
+    assert _op_types(model.graph) == before
+
+    values = _values(7, _SHAPE)
+    product = _dequantize(_quantize(values, _SCALE, zero_point), _SCALE, zero_point)
+    product = product * (kernel_codes.item() * np.float32(0.5))
+    expected = _dequantize(
+        _quantize(product, result_scale, zero_point), result_scale, zero_point
+    )
+    expected = np.maximum(expected.transpose(2, 1, 0).reshape(4, 2), 0.0)
+    np.testing.assert_array_equal(_run(model, {"x": values})[0], expected)
+    optimized = tmp_path / "optimized.onnx"
+    # The integer kernel may round a tie to the other neighbouring code.
+    np.testing.assert_allclose(
+        _run(model, {"x": values}, optimized_path=optimized)[0],
+        expected,
+        atol=result_scale,
+    )
+    kernels = {node.op_type for node in onnx.load(optimized).graph.node}
+    assert "QLinearConv" in kernels and "Conv" not in kernels
+
+
+def test_convolution_with_another_reader_keeps_its_float_result() -> None:
+    graph = _Graph()
+    x = graph.dequantized(graph.input("x", _FLOAT, _SHAPE), _SCALE, np.uint8(128))
+    kernel = graph.dequantized(
+        graph.constant("kernel", np.array([[[3]]], np.int8)), 0.5, np.int8(0)
+    )
+    convolved = graph.builder.op(
+        "Conv", [x, kernel], output=ir.val("convolved", dtype=_FLOAT, shape=_SHAPE)
+    )
+    quantized = graph.dequantized(
+        graph.layout("Transpose", convolved, "moved"), 0.75, np.uint8(128)
+    )
+    model = graph.model(quantized, convolved)
+
+    move_dequantize_below_layout_ops(model.graph)
+
+    assert _producer_types(model.graph, "QuantizeLinear") == [None, "Transpose"]
+    assert _producer_types(model.graph, "Transpose") == ["Conv"]
+
+
 def _channel_scale_before_reshape(graph: _Graph) -> ir.Value:
     codes = graph.input("codes", ir.DataType.INT8, _SHAPE)
     scale = np.array([0.5, 0.25, 2.0, 1.0], np.float32)

@@ -19,6 +19,12 @@ gets a pair of its own below it. Above the pair it would read the float source
 next to ``QuantizeLinear``, and an engine runs the operator that produced the
 source on integers only while ``QuantizeLinear`` is its single reader.
 
+A convolution runs on integers only when ``QuantizeLinear`` reads its result
+directly. Where layout operators separate the two, as in ``Conv -> Transpose ->
+Reshape -> QuantizeLinear``, the result gets a pair of its own in front of them.
+The values that reach the original ``QuantizeLinear`` are then already on its
+grid.
+
 A value that is dequantized before a ``Loop`` enters the body as a float, and no
 engine fuses across that boundary. When the body hands such an input on
 unchanged, it dequantizes the input itself: it receives the codes of a weight in
@@ -44,6 +50,7 @@ _PAD: Final = frozenset({"Pad"})
 _CAST: Final = frozenset({"Cast"})
 _IDENTITY: Final = frozenset({"Identity"})
 _GEMM: Final = frozenset({"Gemm"})
+_CONV: Final = frozenset({"Conv"})
 # Code types that every version of the layout operators accepts.
 _CODE_DTYPES: Final = frozenset(
     {
@@ -253,6 +260,93 @@ def _quantized_again_below(value: ir.Value, dequantize: ir.Node) -> bool:
         ):
             return False
     return True
+
+
+def _feeds_only(value: ir.Value, reader: ir.Node) -> bool:
+    return not value.is_graph_output() and value.uses() == ((reader, 0),)
+
+
+def _quantizes_a_convolution(quantize: ir.Node) -> bool:
+    source = quantize.inputs[0]
+    producer = None if source is None else source.producer()
+    return (
+        source is not None
+        and producer is not None
+        and _is_standard(producer, _CONV)
+        and _feeds_only(source, quantize)
+    )
+
+
+def _quantize_next_to_convolution(quantize: ir.Node) -> None:
+    """Give a convolution result behind layout operators a pair of its own.
+
+    ``quantize`` reads the result through layout operators that have no other
+    reader. Its parameters are one step per tensor, so the pair returns values
+    that ``quantize`` maps back to the same codes.
+    """
+    dequantize = next(
+        (
+            reader
+            for reader in quantize.outputs[0].consumers()
+            if _is_standard(reader, _DEQUANTIZE)
+            and _paired_quantize(reader) is quantize
+        ),
+        None,
+    )
+    value, graph = quantize.inputs[0], quantize.graph
+    if (
+        dequantize is None
+        or value is None
+        or graph is None
+        or not _requantizing_returns_codes(dequantize, value)
+    ):
+        return
+    reader, first_layout = quantize, None
+    while True:
+        producer = value.producer()
+        if (
+            producer is None
+            or producer.graph is not graph
+            or not _feeds_only(value, reader)
+        ):
+            return
+        if not _is_standard(producer, LAYOUT_OPS):
+            break
+        source = producer.inputs[0]
+        if source is None or source in producer.inputs[1:]:
+            return
+        reader = first_layout = producer
+        value = source
+    if first_layout is None or not _is_standard(producer, _CONV):
+        return
+    codes = ir.Value(
+        name=f"{value.name}_codes", type=quantize.outputs[0].type, shape=value.shape
+    )
+    dequantized = ir.Value(
+        name=f"{value.name}_dequantized", type=value.type, shape=value.shape
+    )
+    graph.insert_after(
+        producer,
+        [
+            ir.Node(
+                "",
+                "QuantizeLinear",
+                inputs=[value, *quantize.inputs[1:]],
+                attributes=list(quantize.attributes.values()),
+                outputs=[codes],
+                version=quantize.version,
+            ),
+            ir.Node(
+                "",
+                "DequantizeLinear",
+                inputs=[codes, *dequantize.inputs[1:]],
+                attributes=list(dequantize.attributes.values()),
+                outputs=[dequantized],
+                version=dequantize.version,
+            ),
+        ],
+    )
+    first_layout.replace_input_with(0, dequantized)
 
 
 def _remove_if_unused(node: ir.Node) -> bool:
@@ -509,9 +603,13 @@ def dequantize_in_loop_bodies(graph: ir.Graph) -> None:
 def move_dequantize_below_layout_ops(graph: ir.Graph) -> None:
     """Rewrite ``DequantizeLinear -> layout`` as ``layout -> DequantizeLinear``.
 
-    Nested graphs are rewritten too. Nodes with other consumers stay for them,
-    and an activation pair with several readers stays above its layout operators.
+    Nested graphs are rewritten too. Nodes with other consumers stay for them.
+    An activation pair with several readers stays above its layout operators,
+    and so does the pair that quantizes a convolution result.
     """
+    for node in list(ir.traversal.RecursiveGraphIterator(graph)):
+        if _is_standard(node, _QUANTIZE):
+            _quantize_next_to_convolution(node)
     pending = [
         node
         for node in ir.traversal.RecursiveGraphIterator(graph)
@@ -527,7 +625,11 @@ def move_dequantize_below_layout_ops(graph: ir.Graph) -> None:
         # of the loop rewrite. Other pairs keep moving as a whole.
         stays = (
             quantize is not None
-            and (len(result.uses()) > 1 or result.is_graph_output())
+            and (
+                len(result.uses()) > 1
+                or result.is_graph_output()
+                or _quantizes_a_convolution(quantize)
+            )
             and _requantizing_returns_codes(dequantize, result)
         )
         for layout in consumers_in_graph(owner, result):

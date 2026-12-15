@@ -74,6 +74,9 @@ inspect how it works and upgrade without surprises.
   failure of ONNX Runtime 1.27 to 1.32 at opset 21 and later. A pair that
   several operators read stays in place and the layout result is quantized
   again, so the convolution that produced the values keeps `QLinearConv`.
+  A convolution result that reaches its `QuantizeLinear` through layout
+  operators, as under `jax.vmap`, is quantized before them for the same
+  reason.
 * **Loop bodies compute on integers.** An activation that is quantized before
   `lax.map` or `lax.scan` is quantized again inside the body, which returns the
   same values. Chunked attention with quantized queries, keys and values then

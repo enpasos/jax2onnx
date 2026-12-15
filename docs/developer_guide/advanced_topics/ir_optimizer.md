@@ -350,6 +350,15 @@ again returns the same codes under the conditions of the loop rewrite above
 (one float32 scale for the whole tensor); other pairs with several readers move
 as before, and a weight's `DequantizeLinear` stays for its other consumers.
 
+The pair that quantizes a convolution result stays too, even with one reader,
+and a result that reaches its `QuantizeLinear` through layout operators gets
+such a pair first: `Conv → Transpose → Reshape → Q → DQ` becomes
+`Conv → Q → DQ → Transpose → Reshape → Q → DQ`. JAX emits the first form when it
+maps a convolution over a batch axis and restores the axis order before the
+result is quantized. The rewrite needs the same one-scale-per-tensor condition,
+and every operator between the convolution and `QuantizeLinear` must be a layout
+operator with no other reader.
+
 Layer plugins rely on this pass. `is_dequantized(...)` in
 `plugins/_qdq_utils.py` looks through the same operators when it decides
 whether a kernel is quantized.
