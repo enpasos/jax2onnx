@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import string
 from collections.abc import Callable, Sequence
 from typing import Any, ClassVar, Final
 
@@ -321,6 +322,32 @@ def _expand_broadcasted_einsum_inputs(
             ),
         },
         {
+            "testcase": "einsum_vmap_relative_position_logits",
+            "callable": lambda q, rel: jax.vmap(
+                lambda blocks: jnp.einsum("hncd,phd->hncp", blocks, rel)
+            )(q),
+            "input_shapes": [("B", 2, 3, 6, 4), (5, 2, 4)],
+            "post_check_onnx_graph": EG(
+                ["Transpose:2xBx3x6x4 -> MatMul:2xBx3x6x5 -> Transpose:Bx2x3x6x5"],
+                symbols={"B": None},
+                must_absent=["Einsum", "Expand"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "einsum_vmap_unbatched_keys",
+            "callable": lambda q, k: jax.vmap(
+                lambda rows: jnp.einsum("hmd,hnd->hmn", rows, k)
+            )(q),
+            "input_shapes": [("B", 2, 3, 4), (2, 5, 4)],
+            "post_check_onnx_graph": EG(
+                ["Transpose:2xBx3x4 -> MatMul:2xBx3x5 -> Transpose:Bx2x3x5"],
+                symbols={"B": None},
+                must_absent=["Einsum", "Expand"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
             "testcase": "einsum_attention_logits_batched",
             "callable": lambda q, k: jnp.einsum("...BTNH,BSNH->...BNTS", q, k),
             "input_shapes": [("B", 1, 4, 8, 32), ("B", 4, 8, 32)],
@@ -347,6 +374,16 @@ def _expand_broadcasted_einsum_inputs(
             "expected_output_shapes": [(2, 2, 8, 4, 5)],
             "post_check_onnx_graph": EG(
                 ["Einsum:2x2x8x4x5"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "einsum_ellipsis_rank_mismatch_after_label",
+            "callable": lambda x, y: jnp.einsum("a...ij,a...jk->a...ik", x, y),
+            "input_shapes": [(2, 3, 4, 5), (2, 5, 6)],
+            "expected_output_shapes": [(2, 3, 4, 6)],
+            "post_check_onnx_graph": EG(
+                ["Einsum:2x3x4x6"],
                 no_unused_inputs=True,
             ),
         },
@@ -450,15 +487,18 @@ class JnpEinsumPlugin(PrimitiveLeafPlugin):
             if er < max_ellipsis_rank:
                 pad = max_ellipsis_rank - er
                 if pad > 0:
+                    # The missing axes belong where the ellipsis stands, which
+                    # follows the batch label under jax.vmap.
+                    start = spec.index("...") if "..." in spec else 0
                     axes: np.ndarray[Any, np.dtype[np.int64]] = np.arange(
-                        pad, dtype=np.int64
+                        start, start + pad, dtype=np.int64
                     )
                     axes_const = _const_i64(
                         ctx, axes, ctx.fresh_name("einsum_pad_axes")
                     )
                     _stamp_type_and_shape(axes_const, tuple(axes.shape))
                     _ensure_value_metadata(ctx, axes_const)
-                    padded_shape = tuple([1] * pad + list(shape))
+                    padded_shape = (*shape[:start], *([1] * pad), *shape[start:])
                     padded_val = ctx.builder.Unsqueeze(
                         val,
                         axes_const,
@@ -687,6 +727,27 @@ register_jvp_via_jax_jvp(JnpEinsumPlugin._PRIM, _einsum_jvp_impl)
 JnpEinsumPlugin._PRIM.def_abstract_eval(JnpEinsumPlugin.abstract_eval)
 
 
+def _batched_equation(equation: str, batch_dims: Sequence[int | None]) -> str | None:
+    """Give the batched operands and the result of ``equation`` a leading label.
+
+    Returns None for an equation without an explicit result, or without a
+    letter to spare.
+    """
+    equation = _normalize_equation(equation)
+    if "->" not in equation:
+        return None
+    operands, result = equation.split("->")
+    specs = operands.split(",")
+    label = next((c for c in string.ascii_letters if c not in equation), None)
+    if label is None or len(specs) != len(batch_dims):
+        return None
+    batched = [
+        spec if batch_dim is None else label + spec
+        for spec, batch_dim in zip(specs, batch_dims)
+    ]
+    return ",".join(batched) + "->" + label + result
+
+
 def _einsum_batch_rule(
     batched_args: tuple[jax.Array, ...],
     batch_dims: tuple[int | None, ...],
@@ -731,6 +792,15 @@ def _einsum_batch_rule(
             preferred_element_type=preferred_element_type,
         )
         return result, None
+
+    # An operand without the batch axis keeps its shape: the equation states
+    # which operands have it, and the lowering can still find a matrix product.
+    batched_equation = _batched_equation(equation, batch_dims)
+    if batched_equation is not None:
+        result = JnpEinsumPlugin._PRIM.bind(
+            *processed_args, equation=batched_equation, **kwargs
+        )
+        return result, 0
 
     broadcasted_args = []
     for arg, bdim in zip(processed_args, batch_dims):

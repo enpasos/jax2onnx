@@ -285,7 +285,6 @@ def test_attention_products_run_on_integer_kernels_in_a_default_session(
 ) -> None:
     quantizers = {name: _activation(-3.0, 3.0) for name in ("query", "key", "value")}
     quantizers["weights"] = _activation(0.0, 1.0)
-    # jax.vmap sends jnp.einsum through lax.dot_general.
     attend = jax.tree_util.Partial(_attend, quantizers)
     fn = jax.vmap(attend) if batched else attend
     lead = (3,) if batched else ()
@@ -308,6 +307,36 @@ def test_attention_products_run_on_integer_kernels_in_a_default_session(
     counts = _op_counts(onnx.load(optimized))
     assert counts["MatMulIntegerToFloat"] == 2
     assert not counts.keys() & {"MatMul", "FusedMatMul", "Einsum"}
+
+
+def test_mapped_product_with_a_shared_table_runs_on_an_integer_kernel(
+    tmp_path: Path,
+) -> None:
+    quantize_query, quantize_table = _activation(-3.0, 3.0), _activation(-2.0, 2.0)
+    table = _random((5, 2, 8), seed=1)
+
+    def logits(queries: jax.Array) -> jax.Array:
+        # Only the queries carry the mapped axis.
+        return jax.vmap(
+            lambda blocks: jnp.einsum(
+                "hncd,phd->hncp", quantize_query(blocks), quantize_table(table)
+            )
+        )(queries)
+
+    queries = _random((3, 2, 4, 6, 8))
+    with export_ops.lowering_context(mode="qdq"):
+        model = to_onnx(logits, [("B", 2, 4, 6, 8)], input_names=["x"])
+
+    optimized = tmp_path / "optimized.onnx"
+    np.testing.assert_allclose(
+        _run(model, queries, _ORT_LEVEL.ORT_ENABLE_ALL, optimized),
+        logits(queries),
+        rtol=1e-5,
+        atol=1e-5,
+    )
+    counts = _op_counts(onnx.load(optimized))
+    assert counts["MatMulIntegerToFloat"] == 1
+    assert not counts.keys() & {"MatMul", "FusedMatMul", "Einsum", "Expand"}
 
 
 @pytest.mark.parametrize("quantized", ["before the loop", "in the body"])

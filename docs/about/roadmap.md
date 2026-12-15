@@ -61,7 +61,10 @@ inspect how it works and upgrade without surprises.
   `(batch, time, features)` inputs, exports as `MatMul` instead of `Einsum`,
   and so do batched products with several free axes and every `jnp.einsum`
   that is a matrix product, such as the attention products
-  `"bhqd,bhkd->bhqk"` and `"bhqk,bhkd->bhqd"`. `eqx.nn.Linear` and Flax
+  `"bhqd,bhkd->bhqk"` and `"bhqk,bhkd->bhqd"`. Under `jax.vmap`, an operand
+  without the mapped axis is no longer expanded to the batch size, so a
+  product with a shared table, such as relative position logits
+  `"hncd,phd->hncp"`, is a `MatMul` too. `eqx.nn.Linear` and Flax
   `nnx.Linear` add their bias separately when their kernel is quantized.
 * **Quantized activations stay next to the operator that uses them.** A new
   optimizer pass applies `Transpose`, `Reshape`, `Squeeze`, `Unsqueeze`,
