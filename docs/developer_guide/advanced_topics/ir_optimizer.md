@@ -64,6 +64,7 @@ Current order:
 19. `remove_dead_nodes`
 20. `remove_orphan_transposes`
 21. `prune_unused_graph_inputs`
+22. `separate_nested_value_names`
 
 Only graph-scoped passes with `function_bodies=True` run inside imported ONNX
 Function bodies. Model-wide passes (`name_fix`, CSE, constant lifting,
@@ -194,6 +195,7 @@ belongs to the [canonical plugin example](../plugin_system.md#primitive-plugins)
 | `remove_dead_nodes` | model | Remove nodes that are unreachable from graph outputs. |
 | `remove_orphan_transposes` | graph + functions | Remove layout transposes whose outputs no longer feed live consumers. |
 | `prune_unused_graph_inputs` | graph only | Remove unused top-level graph inputs while preserving ONNX Function signatures. |
+| `separate_nested_value_names` | graph + functions + nested graphs | Rename a value of a `Loop`, `Scan` or `If` body whose name an enclosing graph also defines, wherever that definition is; see [names shared with a body](../../about/dependencies.md#names-shared-between-a-body-and-its-enclosing-graph). Runs last so that it covers values the other passes create. |
 
 ---
 

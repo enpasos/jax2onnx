@@ -118,6 +118,26 @@ Measured with the PyPI wheels on Linux x86-64. Both cases load with
 them in the `minimum-dependencies` job, in a separate process, because a crash
 ends the process with a signal instead of a Python exception.
 
+### Names shared between a body and its enclosing graph
+
+Each graph numbers its unnamed values on its own (`val_0`, `val_1`, …), so a
+`Loop` body and its parent can end up with the same name for two different
+values. `NameFixPass` renames the body value only when the parent defines its
+value above the `Loop`; with the definition below it the ONNX checker accepts
+the model. ONNX Runtime 1.24.1, 1.28.0 and 1.32.0 still rejected such a model:
+
+```
+Graph must be in single static assignment (SSA) form, however 'val_669' has
+been used as output names multiple times.
+```
+
+Seen on a quantized model with a symbolic batch size, where a dynamic `Reshape`
+in the parent and one in a scanned layer both left an unnamed `Gather` result.
+Renaming either value made the model load. Whether two graphs collide depends
+on how many values each holds, so the same model exported with other options
+loaded. `separate_nested_value_names` therefore renames every body value whose
+name an enclosing graph defines anywhere.
+
 ## bfloat16 and the ONNX operator schemas
 
 ONNX admitted bfloat16 one operator at a time. A node that uses bfloat16 where

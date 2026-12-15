@@ -99,6 +99,11 @@ inspect how it works and upgrade without surprises.
 * **Broadcast to a size computed from a symbol.** Targets such as
   `jnp.zeros((2 * x.shape[0], 3))` or `x.shape[0] + 1` now export, including
   inside loop bodies and `@onnx_function`.
+* **Loop bodies and their parent no longer share value names.** Each graph
+  numbered its unnamed values on its own, so a dynamic `Reshape` in a scanned
+  layer and one in the surrounding model could both produce a `val_<n>` with
+  the same number. ONNX Runtime rejected such a model as not being in SSA
+  form. Body values are now renamed when an enclosing graph uses their name.
 
 #### Key-faithful samplers at the default opset
 

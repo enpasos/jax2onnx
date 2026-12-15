@@ -2543,6 +2543,48 @@ def prune_unused_graph_inputs_ir(graph: ir.Graph) -> None:
         graph.inputs.extend(keep)
 
 
+def _values_defined_in(graph: ir.Graph) -> list[ir.Value]:
+    values = [*graph.inputs, *graph.initializers.values()]
+    for node in graph:
+        values.extend(node.outputs)
+    return values
+
+
+def _separate_nested_value_names(graph: ir.Graph, enclosing: set[str]) -> None:
+    for node in graph:
+        for attr in node.attributes.values():
+            if attr.type is IRAttrType.GRAPH:
+                nested_graphs = [attr.as_graph()]
+            elif attr.type is IRAttrType.GRAPHS:
+                nested_graphs = list(attr.as_graphs())
+            else:
+                continue
+            for nested in nested_graphs:
+                defined = _values_defined_in(nested)
+                taken = enclosing | {v.name for v in defined if v.name is not None}
+                for value in defined:
+                    if value.name not in enclosing:
+                        continue
+                    suffix = 1
+                    while (renamed := f"{value.name}_{suffix}") in taken:
+                        suffix += 1
+                    value.name = renamed
+                    taken.add(renamed)
+                _separate_nested_value_names(nested, taken)
+
+
+def separate_nested_value_names_ir(graph: ir.Graph) -> None:
+    """Rename values of nested graphs that share a name with an enclosing graph.
+
+    ``NameFixPass`` separates a body value only from the names that its parent
+    defines above the node holding the body, and each graph numbers its unnamed
+    values on its own. ONNX Runtime can reject a body that reuses a name which
+    the parent defines further down, where the ONNX checker accepts the model.
+    """
+    names = {v.name for v in _values_defined_in(graph) if v.name is not None}
+    _separate_nested_value_names(graph, names)
+
+
 # ---------------------------------------------------------------------------
 # Orchestrator
 # ---------------------------------------------------------------------------
@@ -2619,6 +2661,8 @@ _OPTIMIZER_PASSES: tuple[_OptimizerPass, ...] = (
         prune_unused_graph_inputs_ir,
         function_bodies=False,
     ),
+    # Last, so that it also covers the values that the passes above create.
+    _graph_pass("separate_nested_value_names", separate_nested_value_names_ir),
 )
 
 
