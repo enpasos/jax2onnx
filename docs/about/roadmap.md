@@ -93,6 +93,12 @@ inspect how it works and upgrade without surprises.
   `lax.clamp` also export with a symbolic batch size. Thanks to
   [@clementpoiret](https://github.com/clementpoiret) for
   [#335](https://github.com/enpasos/jax2onnx/pull/335).
+* **Depthwise kernels that differ per example keep a symbolic batch size.**
+  `jax.vmap` over `lax.conv_general_dilated` with a mapped kernel folds the
+  batch into the group count, which ONNX `Conv` fixes in an attribute. The
+  export failed on a symbolic batch size; it now adds one `Slice` of the padded
+  input per kernel position. See
+  [Known limitations](../user_guide/known_limitations.md#convolution-kernels-that-differ-per-example).
 * **Each scan names its own length.** The stacked outputs of two scans no
   longer share one dimension name, which declared their lengths equal. A
   scan over an axis of symbolic size keeps that symbol, such as `B`, in its

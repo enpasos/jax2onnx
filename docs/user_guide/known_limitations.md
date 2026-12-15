@@ -46,6 +46,17 @@ size under these conditions:
 In the other cases the export raises `NotImplementedError` and names the
 reason.
 
+### Convolution kernels that differ per example
+
+`jax.vmap` over `lax.conv_general_dilated` with a mapped kernel folds the batch
+into the group count, and ONNX `Conv` fixes `group` in an attribute. With a
+static batch size the export is a grouped `Conv`. With a symbolic batch size
+it supports a depthwise convolution: one input and one output channel per
+group, explicit padding, no input dilation and static spatial sizes. The
+export then adds one strided `Slice` of the padded input per kernel position
+and sums their products with the kernel entries. Kernels with several channels
+per group raise `NotImplementedError` and need a static batch size.
+
 ## Inference Behavior
 
 The exported ONNX model represents the traced callable behavior.

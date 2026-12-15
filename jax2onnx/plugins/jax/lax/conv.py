@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from itertools import product
 from typing import Any, Final, Sequence, cast
 
 import jax
 import numpy as np
 import onnx_ir as ir
 
+from jax2onnx._compat.jax import definitely_equal_shape
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._complex_utils import (
@@ -333,6 +335,173 @@ def _reshape_kernel(
     _stamp_type_and_shape(out, shape)
     _ensure_value_metadata(ctx, out)
     return out
+
+
+def _lower_depthwise_with_symbolic_groups(
+    ctx: LoweringContextProtocol,
+    eqn: Any,
+    lhs_val: ir.Value,
+    rhs_val: ir.Value,
+    lhs_layout: str,
+    rhs_layout: str,
+    out_layout: str,
+) -> None:
+    """Lower a depthwise convolution whose group count is not a constant.
+
+    ``jax.vmap`` builds one when the kernel differs per example: it folds the
+    batch into the channels, so the group count follows the batch size. ONNX
+    ``Conv`` fixes ``group`` in an attribute. With one input and one output
+    channel per group, each result element is a sum over the kernel positions
+    of an input element times the kernel entry of its channel, so this adds one
+    strided ``Slice`` of the padded input per kernel position, scaled by that
+    entry.
+    """
+    lhs_var, rhs_var = eqn.invars[:2]
+    out_var = eqn.outvars[0]
+    params = eqn.params
+    groups = params["feature_group_count"]
+    lhs_shape = tuple(lhs_var.aval.shape)
+    rhs_shape = tuple(rhs_var.aval.shape)
+    out_shape = tuple(out_var.aval.shape)
+    input_layout = _canonical_input_layout(lhs_layout)
+    kernel_layout = _canonical_kernel_layout(rhs_layout, is_transpose=False)
+    input_perm = _perm(lhs_layout, input_layout)
+    kernel_perm = _perm(rhs_layout, kernel_layout)
+    result_perm = _perm(out_layout, input_layout)
+    input_shape = tuple(lhs_shape[i] for i in input_perm)
+    kernel_shape = tuple(rhs_shape[i] for i in kernel_perm)
+    result_shape = tuple(out_shape[i] for i in result_perm)
+    padding = params.get("padding")
+    dtype = np.dtype(out_var.aval.dtype)
+    if (
+        any(int(d) != 1 for d in params.get("lhs_dilation") or ())
+        or int(params.get("batch_group_count", 1)) != 1
+        or isinstance(padding, str)
+        or dtype in COMPLEX_DTYPES
+        or not _is_static_int(kernel_shape[1])
+        or int(kernel_shape[1]) != 1
+        or not definitely_equal_shape((kernel_shape[0], input_shape[1]), (groups,) * 2)
+        or not all(_is_static_int(d) for d in (*kernel_shape[2:], *result_shape[2:]))
+    ):
+        raise NotImplementedError(
+            f"conv_general_dilated with feature_group_count={groups} needs a "
+            "constant group count, or one real input and output channel per "
+            "group with explicit padding, no input dilation and static spatial "
+            f"sizes; got lhs {lhs_shape}, rhs {rhs_shape}, padding {padding!r}."
+        )
+    rank = len(kernel_shape) - 2
+    strides = [int(s) for s in params.get("window_strides") or (1,) * rank]
+    dilations = [int(d) for d in params.get("rhs_dilation") or (1,) * rank]
+    pads = [(int(low), int(high)) for low, high in padding or ((0, 0),) * rank]
+    dtype_enum = numpy_dtype_to_ir(dtype)
+    spatial_axes = list(range(2, rank + 2))
+
+    def emit(
+        op_type: str,
+        inputs: list[ir.Value],
+        shape: Sequence[Any],
+        output: ir.Value | None = None,
+        **attributes: ir.Attr,
+    ) -> ir.Value:
+        if output is None:
+            output = ir.Value(name=ctx.fresh_name(f"conv_{op_type.lower()}"))
+        output.type = ir.TensorType(dtype_enum)
+        _stamp_type_and_shape(output, tuple(shape))
+        result = ctx.builder.op(op_type, inputs, attributes, output=output)
+        _ensure_value_metadata(ctx, result)
+        return result
+
+    def window(
+        value: ir.Value,
+        starts: list[int],
+        ends: list[int],
+        steps: list[int],
+        shape: Sequence[Any],
+    ) -> ir.Value:
+        limits = [
+            _const_i64(ctx, values, name_hint=f"conv_window_{label}")
+            for label, values in (
+                ("starts", starts),
+                ("ends", ends),
+                ("axes", spatial_axes),
+                ("steps", steps),
+            )
+        ]
+        return emit("Slice", [value, *limits], shape)
+
+    x = cast_real_tensor(ctx, lhs_val, dtype_enum, name_hint="conv_lhs_cast")
+    kernel = cast_real_tensor(ctx, rhs_val, dtype_enum, name_hint="conv_rhs_cast")
+    if lhs_layout != input_layout:
+        x = emit("Transpose", [x], input_shape, perm=ir.AttrInt64s("perm", input_perm))
+    # One kernel entry per channel, along the channel axis of the input.
+    channel_first = [kernel_perm[1], kernel_perm[0], *kernel_perm[2:]]
+    kernel = emit(
+        "Transpose",
+        [kernel],
+        (1, kernel_shape[0], *kernel_shape[2:]),
+        perm=ir.AttrInt64s("perm", channel_first),
+    )
+    if any(low or high for low, high in pads):
+        padded_shape = (
+            *input_shape[:2],
+            *(
+                int(size) + low + high if _is_static_int(size) else None
+                for size, (low, high) in zip(input_shape[2:], pads, strict=True)
+            ),
+        )
+        amounts = [0, 0, *(low for low, _ in pads), 0, 0, *(high for _, high in pads)]
+        x = emit(
+            "Pad",
+            [x, _const_i64(ctx, amounts, name_hint="conv_pads")],
+            padded_shape,
+            mode=ir.AttrString("mode", "constant"),
+        )
+
+    sizes = [int(size) for size in kernel_shape[2:]]
+    result_sizes = [int(size) for size in result_shape[2:]]
+    terms = []
+    for position in product(*(range(size) for size in sizes)):
+        starts = [index * dilation for index, dilation in zip(position, dilations)]
+        ends = [
+            start + (size - 1) * stride + 1
+            for start, size, stride in zip(starts, result_sizes, strides)
+        ]
+        entry = window(
+            kernel,
+            list(position),
+            [index + 1 for index in position],
+            [1] * rank,
+            (1, kernel_shape[0], *(1,) * rank),
+        )
+        values = window(x, starts, ends, strides, result_shape)
+        terms.append((values, entry))
+
+    out_spec = ctx.get_value_for_var(out_var, name_hint=ctx.fresh_name("conv_out"))
+    restores_layout = out_layout != input_layout
+    last = len(terms) == 1
+    products = [
+        emit(
+            "Mul",
+            [values, entry],
+            result_shape,
+            out_spec if last and not restores_layout else None,
+        )
+        for values, entry in terms
+    ]
+    result = products[0]
+    if not last:
+        result = emit(
+            "Sum", products, result_shape, None if restores_layout else out_spec
+        )
+    if restores_layout:
+        result = emit(
+            "Transpose",
+            [result],
+            out_shape,
+            out_spec,
+            perm=ir.AttrInt64s("perm", _perm(input_layout, out_layout)),
+        )
+    ctx.bind_value_for_var(out_var, result)
 
 
 def _conv_transpose_pads(
@@ -831,6 +1000,59 @@ def _conv_transpose_kernel(
                 no_unused_inputs=True,
             ),
         },
+        {
+            "testcase": "conv_vmap_depthwise_kernel_per_example",
+            "callable": lambda x, kernels: jax.vmap(
+                lambda image, kernel: jax.lax.conv_general_dilated(
+                    image[None],
+                    kernel,
+                    window_strides=(1, 1),
+                    padding=((1, 1), (1, 1)),
+                    dimension_numbers=("NCHW", "HWIO", "NCHW"),
+                    feature_group_count=4,
+                )[0]
+            )(x, kernels),
+            "input_shapes": [("B", 4, 6, 6), ("B", 3, 3, 1, 4)],
+            "run_only_dynamic": True,
+            "post_check_onnx_graph": EG(
+                [
+                    {
+                        "path": "Pad -> Slice -> Mul -> Sum",
+                        "counts": {"Slice": 18, "Sum": 1},
+                    }
+                ],
+                symbols={"B": None},
+                must_absent=["Conv"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "conv_vmap_depthwise_kernel_per_example_strided_nhwc",
+            "callable": lambda x, kernels: jax.vmap(
+                lambda image, kernel: jax.lax.conv_general_dilated(
+                    image[None],
+                    kernel,
+                    window_strides=(2, 1),
+                    padding=((0, 1), (2, 0)),
+                    rhs_dilation=(1, 2),
+                    dimension_numbers=("NHWC", "OIHW", "NHWC"),
+                    feature_group_count=3,
+                )[0]
+            )(x, kernels),
+            "input_shapes": [("B", 7, 8, 3), ("B", 3, 1, 2, 3)],
+            "run_only_dynamic": True,
+            "post_check_onnx_graph": EG(
+                [
+                    {
+                        "path": "Pad -> Slice -> Mul -> Sum",
+                        "counts": {"Slice": 12, "Sum": 1},
+                    }
+                ],
+                symbols={"B": None},
+                must_absent=["Conv"],
+                no_unused_inputs=True,
+            ),
+        },
     ],
 )
 class ConvGeneralDilatedPlugin(PrimitiveLeafPlugin):
@@ -894,7 +1116,13 @@ class ConvGeneralDilatedPlugin(PrimitiveLeafPlugin):
         rhs_dilation = [int(d) for d in params.get("rhs_dilation") or ()]
         if rhs_dilation:
             conv_kwargs["dilations"] = rhs_dilation
-        groups = int(params.get("feature_group_count", 1))
+        feature_group_count = params.get("feature_group_count", 1)
+        if not _is_static_int(feature_group_count):
+            _lower_depthwise_with_symbolic_groups(
+                ctx, eqn, lhs_val, rhs_val, lhs_layout, rhs_layout, out_layout
+            )
+            return
+        groups = int(feature_group_count)
         if groups != 1:
             conv_kwargs["group"] = groups
 
