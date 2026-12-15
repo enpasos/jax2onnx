@@ -335,8 +335,18 @@ The pass therefore does the reordering during export:
 Both forms are exact with one scale per tensor. A scale per channel follows its
 axis through a `Transpose` and blocks every other operator. Only INT8, UINT8,
 INT16 and UINT16 codes move, because every version of the layout operators
-accepts them. A pair with other consumers stays for them, and chains of layout
-operators move one after the other.
+accepts them. Chains of layout operators move one after the other.
+
+An activation pair that several operators read stays where it is:
+`x → Q → DQ → {layout, other}` becomes `x → Q → DQ → {layout → Q → DQ, other}`.
+Above the pair, the layout operator would read `x` next to `QuantizeLinear`.
+ONNX Runtime selects `QLinearConv` for the convolution that produced `x` only
+while `QuantizeLinear` is the single reader of `x`, so a normalization layer
+that reshapes the quantized result and also reads its shape or its mean would
+turn the convolution back into a float one. Quantizing the dequantized values
+again returns the same codes under the conditions of the loop rewrite above
+(one float32 scale for the whole tensor); other pairs with several readers move
+as before, and a weight's `DequantizeLinear` stays for its other consumers.
 
 Layer plugins rely on this pass. `is_dequantized(...)` in
 `plugins/_qdq_utils.py` looks through the same operators when it decides

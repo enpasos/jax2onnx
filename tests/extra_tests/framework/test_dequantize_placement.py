@@ -193,6 +193,17 @@ def _op_types(graph: ir.Graph) -> list[str]:
     return [node.op_type for node in graph]
 
 
+def _producer_types(graph: ir.Graph, op_type: str) -> list[str | None]:
+    """Return what produces the first input of each ``op_type`` node."""
+    producers = []
+    for node in graph:
+        if node.op_type == op_type:
+            assert node.inputs[0] is not None
+            producer = node.inputs[0].producer()
+            producers.append(None if producer is None else producer.op_type)
+    return producers
+
+
 def _loop_body(graph: ir.Graph) -> ir.Graph:
     (loop,) = [node for node in graph if node.op_type == "Loop"]
     return loop.attributes["body"].as_graph()
@@ -291,7 +302,7 @@ def test_chained_layouts_all_move() -> None:
     )
 
 
-def test_pair_with_another_consumer_stays_for_it() -> None:
+def test_pair_with_another_consumer_stays_above_the_layout() -> None:
     graph = _Graph()
     x = graph.input("x", _FLOAT, _SHAPE)
     dequantized = graph.dequantized(x, _SCALE, np.int8(0))
@@ -299,18 +310,96 @@ def test_pair_with_another_consumer_stays_for_it() -> None:
 
     move_dequantize_below_layout_ops(model.graph)
 
-    assert sorted(_op_types(model.graph)) == [
-        "DequantizeLinear",
-        "DequantizeLinear",
+    expected_ops = [
         "QuantizeLinear",
-        "QuantizeLinear",
+        "DequantizeLinear",
         "Reshape",
+        "QuantizeLinear",
+        "DequantizeLinear",
     ]
+    assert _op_types(model.graph) == expected_ops
+    # Above the pair it would be a second reader of the float source.
+    assert _producer_types(model.graph, "Reshape") == ["DequantizeLinear"]
     values = _values(2, _SHAPE)
     expected = _dequantize(_quantize(values, _SCALE, np.int8(0)), _SCALE, np.int8(0))
     reshaped, kept = _run(model, {"x": values})
     np.testing.assert_array_equal(reshaped, expected.reshape(4, 2))
     np.testing.assert_array_equal(kept, expected)
+
+    move_dequantize_below_layout_ops(model.graph)
+
+    assert _op_types(model.graph) == expected_ops
+
+
+def test_chained_layouts_below_a_pair_that_stays_share_one_new_pair() -> None:
+    graph = _Graph()
+    x = graph.input("x", _FLOAT, _SHAPE)
+    dequantized = graph.dequantized(x, _SCALE, np.uint8(128))
+    squeezed = graph.layout("Squeeze", dequantized, "s")
+    model = graph.model(graph.layout("Unsqueeze", squeezed, "y"), dequantized)
+
+    move_dequantize_below_layout_ops(model.graph)
+
+    expected_ops = [
+        "QuantizeLinear",
+        "DequantizeLinear",
+        "Squeeze",
+        "Unsqueeze",
+        "QuantizeLinear",
+        "DequantizeLinear",
+    ]
+    assert _op_types(model.graph) == expected_ops
+    assert _producer_types(model.graph, "Squeeze") == ["DequantizeLinear"]
+    values = _values(5, _SHAPE)
+    expected = _dequantize(
+        _quantize(values, _SCALE, np.uint8(128)), _SCALE, np.uint8(128)
+    )
+    moved, kept = _run(model, {"x": values})
+    np.testing.assert_array_equal(moved, expected.squeeze(1)[None])
+    np.testing.assert_array_equal(kept, expected)
+
+    move_dequantize_below_layout_ops(model.graph)
+
+    assert _op_types(model.graph) == expected_ops
+
+
+def test_convolution_keeps_its_integer_kernel_when_its_result_has_two_readers(
+    tmp_path: Path,
+) -> None:
+    result_scale, zero_point = 0.75, np.uint8(128)
+    kernel_codes = np.array([[[3]]], np.int8)
+    graph = _Graph()
+    x = graph.dequantized(graph.input("x", _FLOAT, _SHAPE), _SCALE, zero_point)
+    kernel = graph.dequantized(graph.constant("kernel", kernel_codes), 0.5, np.int8(0))
+    convolved = graph.builder.op(
+        "Conv", [x, kernel], output=ir.val("convolved", dtype=_FLOAT, shape=_SHAPE)
+    )
+    quantized = graph.dequantized(convolved, result_scale, zero_point)
+    # A normalization layer reads the same values next to its reshape.
+    other = graph.builder.op(
+        "ReduceMean",
+        [quantized],
+        output=ir.val("other", dtype=_FLOAT, shape=(1, 1, 1)),
+    )
+    model = graph.model(graph.layout("Reshape", quantized, "y"), other)
+
+    optimize_graph(model)
+
+    values = _values(6, _SHAPE)
+    product = _dequantize(_quantize(values, _SCALE, zero_point), _SCALE, zero_point)
+    product = product * (kernel_codes.item() * np.float32(0.5))
+    expected = _dequantize(
+        _quantize(product, result_scale, zero_point), result_scale, zero_point
+    ).reshape(4, 2)
+    np.testing.assert_array_equal(_run(model, {"x": values})[0], expected)
+    optimized = tmp_path / "optimized.onnx"
+    # The integer kernel may round a tie to the other neighbouring code.
+    np.testing.assert_allclose(
+        _run(model, {"x": values}, optimized_path=optimized)[0],
+        expected,
+        atol=result_scale,
+    )
+    assert "QLinearConv" in {node.op_type for node in onnx.load(optimized).graph.node}
 
 
 def _channel_scale_before_reshape(graph: _Graph) -> ir.Value:

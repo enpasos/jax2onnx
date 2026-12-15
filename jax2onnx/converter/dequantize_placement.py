@@ -14,6 +14,11 @@ nodes itself, and from 1.27 that reordering makes it reject INT8 models at opset
 stays adjacent because ONNX Runtime only converts adjacent INT8 pairs to the
 UINT8 form that its default integer kernels require.
 
+A pair that several operators read stays where it is, and the layout operator
+gets a pair of its own below it. Above the pair it would read the float source
+next to ``QuantizeLinear``, and an engine runs the operator that produced the
+source on integers only while ``QuantizeLinear`` is its single reader.
+
 A value that is dequantized before a ``Loop`` enters the body as a float, and no
 engine fuses across that boundary. When the body hands such an input on
 unchanged, it dequantizes the input itself: it receives the codes of a weight in
@@ -148,13 +153,22 @@ def _paired_quantize(dequantize: ir.Node) -> ir.Node | None:
     return quantize
 
 
-def _move_below(dequantize: ir.Node, layout: ir.Node) -> ir.Node:
-    """Apply ``layout`` to the source of ``dequantize`` and dequantize its result."""
+def _move_below(
+    dequantize: ir.Node, layout: ir.Node, *, keep_pair: bool = False
+) -> ir.Node:
+    """Apply ``layout`` to the source of ``dequantize`` and dequantize its result.
+
+    With ``keep_pair`` the layout operator keeps reading the dequantized values
+    and its result is quantized with the same parameters, which returns the
+    codes of the pair.
+    """
     graph = layout.graph
     codes = dequantize.inputs[0]
     assert graph is not None and codes is not None
     quantize = _paired_quantize(dequantize)
-    source = codes if quantize is None else quantize.inputs[0]
+    source: ir.Value | None = codes if quantize is None else quantize.inputs[0]
+    if keep_pair:
+        source = dequantize.outputs[0]
     assert source is not None
     result = layout.outputs[0]
     # Serialization names unnamed values per graph, which collides across a
@@ -213,6 +227,32 @@ def _move_below(dequantize: ir.Node, layout: ir.Node) -> ir.Node:
     # A safe removal also releases the inputs, so that an unused pair can go.
     graph.remove(layout, safe=True)
     return moved_dequantize
+
+
+def _quantized_again_below(value: ir.Value, dequantize: ir.Node) -> bool:
+    """Tell whether ``value`` only reaches ``QuantizeLinear`` with the parameters of ``dequantize``.
+
+    Layout operators may lie in between. This is the form that ``_move_below``
+    leaves behind for a pair that stays, so the pass does not rewrite it again.
+    """
+    uses = value.uses()
+    if not uses or value.is_graph_output():
+        return False
+    for reader, index in uses:
+        if index != 0:
+            return False
+        if _is_standard(reader, _QUANTIZE):
+            if len(reader.inputs) != len(dequantize.inputs) or any(
+                ours is not theirs
+                for ours, theirs in zip(reader.inputs[1:], dequantize.inputs[1:])
+            ):
+                return False
+        elif not (
+            _is_standard(reader, LAYOUT_OPS)
+            and _quantized_again_below(reader.outputs[0], dequantize)
+        ):
+            return False
+    return True
 
 
 def _remove_if_unused(node: ir.Node) -> bool:
@@ -469,7 +509,8 @@ def dequantize_in_loop_bodies(graph: ir.Graph) -> None:
 def move_dequantize_below_layout_ops(graph: ir.Graph) -> None:
     """Rewrite ``DequantizeLinear -> layout`` as ``layout -> DequantizeLinear``.
 
-    Nested graphs are rewritten too. Nodes with other consumers stay for them.
+    Nested graphs are rewritten too. Nodes with other consumers stay for them,
+    and an activation pair with several readers stays above its layout operators.
     """
     pending = [
         node
@@ -481,8 +522,19 @@ def move_dequantize_below_layout_ops(graph: ir.Graph) -> None:
         owner = dequantize.graph
         assert owner is not None
         quantize = _paired_quantize(dequantize)
-        for layout in consumers_in_graph(owner, dequantize.outputs[0]):
-            if _can_move(dequantize, layout):
-                pending.append(_move_below(dequantize, layout))
+        result = dequantize.outputs[0]
+        # Quantizing the dequantized values again is exact under the conditions
+        # of the loop rewrite. Other pairs keep moving as a whole.
+        stays = (
+            quantize is not None
+            and (len(result.uses()) > 1 or result.is_graph_output())
+            and _requantizing_returns_codes(dequantize, result)
+        )
+        for layout in consumers_in_graph(owner, result):
+            if not _can_move(dequantize, layout):
+                continue
+            if stays and _quantized_again_below(layout.outputs[0], dequantize):
+                continue
+            pending.append(_move_below(dequantize, layout, keep_pair=stays))
         if _remove_if_unused(dequantize) and quantize is not None:
             _remove_if_unused(quantize)

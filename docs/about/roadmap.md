@@ -68,7 +68,9 @@ inspect how it works and upgrade without surprises.
   `Slice` and `Gather` before a `QuantizeLinear` → `DequantizeLinear` pair
   instead of after it, in `Loop` bodies too. ONNX Runtime then finds its
   integer kernels in a default session, and INT8 models no longer hit the load
-  failure of ONNX Runtime 1.27 to 1.32 at opset 21 and later.
+  failure of ONNX Runtime 1.27 to 1.32 at opset 21 and later. A pair that
+  several operators read stays in place and the layout result is quantized
+  again, so the convolution that produced the values keeps `QLinearConv`.
 * **Loop bodies compute on integers.** An activation that is quantized before
   `lax.map` or `lax.scan` is quantized again inside the body, which returns the
   same values. Chunked attention with quantized queries, keys and values then
