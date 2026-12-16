@@ -82,8 +82,11 @@ inspect how it works and upgrade without surprises.
   When it is differentiated, the loop is now traced as a `lax.scan` that
   carries the loop index. The gradient becomes two `Loop`s. The first
   stacks each step's residuals. The second runs backwards through them and
-  accumulates the gradients of values the loop body closes over. A loop
-  that is not differentiated exports as before.
+  accumulates the gradients of values the loop body closes over. The body
+  can use integer and boolean arrays, such as masks, index arrays and
+  counters. A loop that is not differentiated exports as before. Thanks to
+  [@yutomi7a](https://github.com/yutomi7a) for
+  [#339](https://github.com/enpasos/jax2onnx/pull/339).
 
 #### Key-faithful samplers at the default opset
 

@@ -115,6 +115,50 @@ def test_scan_arity_with_consts_carry_and_xs() -> None:
     assert arity == (1, 2, 1)
 
 
+def _nested_scan_eqns(jaxpr: Any) -> list[Any]:
+    found = []
+    for eqn in jaxpr.eqns:
+        if eqn.primitive.name == "scan":
+            found.append(eqn)
+        for value in eqn.params.values():
+            for sub in value if isinstance(value, (tuple, list)) else (value,):
+                if isinstance(sub, compat.ClosedJaxpr):
+                    found.extend(_nested_scan_eqns(sub.jaxpr))
+                elif isinstance(sub, compat.Jaxpr):
+                    found.extend(_nested_scan_eqns(sub))
+    return found
+
+
+def test_scan_arity_reads_transposed_and_dce_filtered_scans() -> None:
+    # The inner gradient is a transposed scan. The outer gradient does not
+    # need ``g_rows``, so dead-code elimination filters that scan's operands.
+    def inner_loss(v: Any, rows: Any) -> Any:
+        _, ys = jax.lax.scan(
+            lambda c, x: (jnp.tanh(c * v + x), c * x), jnp.zeros_like(v), rows
+        )
+        return jnp.sum(ys)
+
+    @jax.jit
+    def block(a: Any, v: Any, rows: Any) -> Any:
+        g_v, _g_rows = jax.grad(inner_loss, argnums=(0, 1))(v, rows)
+        return a * a + g_v
+
+    def fn(a: Any, v: Any, rows: Any) -> Any:
+        return jax.grad(lambda a_in: jnp.sum(block(a_in, v, rows)))(a)
+
+    closed = jax.make_jaxpr(fn)(jnp.ones((3,)), jnp.ones((3,)), jnp.ones((4, 3)))
+    scans = _nested_scan_eqns(closed.jaxpr)
+    assert scans
+    for eqn in scans:
+        body = eqn.params["jaxpr"].jaxpr
+        num_consts, num_carry, _ = compat.scan_arity(eqn.params, len(body.invars))
+        carry_in = body.invars[num_consts : num_consts + num_carry]
+        carry_out = body.outvars[:num_carry]
+        assert [(v.aval.shape, v.aval.dtype) for v in carry_in] == [
+            (v.aval.shape, v.aval.dtype) for v in carry_out
+        ]
+
+
 def test_scan_arity_falls_back_to_legacy_params() -> None:
     # JAX <0.11 exposes integer counts instead of ``ft_in``.
     params = {"num_consts": 2, "num_carry": 1}

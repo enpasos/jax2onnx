@@ -279,6 +279,17 @@ def _scan_grad(w: Any, xs: Any) -> Any:
     return jax.grad(_scan_grad_loss, argnums=(0, 1))(w, xs)
 
 
+def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
+    # The outer gradient does not use the inner gradient for ``xs``, so
+    # dead-code elimination filters the operands of the transposed scan.
+    @jax.jit
+    def block(a_in: Any) -> Any:
+        g_w, _g_xs = jax.grad(_scan_grad_loss, argnums=(0, 1))(w, xs)
+        return a_in * g_w
+
+    return jax.grad(lambda a_in: jnp.sum(block(a_in)))(a)
+
+
 @register_native_primitive(
     jaxpr_primitive=jax.lax.scan_p.name,
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.lax.scan.html",
@@ -715,8 +726,16 @@ def _scan_grad(w: Any, xs: Any) -> Any:
             "input_shapes": [(4,), (3, 4)],
             "expected_output_shapes": [(4,), ("JAX2ONNX_DYNAMIC_DIM_SENTINEL", 4)],
             "post_check_onnx_graph": EG(
-                ["Loop", "Loop -> Slice"], search_functions=True
+                [("Loop -> Slice", {"counts": {"Loop": 2, "Slice": 1}})],
+                search_functions=True,
             ),
+        },
+        {
+            "testcase": "scan_grad_dce_filtered",
+            "callable": _scan_grad_dce_filtered,
+            "input_shapes": [(4,), (4,), (3, 4)],
+            "expected_output_shapes": [(4,)],
+            "post_check_onnx_graph": EG(["Loop"], search_functions=True),
         },
     ],
 )

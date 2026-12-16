@@ -171,21 +171,15 @@ def scan_arity(params: Any, total_invars: int) -> tuple[int, int, int]:
 
     ft_in = params.get("ft_in")
     if ft_in is not None:
-        # ``ft_in`` is a flat tree: iterating it yields leaves. A tuple of
-        # groups keeps the ``(consts, carry, xs)`` grouping on ``.elts``. The
-        # general pytree form (e.g. a transposed scan) keeps it only in its
-        # treedef, where a group can be nested, so count leaves per child.
-        # (``.tree`` is not read on tuples: it asserts for singleton groups.)
-        elts = getattr(ft_in, "elts", None)
-        if elts is not None:
-            counts = [len(group) for group in elts]
-        elif isinstance(ft_in, tuple):
-            counts = [len(group) for group in ft_in]
-        else:
-            counts = [child.num_leaves for child in ft_in.tree.children()]
-        if len(counts) != 3:
-            raise ValueError(f"Unexpected scan ft_in arity: {len(counts)}")
-        num_consts, num_carry, num_xs = counts
+        # ``ft_in`` is a flat tree: iterating it yields leaves. ``unpack()``
+        # splits it into the ``(consts, carry, xs)`` groups, as JAX's own scan
+        # rules do. That covers a tuple of groups, a pytree whose groups can be
+        # nested (a transposed scan), and a tree filtered by dead-code
+        # elimination; ``len`` of a group counts its leaves.
+        groups = ft_in.unpack()
+        if len(groups) != 3:
+            raise ValueError(f"Unexpected scan ft_in arity: {len(groups)}")
+        num_consts, num_carry, num_xs = (len(group) for group in groups)
     else:
         num_carry = int(params.get("num_carry", 0))
         num_consts = int(params.get("num_consts", 0) or 0)
