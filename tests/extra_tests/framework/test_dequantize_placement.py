@@ -50,6 +50,18 @@ def _dequantize(codes: np.ndarray, scale: Any, zero_point: Any) -> np.ndarray:
     return (difference * np.asarray(scale, np.float32)).astype(np.float32)
 
 
+def _constant_node(name: str, array: np.ndarray) -> ir.Node:
+    return ir.Node(
+        "",
+        "Constant",
+        [],
+        [ir.AttrTensor("value", ir.tensor(array))],
+        outputs=[
+            ir.val(name, dtype=ir.DataType.from_numpy(array.dtype), shape=array.shape)
+        ],
+    )
+
+
 class _Graph:
     """Build ``DequantizeLinear -> layout`` graphs with the production emitter."""
 
@@ -117,13 +129,15 @@ class _Graph:
         carried: str = "Identity",
         bias: np.ndarray | None = None,
         copied: bool = False,
+        operand_scale: np.ndarray | None = None,
     ) -> ir.Value:
         """Loop over ``sequence`` and stack ``sequence[i] @ operand``.
 
         ``carried`` is the operator that hands ``sequence`` to the next iteration.
         A ``bias`` makes the product a ``Gemm`` that adds it. With ``copied``,
         the body adds the product with an ``Identity`` of ``operand``, as for a
-        traced ``jnp.copy``.
+        traced ``jnp.copy``. With ``operand_scale``, ``operand`` holds INT8 codes
+        that the body dequantizes with one scale per column.
         """
         assert sequence.shape is not None and operand.shape is not None
         steps, rows = sequence.shape.numpy()[:2]
@@ -132,29 +146,35 @@ class _Graph:
         proceed = ir.val("proceed", dtype=ir.DataType.BOOL, shape=())
         # Only the rank, as for the loop state of a traced body.
         states = [
-            ir.val(f"{value.name}_state", dtype=_FLOAT, shape=[None] * len(value.shape))
+            ir.val(
+                f"{value.name}_state",
+                dtype=value.dtype,
+                shape=[None] * len(value.shape),
+            )
             for value in (sequence, operand)
         ]
+        weight, dequantized = states[1], []
+        if operand_scale is not None:
+            parameters = [
+                _constant_node("weight_scale", operand_scale),
+                _constant_node("weight_zero_point", np.zeros(columns, np.int8)),
+            ]
+            dequantize = ir.Node(
+                "",
+                "DequantizeLinear",
+                [weight, *(node.outputs[0] for node in parameters)],
+                [ir.AttrInt64("axis", 1)],
+                outputs=[ir.val("weight", dtype=_FLOAT)],
+            )
+            weight, dequantized = dequantize.outputs[0], [*parameters, dequantize]
         row = ir.Node(
             "", "Gather", [states[0], iteration], outputs=[ir.val("row", dtype=_FLOAT)]
         )
-        constants = (
-            []
-            if bias is None
-            else [
-                ir.Node(
-                    "",
-                    "Constant",
-                    [],
-                    [ir.AttrTensor("value", ir.tensor(bias))],
-                    outputs=[ir.val("bias", dtype=_FLOAT, shape=bias.shape)],
-                )
-            ]
-        )
+        constants = [] if bias is None else [_constant_node("bias", bias)]
         product = ir.Node(
             "",
             "Gemm" if constants else "MatMul",
-            [row.outputs[0], states[1], *(node.outputs[0] for node in constants)],
+            [row.outputs[0], weight, *(node.outputs[0] for node in constants)],
             outputs=[ir.val("product", dtype=_FLOAT, shape=(rows, columns))],
         )
         products = [product]
@@ -189,7 +209,7 @@ class _Graph:
         body = ir.Graph(
             [iteration, proceed, *states],
             [*(node.outputs[0] for node in handed_on), products[-1].outputs[0]],
-            nodes=[*constants, row, *products, *handed_on],
+            nodes=[*constants, *dequantized, row, *products, *handed_on],
             name="body",
         )
         results = self.builder.op_multi_out(
@@ -203,7 +223,7 @@ class _Graph:
             {"body": ir.AttrGraph("body", body)},
             outputs=[
                 ir.val("sequence_end", dtype=_FLOAT, shape=sequence.shape),
-                ir.val("operand_end", dtype=_FLOAT, shape=operand.shape),
+                ir.val("operand_end", dtype=operand.dtype, shape=operand.shape),
                 ir.val("products", dtype=_FLOAT, shape=(steps, rows, columns)),
             ],
         )
@@ -684,6 +704,37 @@ def test_weights_dequantized_before_a_loop_reach_an_integer_kernel_in_its_body(
     (fused_loop,) = [n for n in onnx.load(optimized).graph.node if n.op_type == "Loop"]
     (fused_body,) = [a.g for a in fused_loop.attribute if a.name == "body"]
     assert kernel in {node.op_type for node in fused_body.node}
+
+
+def test_codes_that_a_body_dequantizes_keep_their_shape_there(tmp_path: Path) -> None:
+    graph = _Graph()
+    sequence = graph.dequantized(
+        graph.input("a", _FLOAT, _SEQUENCE_SHAPE), _SCALE, _ZERO_POINT
+    )
+    codes = np.random.default_rng(7).integers(-64, 65, _OPERAND_SHAPE)
+    model = graph.model(
+        graph.scan_products(
+            sequence,
+            graph.constant("codes", codes.astype(np.int8)),
+            operand_scale=_KERNEL_SCALES,
+        )
+    )
+
+    optimize_graph(model)
+
+    # ONNX Runtime needs the shape of a kernel to run its product on integers.
+    assert _loop_body(model.graph).inputs[3].shape == ir.Shape(_OPERAND_SHAPE)
+    feeds = {"a": _values(5, _SEQUENCE_SHAPE)}
+    a = _dequantize(_quantize(feeds["a"], _SCALE, _ZERO_POINT), _SCALE, _ZERO_POINT)
+    expected = a @ (codes * _KERNEL_SCALES).astype(np.float32)
+    np.testing.assert_array_equal(_run(model, feeds)[0], expected)
+    optimized = tmp_path / "optimized.onnx"
+    np.testing.assert_allclose(
+        _run(model, feeds, optimized_path=optimized)[0], expected, rtol=1e-5
+    )
+    (fused_loop,) = [n for n in onnx.load(optimized).graph.node if n.op_type == "Loop"]
+    (fused_body,) = [a.g for a in fused_loop.attribute if a.name == "body"]
+    assert "MatMulIntegerToFloat" in {node.op_type for node in fused_body.node}
 
 
 def test_a_copy_of_the_weight_in_the_body_reads_the_dequantized_weight() -> None:

@@ -502,6 +502,37 @@ def test_products_of_a_loop_inside_a_mapped_body_run_on_integer_kernels(
     assert [node.op_type for node in inner_body.node].count("MatMulIntegerToFloat") == 1
 
 
+def test_a_kernel_dequantized_in_a_mapped_body_runs_on_integers_there(
+    tmp_path: Path,
+) -> None:
+    kernel = _halved(lignax.quantize(_random((8, 16)), presets.w8_per_channel))
+    quantizer = _activation(-3.0, 3.0)
+
+    def apply(kernel: Any, x: jax.Array) -> jax.Array:
+        return jax.lax.map(lambda rows: quantizer(rows) @ kernel.dequantize().T, x)
+
+    x = _random((3, 5, 16), seed=1)
+    with export_ops.lowering_context(mode="qdq"):
+        model = to_onnx(
+            jax.tree_util.Partial(apply, kernel),
+            [x],
+            state=[StateInput(kernel.values, name="kernel", overridable=False)],
+            input_names=["x"],
+        )
+
+    onnx.checker.check_model(model, full_check=True)
+    optimized = tmp_path / "optimized.onnx"
+    np.testing.assert_allclose(
+        _run(model, x, _ORT_LEVEL.ORT_ENABLE_ALL, optimized),
+        apply(kernel, x),
+        rtol=1e-5,
+        atol=1e-5,
+    )
+    (fused,) = [n for n in onnx.load(optimized).graph.node if n.op_type == "Loop"]
+    (body,) = [a.g for a in fused.attribute if a.name == "body"]
+    assert "QGemm" in {node.op_type for node in body.node}
+
+
 @pytest.mark.parametrize("use_bias", [True, False])
 def test_a_kernel_dequantized_before_a_mapped_body_runs_on_integers_there(
     use_bias: bool, tmp_path: Path

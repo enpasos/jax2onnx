@@ -66,7 +66,7 @@ def _operands(
     data, scale, *zero_point = map(ctx.require_value_for_var, eqn.invars)
     if zero_point:
         return data, scale, zero_point[0]
-    return data, scale, zero_point_like(ctx, scale, code_dtype)
+    return data, scale, zero_point_like(ctx, eqn.invars[1].aval.shape, code_dtype)
 
 
 @register_native_primitive(

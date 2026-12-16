@@ -624,6 +624,31 @@ def _quantizer_parameters_as_constants(loop: ir.Node) -> None:
             consumer.replace_input_with(index, constant.outputs[0])
 
 
+def _codes_keep_their_shape(loop: ir.Node) -> None:
+    """Give the codes that the body of ``loop`` dequantizes the shape they have outside.
+
+    The body reads the same tensor in every iteration, and ONNX Runtime needs
+    the shape of a kernel to run its product on integers.
+    """
+    body = loop.attributes["body"].as_graph()
+    for outer, state, carried, final in zip(
+        loop.inputs[2:], body.inputs[2:], body.outputs[1:], loop.outputs
+    ):
+        if (
+            outer is None
+            or outer.shape is None
+            or not outer.shape.is_static()
+            or not _is_loop_invariant(state, carried)
+        ):
+            continue
+        if any(
+            _is_standard(reader, _DEQUANTIZE) and index == 0
+            for reader, index in state.uses()
+        ):
+            for value in (state, carried, final):
+                value.shape = outer.shape
+
+
 def dequantize_in_loop_bodies(graph: ir.Graph) -> None:
     """Dequantize loop-invariant inputs inside the ``Loop`` bodies that read them.
 
@@ -640,6 +665,7 @@ def dequantize_in_loop_bodies(graph: ir.Graph) -> None:
         if not _is_loop(loop):
             continue
         _quantizer_parameters_as_constants(loop)
+        _codes_keep_their_shape(loop)
         body = loop.attributes["body"].as_graph()
         for position, (outer, state, carried) in enumerate(
             zip(loop.inputs[2:], body.inputs[2:], body.outputs[1:])

@@ -231,9 +231,7 @@ def test_zero_point_has_the_shape_of_the_scale_in_every_scope(
     ctx = IRContext(opset=21)
     if in_function:
         ctx = ctx.create_child_context(scope="function")
-    scale = ir.val("scale", dtype=_FLOAT, shape=[2, 3])
-
-    zero_point = zero_point_like(ctx, scale, ir.DataType.INT4)
+    zero_point = zero_point_like(ctx, (2, 3), ir.DataType.INT4)
 
     assert zero_point.dtype == ir.DataType.INT4
     assert zero_point.const_value is not None

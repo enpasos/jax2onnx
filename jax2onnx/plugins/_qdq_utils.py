@@ -19,6 +19,7 @@ its kernel.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Final
 
 import numpy as np
@@ -199,14 +200,17 @@ def dense_on_dequantized_kernel(
 
 
 def zero_point_like(
-    ctx: NativeLoweringContext, scale: ir.Value, code_dtype: ir.DataType
+    ctx: NativeLoweringContext, scale_shape: Sequence[int], code_dtype: ir.DataType
 ) -> ir.Value:
-    """Return the constant zero point of a symmetric quantization by ``scale``."""
-    if scale.shape is None:
-        raise ValueError(f"The shape of the scale {scale.name!r} is unknown")
+    """Return the constant zero point of a symmetric quantization.
+
+    ``scale_shape`` is the traced shape of the scale. The graph value of a scale
+    does not always record it: a loop body receives one that it closes over as
+    an input of unknown size.
+    """
     return ctx.builder.add_initializer_from_array(
         name=ctx.fresh_name("zero_point"),
-        array=np.zeros(scale.shape.numpy(), dtype=code_dtype.numpy()),
+        array=np.zeros(tuple(scale_shape), dtype=code_dtype.numpy()),
     )
 
 
