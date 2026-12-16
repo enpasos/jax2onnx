@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import dataclasses
 from pathlib import Path
 import subprocess
 import sys
@@ -32,6 +33,10 @@ _W4_PER_CHANNEL: Final[Any] = lignax.QSpec(
     ),
     range=lignax.absmax,
 )
+# ONNX Runtime's UINT8 x INT8 kernels overflow on x86 CPUs without VNNI. This
+# entry converts the INT8 kernels that are fixed in the file; it does nothing
+# on other CPUs.
+_EXACT_FIXED_KERNELS: Final[dict[str, str]] = {"session.x64quantprecision": "1"}
 
 
 def _random(shape: tuple[int, ...], seed: int = 0) -> jax.Array:
@@ -77,12 +82,12 @@ def _run(
     x: Any,
     level: Any = _ORT_LEVEL.ORT_DISABLE_ALL,
     optimized_path: Path | None = None,
-    session_config: dict[str, str] | None = None,
+    session_config: dict[str, str] = _EXACT_FIXED_KERNELS,
     **feeds: Any,
 ) -> np.ndarray:
     options = ort.SessionOptions()
     options.graph_optimization_level = level
-    for key, value in (session_config or {}).items():
+    for key, value in session_config.items():
         options.add_session_config_entry(key, value)
     if optimized_path is not None:
         options.optimized_model_filepath = str(optimized_path)
@@ -91,6 +96,30 @@ def _run(
     )
     result: np.ndarray = session.run(None, {"x": np.asarray(x), **feeds})[0]
     return result
+
+
+def _halved(kernel: Any) -> Any:
+    """Halve the INT8 codes of ``kernel``, which keeps them within 64.
+
+    ONNX Runtime cannot convert a kernel that reaches its product as an input.
+    Its kernels for x86 CPUs without VNNI overflow on larger codes only.
+    """
+    return dataclasses.replace(kernel, values=kernel.values // 2)
+
+
+def _unsigned(kernel: Any) -> Any:
+    """Store the INT8 codes of ``kernel`` as UINT8 with a zero point of 128."""
+    encoding = dataclasses.replace(
+        kernel.encoding,
+        format=lignax.IntFormat(bits=8, signed=False, narrow=False),
+        scales=(dataclasses.replace(kernel.encoding.scales[0], symmetric=False),),
+    )
+    return dataclasses.replace(
+        kernel,
+        values=(kernel.values.astype(jnp.int16) + 128).astype(jnp.uint8),
+        zero_point=jnp.full(kernel.scale.shape, 128, jnp.uint8),
+        encoding=encoding,
+    )
 
 
 def _op_counts(model: onnx.ModelProto) -> Counter[str]:
@@ -147,6 +176,8 @@ def test_equinox_linear_fuses_into_an_integer_kernel(
 ) -> None:
     linear = eqx.nn.Linear(16, 8, use_bias=use_bias, key=jax.random.key(0))
     kernel = lignax.quantize(linear.weight, presets.w8_per_channel)
+    if overridable:
+        kernel = _halved(kernel)
     quantizer = _activation(-3.0, 3.0)
 
     def apply(kernel: Any, x: jax.Array) -> jax.Array:
@@ -476,7 +507,7 @@ def test_a_kernel_dequantized_before_a_mapped_body_runs_on_integers_there(
     use_bias: bool, tmp_path: Path
 ) -> None:
     linear = eqx.nn.Linear(16, 8, use_bias=use_bias, key=jax.random.key(0))
-    kernel = lignax.quantize(linear.weight, presets.w8_per_channel)
+    kernel = _halved(lignax.quantize(linear.weight, presets.w8_per_channel))
     quantizer = _activation(-3.0, 3.0)
 
     def apply(kernel: Any, x: jax.Array) -> jax.Array:
@@ -505,6 +536,52 @@ def test_a_kernel_dequantized_before_a_mapped_body_runs_on_integers_there(
     (fused,) = [n for n in onnx.load(optimized).graph.node if n.op_type == "Loop"]
     (body,) = [a.g for a in fused.attribute if a.name == "body"]
     assert "QGemm" in {node.op_type for node in body.node}
+
+
+@pytest.mark.parametrize("position", ["fixed", "overridable", "loop body"])
+def test_unsigned_kernel_codes_need_no_session_setting(
+    position: str, tmp_path: Path
+) -> None:
+    signed = lignax.quantize(_random((8, 16)), presets.w8_per_channel)
+    kernel = _unsigned(signed)
+    quantizer = _activation(-3.0, 3.0)
+
+    def apply(kernel: Any, x: jax.Array) -> jax.Array:
+        weight = kernel.dequantize()
+        product = lambda rows: quantizer(rows) @ weight.T  # noqa: E731
+        return jax.lax.map(product, x) if position == "loop body" else product(x)
+
+    x = _random((3, 5, 16) if position == "loop body" else (5, 16), seed=1)
+    np.testing.assert_array_equal(apply(kernel, x), apply(signed, x))
+    with export_ops.lowering_context(mode="qdq"):
+        model = to_onnx(
+            jax.tree_util.Partial(apply, kernel),
+            [x],
+            state=[
+                StateInput(
+                    kernel.values, name="kernel", overridable=position == "overridable"
+                )
+            ],
+            input_names=["x"],
+        )
+
+    onnx.checker.check_model(model, full_check=True)
+    (codes,) = [item for item in model.graph.initializer if item.name == "kernel"]
+    assert codes.data_type == onnx.TensorProto.UINT8
+    optimized = tmp_path / "optimized.onnx"
+    feeds = {"kernel": np.asarray(kernel.values)} if position == "overridable" else {}
+    # UINT8 x UINT8 kernels are exact on every CPU.
+    np.testing.assert_allclose(
+        _run(model, x, _ORT_LEVEL.ORT_ENABLE_ALL, optimized, {}, **feeds),
+        apply(kernel, x),
+        rtol=1e-5,
+        atol=1e-5,
+    )
+    graph = onnx.load(optimized).graph
+    if position == "loop body":
+        (loop,) = [node for node in graph.node if node.op_type == "Loop"]
+        (graph,) = [a.g for a in loop.attribute if a.name == "body"]
+    assert "QGemm" in {node.op_type for node in graph.node}
 
 
 _FUNCTION_QUANTIZER: Final[Any] = _activation(-2.0, 2.0)

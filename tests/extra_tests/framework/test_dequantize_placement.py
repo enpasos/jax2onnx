@@ -622,7 +622,9 @@ def test_weights_dequantized_before_a_loop_reach_an_integer_kernel_in_its_body(
     sequence = graph.dequantized(
         graph.input("a", _FLOAT, _SEQUENCE_SHAPE), _SCALE, _ZERO_POINT
     )
-    codes = np.random.default_rng(7).integers(-127, 128, _OPERAND_SHAPE)
+    # ONNX Runtime's kernels for x86 CPUs without VNNI overflow on larger codes,
+    # and it cannot convert a kernel that the body receives as an input.
+    codes = np.random.default_rng(7).integers(-64, 65, _OPERAND_SHAPE)
     weight = graph.dequantized(
         graph.constant("codes", codes.astype(np.int8)),
         _KERNEL_SCALES,

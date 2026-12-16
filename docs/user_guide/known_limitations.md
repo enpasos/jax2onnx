@@ -238,6 +238,9 @@ only; no other engine has been tested.
   fails to load such a model. `Transpose`, `Reshape`, `Squeeze`, `Unsqueeze` and
   `Slice` would fail the same way, so the export applies them before the
   quantization instead. See [If the model does not load](quantization_qdq.md#if-the-model-does-not-load).
+* **INT8 weights on x86 CPUs without VNNI.** The integer kernels of ONNX
+  Runtime saturate there, so an optimized session returns other values than
+  JAX. See [x86 CPUs without VNNI](quantization_qdq.md#x86-cpus-without-vnni).
 * **4-bit weights with default optimizations.** ONNX Runtime turns a weight-only
   Q/DQ `MatMul` into `MatMulNBits` and then quantizes the activations as well,
   which changes results. Set `session.qdq_matmulnbits_accuracy_level` to `"0"`

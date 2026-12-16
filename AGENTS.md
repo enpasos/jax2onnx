@@ -100,6 +100,10 @@ Read the relevant guide before editing a subsystem:
   the dependency guide records the runtime failures behind the first rule.
   Lower a dequantized kernel with `dense_on_dequantized_kernel(...)`, and keep
   `QuantizeLinear` adjacent to its `DequantizeLinear` in graph rewrites.
+  Quantized tests must also pass on x86 CPUs without VNNI, where ONNX Runtime's
+  UINT8 × INT8 kernels saturate: keep an INT8 kernel that reaches its product
+  as a graph or loop input within ±64, and set `session.x64quantprecision` for
+  kernels that are fixed in the file.
 - **Construct fixtures deterministically.** Use constructor arguments such as
   `construct_and_call(MyModule, dtype=with_requested_dtype(), rngs=with_rng_seed(0))`.
   Each dtype variant must configure the callable. Keep fixed

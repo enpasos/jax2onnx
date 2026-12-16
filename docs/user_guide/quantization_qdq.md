@@ -110,6 +110,32 @@ Runtime quantizes the activations too, and results move away from JAX.
 [Q/DQ Graphs](known_limitations.md#qdq-graphs) lists the layers that reach
 integer kernels and the types without CPU kernels.
 
+If the two sessions differ by more than rounding on an x86 CPU, see the next
+section.
+
+## x86 CPUs without VNNI
+
+On x86 CPUs that have AVX2 or AVX-512 but not VNNI, the integer kernels of ONNX
+Runtime add products of UINT8 activations and INT8 weights in 16 bits, and large
+sums saturate. The file is valid and `ORT_DISABLE_ALL` returns the values of
+JAX, but an optimized session can be far off. On Linux,
+`grep -c vnni /proc/cpuinfo` prints `0` on such a CPU.
+
+ONNX Runtime has exact kernels for these CPUs, which a session entry selects.
+The entry has no effect on other CPUs:
+
+```python
+options = ort.SessionOptions()
+options.add_session_config_entry("session.x64quantprecision", "1")
+```
+
+ONNX Runtime then converts the INT8 kernels that are fixed in the file to
+UINT8. It cannot convert a kernel that reaches its product as an input: one
+exported with `overridable=True`, or one that a `lax.map` or `lax.scan` body
+closes over. A kernel whose codes are UINT8 with a zero point of 128 is
+multiplied exactly on every CPU, in each of these positions and without the
+entry.
+
 ## Other Quantization Libraries
 
 The node emission does not depend on lignax. To support another library that
