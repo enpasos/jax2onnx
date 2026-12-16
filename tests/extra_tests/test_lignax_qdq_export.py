@@ -163,8 +163,8 @@ def test_w8a8_matches_jax_and_fuses_into_an_integer_kernel(
 @pytest.mark.parametrize("use_bias", [True, False])
 @pytest.mark.parametrize(
     ("batch", "kernel_op"),
-    [((5,), "QGemm"), ((2, 5), "MatMulIntegerToFloat")],
-    ids=["matrix", "sequence"],
+    [((), "QGemm"), ((5,), "QGemm"), ((2, 5), "MatMulIntegerToFloat")],
+    ids=["vector", "matrix", "sequence"],
 )
 def test_equinox_linear_fuses_into_an_integer_kernel(
     batch: tuple[int, ...],
@@ -211,8 +211,8 @@ def test_equinox_linear_fuses_into_an_integer_kernel(
 @pytest.mark.parametrize("use_bias", [True, False])
 @pytest.mark.parametrize(
     ("batch", "kernel_op"),
-    [((5,), "QGemm"), ((2, 5), "MatMulIntegerToFloat")],
-    ids=["matrix", "sequence"],
+    [((), "QGemm"), ((5,), "QGemm"), ((2, 5), "MatMulIntegerToFloat")],
+    ids=["vector", "matrix", "sequence"],
 )
 def test_flax_linear_fuses_into_an_integer_kernel(
     batch: tuple[int, ...], kernel_op: str, use_bias: bool, tmp_path: Path

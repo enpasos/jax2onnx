@@ -153,9 +153,40 @@ def dense_on_dequantized_kernel(
     rewrites ``MatMul`` plus a vector bias into one. The bias is therefore added
     separately, with the rank of the activation. See "ONNX Runtime kernel gaps" in
     the dependency guide.
+
+    A vector is applied as a matrix of one row. ONNX Runtime does the same, but
+    with a ``Reshape`` below the quantized activation, which it then fails to
+    load from opset 21 (the same guide, on INT8 pairs before layout operators).
     """
     if x.shape is None:
         raise ValueError(f"The rank of the activation {x.name!r} is unknown")
+    if len(x.shape) == 1:
+        row = ctx.builder.op(
+            "Reshape",
+            [x, ctx.builder.const_i64(ctx.fresh_name("dense_row_shape"), [1, -1])],
+            output=ir.Value(
+                name=ctx.fresh_name("dense_row"),
+                type=x.type,
+                shape=ir.Shape([1, x.shape[0]]),
+            ),
+        )
+        result = dense_on_dequantized_kernel(
+            ctx,
+            row,
+            kernel,
+            bias,
+            kernel_is_out_in=kernel_is_out_in,
+            output=ir.Value(
+                name=ctx.fresh_name("dense_row_out"),
+                type=output.type,
+                shape=None if output.shape is None else ir.Shape([1, *output.shape]),
+            ),
+        )
+        return ctx.builder.op(
+            "Reshape",
+            [result, ctx.builder.const_i64(ctx.fresh_name("dense_out_shape"), [-1])],
+            output=output,
+        )
     rank = len(x.shape)
     product = (
         output

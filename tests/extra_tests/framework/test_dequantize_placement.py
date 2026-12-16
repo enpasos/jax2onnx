@@ -17,7 +17,11 @@ from jax2onnx.converter.dequantize_placement import (
 )
 from jax2onnx.converter.ir_context import IRContext
 from jax2onnx.converter.ir_optimizations import optimize_graph
-from jax2onnx.plugins._qdq_utils import dequantize_linear, quantize_linear
+from jax2onnx.plugins._qdq_utils import (
+    dense_on_dequantized_kernel,
+    dequantize_linear,
+    quantize_linear,
+)
 
 ort: Any = pytest.importorskip("onnxruntime")
 
@@ -573,6 +577,47 @@ def test_transposed_operand_reaches_an_integer_kernel_in_a_default_session(
     assert "MatMulIntegerToFloat" in {
         node.op_type for node in onnx.load(optimized).graph.node
     }
+
+
+@pytest.mark.parametrize("use_bias", [False, True])
+@pytest.mark.parametrize("opset", [20, 21])
+def test_dequantized_kernel_applies_to_a_quantized_vector_in_a_default_session(
+    use_bias: bool, opset: int, tmp_path: Path
+) -> None:
+    codes = np.array([[3, -5, 7, 2], [-60, 11, 0, 64], [1, 1, -1, -1]], np.int8)
+    kernel_scale, bias = np.float32([0.5, 0.25, 1.0]), np.float32([1.0, -2.0, 0.5])
+    graph = _Graph(opset)
+    x = graph.dequantized(graph.input("x", _FLOAT, (4,)), _SCALE, np.int8(0))
+    kernel = graph.dequantized(
+        graph.constant("codes", codes), kernel_scale, np.zeros(3, np.int8), axis=0
+    )
+    model = graph.model(
+        dense_on_dequantized_kernel(
+            graph.ctx,
+            x,
+            kernel,
+            graph.constant("bias", bias) if use_bias else None,
+            kernel_is_out_in=True,
+            output=ir.val("y", dtype=_FLOAT, shape=(3,)),
+        )
+    )
+
+    optimize_graph(model)
+
+    # From opset 21, ONNX Runtime 1.27 to 1.32 fails on a Reshape below an INT8
+    # pair, and it adds one itself when a vector reaches a MatMul.
+    assert _producer_types(model.graph, "QuantizeLinear") == ["Reshape"]
+    values = np.float32([1.3, -2.6, 0.7, 40.0])
+    activation = _dequantize(_quantize(values, _SCALE, np.int8(0)), _SCALE, np.int8(0))
+    expected = (codes * kernel_scale[:, None]).astype(np.float32) @ activation
+    if use_bias:
+        expected = expected + bias
+    np.testing.assert_array_equal(_run(model, {"x": values})[0], expected)
+    optimized = tmp_path / "optimized.onnx"
+    np.testing.assert_allclose(
+        _run(model, {"x": values}, optimized_path=optimized)[0], expected, rtol=1e-6
+    )
+    assert "QGemm" in {node.op_type for node in onnx.load(optimized).graph.node}
 
 
 _SEQUENCE_SHAPE: Final[tuple[int, ...]] = (3, 2, 8)
