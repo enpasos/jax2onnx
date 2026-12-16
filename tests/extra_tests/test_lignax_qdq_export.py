@@ -671,6 +671,38 @@ def test_onnx_function_body_holds_its_own_constants() -> None:
     np.testing.assert_allclose(_run(model, x), -_FUNCTION_QUANTIZER(x))
 
 
+_FUNCTION_KERNEL: Final[jax.Array] = _random((4, 3, 3, 3), seed=2)
+
+
+@onnx_function
+def _quantized_convolution_tokens(x: jax.Array) -> jax.Array:
+    y = jax.lax.conv_general_dilated(x, _FUNCTION_KERNEL, (1, 1), "SAME")
+    return _FUNCTION_QUANTIZER(y.transpose(0, 2, 3, 1).reshape(x.shape[0], -1, 4))
+
+
+def test_onnx_function_quantizes_a_convolution_before_its_layout_operators() -> None:
+    x = _random((2, 3, 6, 6), seed=3)
+
+    with export_ops.lowering_context(mode="qdq"):
+        model = to_onnx(
+            lambda x: -_quantized_convolution_tokens(x), [x], input_names=["x"]
+        )
+
+    # The scale and zero point of the Function are defined before their first use.
+    onnx.checker.check_model(model, full_check=True)
+    (function,) = model.functions
+    op_types = [node.op_type for node in function.node]
+    layout = op_types.index("Transpose")
+    assert "QuantizeLinear" in op_types[op_types.index("Conv") : layout]
+    for level in (_ORT_LEVEL.ORT_DISABLE_ALL, _ORT_LEVEL.ORT_ENABLE_ALL):
+        np.testing.assert_allclose(
+            _run(model, x, level),
+            -_quantized_convolution_tokens(x),
+            rtol=1e-5,
+            atol=1e-5,
+        )
+
+
 @pytest.mark.parametrize("preset", ["mxfp4", "mxfp8"])
 def test_microscaling_kernels_are_valid_onnx(preset: str) -> None:
     # ONNX Runtime has no kernels for these types; the checker runs in _export.

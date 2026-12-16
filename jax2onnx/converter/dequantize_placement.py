@@ -55,6 +55,7 @@ _CAST: Final = frozenset({"Cast"})
 _IDENTITY: Final = frozenset({"Identity"})
 _GEMM: Final = frozenset({"Gemm"})
 _CONV: Final = frozenset({"Conv"})
+_CONSTANT: Final = frozenset({"Constant"})
 # Code types that every version of the layout operators accepts.
 _CODE_DTYPES: Final = frozenset(
     {
@@ -323,6 +324,23 @@ def _quantize_next_to_convolution(quantize: ir.Node) -> None:
         value = source
     if first_layout is None or not _is_standard(producer, _CONV):
         return
+    # A Function holds the scale and zero point as Constant nodes, which the
+    # trace puts behind the layout operators. They move up with the pair.
+    position = {node: index for index, node in enumerate(graph)}
+    late_parameters = []
+    for parameter in quantize.inputs[1:]:
+        definition = None if parameter is None else parameter.producer()
+        if (
+            definition is None
+            or definition.graph is not graph
+            or position[definition] < position[producer]
+        ):
+            continue
+        if not _is_standard(definition, _CONSTANT):
+            return
+        if definition not in late_parameters:
+            late_parameters.append(definition)
+    graph.remove(late_parameters)
     codes = ir.Value(
         name=f"{value.name}_codes", type=quantize.outputs[0].type, shape=value.shape
     )
@@ -332,6 +350,7 @@ def _quantize_next_to_convolution(quantize: ir.Node) -> None:
     graph.insert_after(
         producer,
         [
+            *late_parameters,
             ir.Node(
                 "",
                 "QuantizeLinear",

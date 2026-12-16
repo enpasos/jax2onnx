@@ -69,8 +69,11 @@ def _constant_node(name: str, array: np.ndarray) -> ir.Node:
 class _Graph:
     """Build ``DequantizeLinear -> layout`` graphs with the production emitter."""
 
-    def __init__(self, opset: int = 21) -> None:
+    def __init__(self, opset: int = 21, *, in_function: bool = False) -> None:
         self.ctx = IRContext(opset=opset)
+        if in_function:
+            # Constants are then Constant nodes, placed where they are first used.
+            self.ctx = self.ctx.create_child_context(scope="function")
         self.builder = self.ctx.builder
 
     def input(self, name: str, dtype: ir.DataType, shape: tuple[int, ...]) -> ir.Value:
@@ -494,6 +497,33 @@ def test_convolution_result_is_quantized_before_its_layout_operators(
     )
     kernels = {node.op_type for node in onnx.load(optimized).graph.node}
     assert "QLinearConv" in kernels and "Conv" not in kernels
+
+
+def test_quantizer_constants_of_a_function_move_up_with_the_pair() -> None:
+    result_scale, zero_point = 0.75, np.uint8(128)
+    graph = _Graph(in_function=True)
+    kernel = graph.dequantized(
+        graph.constant("kernel", np.array([[[3]]], np.int8)), 0.5, np.int8(0)
+    )
+    convolved = graph.builder.op(
+        "Conv",
+        [graph.input("x", _FLOAT, _SHAPE), kernel],
+        output=ir.val("convolved", dtype=_FLOAT, shape=_SHAPE),
+    )
+    model = graph.model(
+        graph.dequantized(
+            graph.layout("Transpose", convolved, "moved"), result_scale, zero_point
+        )
+    )
+
+    move_dequantize_below_layout_ops(model.graph)
+
+    assert _producer_types(model.graph, "QuantizeLinear") == ["Conv", "Transpose"]
+    values = _values(7, _SHAPE)
+    codes = _quantize(values * np.float32(1.5), result_scale, zero_point)
+    expected = _dequantize(codes, result_scale, zero_point).transpose(2, 1, 0)
+    # The checker rejects a node that reads a constant defined after it.
+    np.testing.assert_array_equal(_run(model, {"x": values})[0], expected)
 
 
 def test_convolution_with_another_reader_keeps_its_float_result() -> None:
