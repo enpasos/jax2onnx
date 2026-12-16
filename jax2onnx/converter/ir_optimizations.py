@@ -2420,6 +2420,40 @@ def inline_dropout_training_mode_constants_ir(graph: ir.Graph) -> None:
 # ---------------- DCE ----------------
 
 
+def _remove_unused_nested_initializers(graph: ir.Graph | ir.Function) -> set[str]:
+    """Remove the initializers that nothing reads from the graphs nested in ``graph``.
+
+    ``RemoveUnusedNodesPass`` removes dead nodes at every depth, but unused
+    initializers only from the top graph. ONNX Runtime logs a warning for each
+    one that a body still holds when it loads the model.
+
+    Returns the names that ``graph`` and its nested graphs read, because a
+    nested graph can read a value of an enclosing graph by name.
+    """
+    read = {value.name for value in graph.outputs if value.name}
+    for node in graph:
+        read.update(v.name for v in node.inputs if v is not None and v.name)
+        for attr in node.attributes.values():
+            if attr.type is IRAttrType.GRAPH:
+                nested_graphs = [attr.as_graph()]
+            elif attr.type is IRAttrType.GRAPHS:
+                nested_graphs = list(attr.as_graphs())
+            else:
+                continue
+            for nested in nested_graphs:
+                nested_read = _remove_unused_nested_initializers(nested)
+                nested_inputs = frozenset(nested.inputs)
+                for name, initializer in list(nested.initializers.items()):
+                    if not (
+                        initializer.uses()
+                        or name in nested_read
+                        or initializer in nested_inputs
+                    ):
+                        del nested.initializers[name]
+                read |= nested_read
+    return read
+
+
 def remove_dead_nodes_ir(model: ir.Model) -> None:
     debug_metadata_flag = os.getenv("JAX2ONNX_ENABLE_STACKTRACE_METADATA", "")
     if debug_metadata_flag and debug_metadata_flag.strip().lower() not in (
@@ -2431,6 +2465,9 @@ def remove_dead_nodes_ir(model: ir.Model) -> None:
         # tooling (e.g. sandbox repros) can inspect unused nodes.
         return
     common_passes.RemoveUnusedNodesPass()(model)
+    _remove_unused_nested_initializers(model.graph)
+    for function in model.functions.values():
+        _remove_unused_nested_initializers(function)
 
 
 # ---------------- Targeted cleanup: orphan Transpose nodes ----------------

@@ -1139,3 +1139,83 @@ def test_loop_body_values_do_not_share_names_with_the_enclosing_graph():
     )
     # Three iterations add -x to x, and the parent adds |x|.
     np.testing.assert_array_equal(session.run(None, {"x": x})[0], -2.0 * x + abs(x))
+
+
+def test_loop_and_branch_bodies_keep_only_the_initializers_that_are_read():
+    ort = pytest.importorskip("onnxruntime")
+    helper, FLOAT = onnx.helper, onnx.TensorProto.FLOAT
+    two = np.full(2, 2.0, dtype=np.float32)
+    doubled = helper.make_graph(
+        [helper.make_node("Mul", ["moved", "scale"], ["doubled"])],
+        "doubled",
+        [],
+        [helper.make_tensor_value_info("doubled", FLOAT, [2])],
+        [onnx.numpy_helper.from_array(two, "unread_in_branch")],
+    )
+    unchanged = helper.make_graph(
+        [helper.make_node("Identity", ["moved"], ["unchanged"])],
+        "unchanged",
+        [],
+        [helper.make_tensor_value_info("unchanged", FLOAT, [2])],
+    )
+    # "offset" is read by a node of the body, "scale" only by a branch below it.
+    body = helper.make_graph(
+        [
+            helper.make_node("Identity", ["proceed"], ["proceed_out"]),
+            helper.make_node("Add", ["carried", "offset"], ["moved"]),
+            helper.make_node(
+                "If", ["double"], ["picked"], then_branch=doubled, else_branch=unchanged
+            ),
+            helper.make_node("Identity", ["picked"], ["carried_out"]),
+        ],
+        "body",
+        [
+            helper.make_tensor_value_info("iteration", onnx.TensorProto.INT64, []),
+            helper.make_tensor_value_info("proceed", onnx.TensorProto.BOOL, []),
+            helper.make_tensor_value_info("carried", FLOAT, [2]),
+        ],
+        [
+            helper.make_tensor_value_info("proceed_out", onnx.TensorProto.BOOL, []),
+            helper.make_tensor_value_info("carried_out", FLOAT, [2]),
+        ],
+        [
+            onnx.numpy_helper.from_array(np.ones(2, dtype=np.float32), "offset"),
+            onnx.numpy_helper.from_array(two, "scale"),
+            helper.make_tensor("double", onnx.TensorProto.BOOL, [], [True]),
+            onnx.numpy_helper.from_array(two, "unread_in_body"),
+        ],
+    )
+    graph = helper.make_graph(
+        [helper.make_node("Loop", ["trips", "start", "x"], ["y"], body=body)],
+        "enclosing",
+        [helper.make_tensor_value_info("x", FLOAT, [2])],
+        [helper.make_tensor_value_info("y", FLOAT, [2])],
+        [
+            helper.make_tensor("trips", onnx.TensorProto.INT64, [], [3]),
+            helper.make_tensor("start", onnx.TensorProto.BOOL, [], [True]),
+        ],
+    )
+    proto = helper.make_model(
+        graph, opset_imports=[helper.make_opsetid("", 21)], ir_version=10
+    )
+    onnx.checker.check_model(proto, full_check=True)
+
+    optimized = serde.serialize_model(optimize_graph(serde.deserialize_model(proto)))
+
+    onnx.checker.check_model(optimized, full_check=True)
+    (loop,) = [node for node in optimized.graph.node if node.op_type == "Loop"]
+    (optimized_body,) = [attr.g for attr in loop.attribute if attr.name == "body"]
+    (branch,) = [node for node in optimized_body.node if node.op_type == "If"]
+    branches = {attr.name: attr.g for attr in branch.attribute}
+    assert {tensor.name for tensor in optimized_body.initializer} == {
+        "offset",
+        "scale",
+        "double",
+    }
+    assert not branches["then_branch"].initializer
+    x = np.array([1.0, -2.0], dtype=np.float32)
+    session = ort.InferenceSession(
+        optimized.SerializeToString(), providers=["CPUExecutionProvider"]
+    )
+    # Each of the three iterations adds one and doubles: 2 * (2 * (2 * (x + 1) + 1) + 1).
+    np.testing.assert_array_equal(session.run(None, {"x": x})[0], 8.0 * x + 14.0)

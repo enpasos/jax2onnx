@@ -118,6 +118,10 @@ inspect how it works and upgrade without surprises.
   layer and one in the surrounding model could both produce a `val_<n>` with
   the same number. ONNX Runtime rejected such a model as not being in SSA
   form. Body values are now renamed when an enclosing graph uses their name.
+* **Loop bodies no longer keep unused constants.** Lowerings left scalar
+  initializers that nothing reads in `Loop` and `If` bodies, and ONNX Runtime
+  logged a warning for each one when it loaded the model. They are now
+  removed, as they already were from the main graph.
 
 #### Key-faithful samplers at the default opset
 

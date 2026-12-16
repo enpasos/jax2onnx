@@ -192,7 +192,7 @@ belongs to the [canonical plugin example](../plugin_system.md#primitive-plugins)
 | `propagate_elementwise_shapes` | graph + functions | Propagate known shape metadata through elementwise operators. |
 | `propagate_unary_shapes` | graph + functions | Propagate known shape metadata through unary operators. |
 | `remove_redundant_casts_after_propagation` | graph + functions | Re-run cast cleanup after shape/dtype propagation may have exposed new no-op casts. |
-| `remove_dead_nodes` | model | Remove nodes that are unreachable from graph outputs. |
+| `remove_dead_nodes` | model | Remove nodes that are unreachable from graph outputs, and initializers that nothing reads, in `Loop`, `Scan` and `If` bodies too. |
 | `remove_orphan_transposes` | graph + functions | Remove layout transposes whose outputs no longer feed live consumers. |
 | `prune_unused_graph_inputs` | graph only | Remove unused top-level graph inputs while preserving ONNX Function signatures. |
 | `separate_nested_value_names` | graph + functions + nested graphs | Rename a value of a `Loop`, `Scan` or `If` body whose name an enclosing graph also defines, wherever that definition is; see [names shared with a body](../../about/dependencies.md#names-shared-between-a-body-and-its-enclosing-graph). Runs last so that it covers values the other passes create. |
