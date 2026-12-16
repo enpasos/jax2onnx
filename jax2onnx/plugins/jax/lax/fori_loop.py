@@ -27,8 +27,8 @@ from jax2onnx.plugins.jax.lax._control_flow_utils import (
     relax_value_to_rank_only,
 )
 from jax2onnx.plugins.jax.lax._index_utils import _scalar_i64
-from jax2onnx._compat.jax import ClosedJaxpr, Jaxpr, Primitive, jaxpr_as_fun
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
+from jax2onnx._compat.jax import ClosedJaxpr, Jaxpr, Primitive, ad, jaxpr_as_fun
+from jax2onnx.plugins.jax._autodiff_utils import register_jvp_rule
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     construct_and_call,
@@ -94,6 +94,31 @@ def _fori_loop_nested_grad(w: Any, x: Any) -> Any:
         return jnp.sum(jax.lax.fori_loop(0, 3, outer, x_in))
 
     return jax.grad(loss, argnums=(0, 1))(w, x)
+
+
+def _fori_loop_int_operands_loss(w: Any, x: Any) -> Any:
+    # A boolean mask, an index array and an integer counter enter the loop as
+    # non-scalar integer or boolean operands, which have no float tangent.
+    mask = jnp.arange(3) % 2 == 0
+    order = jnp.array([2, 0, 1])
+
+    def body(i: Any, carry: tuple[Any, Any]) -> tuple[Any, Any]:
+        value, counts = carry
+        value = jnp.where(mask, jnp.sin(value * w), value[order] * 0.5)
+        return value, counts + i
+
+    value, counts = jax.lax.fori_loop(0, 3, body, (x, jnp.zeros((3,), dtype=jnp.int32)))
+    return jnp.sum(value) + jnp.sum(counts).astype(value.dtype)
+
+
+def _fori_loop_grad_int_operands(w: Any, x: Any) -> Any:
+    return jax.grad(_fori_loop_int_operands_loss, argnums=(0, 1))(w, x)
+
+
+def _fori_loop_jvp_int_operands(w: Any, x: Any) -> Any:
+    return jax.jvp(
+        lambda x_in: _fori_loop_int_operands_loss(w, x_in), (x,), (jnp.ones_like(x),)
+    )
 
 
 def _build_body_graph(
@@ -285,21 +310,45 @@ def _build_body_graph(
             "input_shapes": [(3,), (3,), (3,)],
             "expected_output_shapes": [(3,), (3,), (3,)],
             # Forward Loop stacks the carries; the reverse Loop back-propagates.
-            "post_check_onnx_graph": EG(["Loop", "Loop"], search_functions=True),
+            "post_check_onnx_graph": EG(
+                [("Loop", {"counts": {"Loop": 2}})], search_functions=True
+            ),
         },
         {
             "testcase": "fori_loop_jvp",
             "callable": _fori_loop_jvp,
             "input_shapes": [(3,), (3,), (3,)],
             "expected_output_shapes": [(), ()],
-            "post_check_onnx_graph": EG(["Loop"], search_functions=True),
+            "post_check_onnx_graph": EG(
+                [("Loop", {"counts": {"Loop": 1}})], search_functions=True
+            ),
         },
         {
             "testcase": "fori_loop_nested_grad",
             "callable": _fori_loop_nested_grad,
             "input_shapes": [(3,), (3,)],
             "expected_output_shapes": [(3,), (3,)],
-            "post_check_onnx_graph": EG(["Loop", "Loop"], search_functions=True),
+            "post_check_onnx_graph": EG(
+                [("Loop", {"counts": {"Loop": 2}})], search_functions=True
+            ),
+        },
+        {
+            "testcase": "fori_loop_grad_int_operands",
+            "callable": _fori_loop_grad_int_operands,
+            "input_shapes": [(3,), (3,)],
+            "expected_output_shapes": [(3,), (3,)],
+            "post_check_onnx_graph": EG(
+                [("Loop", {"counts": {"Loop": 2}})], search_functions=True
+            ),
+        },
+        {
+            "testcase": "fori_loop_jvp_int_operands",
+            "callable": _fori_loop_jvp_int_operands,
+            "input_shapes": [(3,), (3,)],
+            "expected_output_shapes": [(), ()],
+            "post_check_onnx_graph": EG(
+                [("Loop", {"counts": {"Loop": 1}})], search_functions=True
+            ),
         },
         {
             "testcase": "fori_loop_zero_trip_grad",
@@ -466,9 +515,61 @@ def _fori_loop_as_scan(
     return list(final_state)
 
 
+def _is_inexact(value: Any) -> bool:
+    return bool(jax.dtypes.issubdtype(jax.typeof(value).dtype, np.inexact))
+
+
+def _fori_loop_jvp_rule(
+    primals: Sequence[Any], tangents: Sequence[Any], **params: Any
+) -> tuple[list[Any], list[Any]]:
+    """Differentiate a ``lax.fori_loop`` primitive through its scan form.
+
+    Only floating operands with a nonzero tangent are differentiated. Integer
+    and boolean operands, such as masks, index arrays and counters, stay
+    primal, and integer or boolean results get symbolic zero tangents. A
+    materialized ``float0`` tangent would stage an equation that has no ONNX
+    type.
+    """
+
+    active = [
+        _is_inexact(primal) and not isinstance(tangent, ad.Zero)
+        for primal, tangent in zip(primals, tangents)
+    ]
+    # The results are the loop state, so they share the state operands' dtypes.
+    inexact_results = [
+        _is_inexact(primal) for primal in primals[params["num_consts"] :]
+    ]
+
+    def run(*active_args: Any) -> tuple[list[Any], list[Any]]:
+        active_iter = iter(active_args)
+        args = [next(active_iter) if a else p for p, a in zip(primals, active)]
+        results = _fori_loop_as_scan(*args, **params)
+        differentiable = [r for r, f in zip(results, inexact_results) if f]
+        others = [r for r, f in zip(results, inexact_results) if not f]
+        return differentiable, others
+
+    differentiable, result_tangents, others = jax.jvp(
+        run,
+        [p for p, a in zip(primals, active) if a],
+        [t for t, a in zip(tangents, active) if a],
+        has_aux=True,
+    )
+    differentiable_iter = iter(zip(differentiable, result_tangents))
+    others_iter = iter(others)
+    results: list[Any] = []
+    out_tangents: list[Any] = []
+    for is_inexact in inexact_results:
+        if is_inexact:
+            result, tangent = next(differentiable_iter)
+        else:
+            result = next(others_iter)
+            tangent = ad.Zero(jax.typeof(result).to_tangent_aval())
+        results.append(result)
+        out_tangents.append(tangent)
+    return results, out_tangents
+
+
 # Forward and reverse mode both go through the scan form above, so no
 # transpose rule is needed; a fori_loop that is not differentiated still
 # lowers to its own fixed-trip Loop.
-register_jvp_via_jax_jvp(
-    ForiLoopPlugin._PRIM, _fori_loop_as_scan, register_transpose=False
-)
+register_jvp_rule(ForiLoopPlugin._PRIM, _fori_loop_jvp_rule, register_transpose=False)

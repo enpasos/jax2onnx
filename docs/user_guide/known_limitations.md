@@ -578,7 +578,8 @@ attempt to preserve JAX training loops, optimizer state, automatic
 differentiation behavior, or Python-side training control flow. A gradient
 that the exported function computes itself, for example with `jax.grad`, is
 traced like any other computation. This includes gradients through `lax.scan`
-and `lax.fori_loop`. `lax.while_loop` has no reverse-mode rule in JAX either.
+and `lax.fori_loop`. Reverse-mode gradients through `lax.while_loop` are not
+available, because JAX does not support them either.
 
 ## Coverage Pages
 
