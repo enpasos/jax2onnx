@@ -67,6 +67,12 @@ inspect how it works and upgrade without surprises.
   `"hncd,phd->hncp"`, is a `MatMul` too, whichever operand carries the mapped
   axes. `eqx.nn.Linear` and Flax
   `nnx.Linear` add their bias separately when their kernel is quantized.
+* **`jnp.einsum` computes in its `preferred_element_type`.** Outside
+  `jax.vmap`, the export ignored the argument and returned the type of the
+  operands. An einsum that requests another type is now decomposed as in JAX,
+  so its products reach `lax.dot_general` with that type: INT8 operands
+  accumulate in INT32 through `MatMulInteger`, and FP16 operands are widened
+  before an FP32 product.
 * **Quantized activations stay next to the operator that uses them.** A new
   optimizer pass applies `Transpose`, `Reshape`, `Squeeze`, `Unsqueeze`,
   `Slice` and `Gather` before a `QuantizeLinear` → `DequantizeLinear` pair

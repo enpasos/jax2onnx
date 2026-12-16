@@ -361,6 +361,61 @@ def _expand_broadcasted_einsum_inputs(
             ),
         },
         {
+            "testcase": "einsum_accumulates_int8_in_int32",
+            "callable": lambda q, k: jnp.einsum(
+                "ij,jk->ik", q, k, preferred_element_type=np.int32
+            ),
+            "input_values": [
+                np.array([[-128, 127], [1, -1]], dtype=np.int8),
+                np.array([[127, -128], [-1, 1]], dtype=np.int8),
+            ],
+            "expected_output_dtypes": [np.int32],
+            "post_check_onnx_graph": EG(["MatMulInteger:2x2"], no_unused_inputs=True),
+        },
+        {
+            "testcase": "einsum_float16_operands_in_float32",
+            "callable": lambda q, k: jnp.einsum(
+                "bij,bjk->bik", q, k, preferred_element_type=np.float32
+            ),
+            "input_values": [
+                np.linspace(-2.0, 2.0, 24, dtype=np.float16).reshape(2, 3, 4),
+                np.linspace(-1.0, 3.0, 40, dtype=np.float16).reshape(2, 4, 5),
+            ],
+            "expected_output_dtypes": [np.float32],
+            "post_check_onnx_graph": EG(["MatMul:2x3x5"], no_unused_inputs=True),
+        },
+        {
+            "testcase": "einsum_requested_type_of_its_operands_stays_einsum",
+            "callable": lambda a, b, c: jnp.einsum(
+                "ij,jk,kl->il", a, b, c, preferred_element_type=np.float32
+            ),
+            "input_values": [
+                np.linspace(-1.0, 1.0, 6, dtype=np.float32).reshape(2, 3),
+                np.linspace(-2.0, 2.0, 12, dtype=np.float32).reshape(3, 4),
+                np.linspace(0.5, 3.0, 20, dtype=np.float32).reshape(4, 5),
+            ],
+            "expected_output_dtypes": [np.float32],
+            "run_only_f32_variant": True,
+            "post_check_onnx_graph": EG(["Einsum:2x5"], no_unused_inputs=True),
+        },
+        {
+            "testcase": "einsum_vmap_accumulates_int8_in_int32",
+            "callable": lambda q, k: jax.vmap(
+                lambda rows: jnp.einsum(
+                    "ij,jk->ik", rows, k, preferred_element_type=np.int32
+                )
+            )(q),
+            "input_values": [
+                np.array([[[-128, 127], [1, -1]]] * 3, dtype=np.int8),
+                np.array([[127, -128], [-1, 1]], dtype=np.int8),
+            ],
+            "expected_output_dtypes": [np.int32],
+            "post_check_onnx_graph": EG(
+                ["Reshape:6x2 -> MatMulInteger:6x2 -> Reshape:3x2x2"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
             "testcase": "einsum_vmap_unbatched_keys",
             "callable": lambda q, k: jax.vmap(
                 lambda rows: jnp.einsum("hmd,hnd->hmn", rows, k)
@@ -666,12 +721,7 @@ class JnpEinsumPlugin(PrimitiveLeafPlugin):
             "out_sharding",
         }
         # Allow out_sharding for compatibility, but ignore sharding hints during export.
-        bindable_kwargs = {
-            "precision",
-            "optimize",
-            "preferred_element_type",
-            "_dot_general",
-        }
+        bindable_kwargs = {"precision", "optimize", "_dot_general"}
 
         def _make_value(
             orig: Callable[..., jax.Array] | None,
@@ -691,13 +741,22 @@ class JnpEinsumPlugin(PrimitiveLeafPlugin):
                         f"Unsupported kwargs for jnp.einsum: {tuple(sorted(unknown))}"
                     )
 
-                bind_kwargs = {"equation": str(equation)}
-                for key in bindable_kwargs:
-                    value = kwargs.get(key, None)
-                    if value is not None:
-                        bind_kwargs[key] = value
-
-                return cls._PRIM.bind(*operands, **bind_kwargs)
+                given = {
+                    key: kwargs[key]
+                    for key in bindable_kwargs
+                    if kwargs.get(key) is not None
+                }
+                requested = kwargs.get("preferred_element_type")
+                if requested is not None and jnp.result_type(
+                    requested
+                ) != jnp.result_type(*operands):
+                    # The Einsum lowering computes in the type of its operands.
+                    # JAX's decomposition reaches dot_general, which
+                    # accumulates in the requested type.
+                    return orig(
+                        equation, *operands, preferred_element_type=requested, **given
+                    )
+                return cls._PRIM.bind(*operands, equation=str(equation), **given)
 
             return _patched
 
