@@ -58,7 +58,8 @@ def lower_batched_matmul(
 
     The result has the axis order of ``dot_general``: batch axes, free lhs axes,
     then the free rhs axis. Returns None when the rhs does not have exactly one
-    free axis or the lhs has none.
+    free axis or the lhs has none, and when several free lhs axes cannot be
+    lowered: in bfloat16, and beside batch axes below opset 13.
     """
     lhs_free_axes = [
         axis
@@ -71,6 +72,12 @@ def lower_batched_matmul(
         if axis not in rhs_batch and axis != rhs_contract_axis
     ]
     if not lhs_free_axes or len(rhs_free_axes) != 1:
+        return None
+    # ONNX Runtime has no bfloat16 MatMul, and the Unsqueeze that aligns the
+    # batch axes takes its axes as an input from opset 13 only. Einsum covers both.
+    if len(lhs_free_axes) > 1 and (
+        dtype == ir.DataType.BFLOAT16 or (lhs_batch and ctx.builder.opset < 13)
+    ):
         return None
 
     def _transpose_if_needed(
@@ -282,6 +289,20 @@ def lower_batched_matmul(
                 ["Transpose:Bx5x6 -> Unsqueeze:Bx1x5x6 -> MatMul:Bx3x4x6"],
                 symbols={"B": None},
                 must_absent=["Einsum"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "dot_batched_matrices_on_last_axis_opset12",
+            "callable": lambda x, y: jax.lax.dot_general(
+                x, y, (((3,), (2,)), ((0,), (0,)))
+            ),
+            "input_shapes": [("B", 3, 4, 5), ("B", 6, 5)],
+            "opset_version": 12,
+            "post_check_onnx_graph": EG(
+                ["Einsum:Bx3x4x6"],
+                symbols={"B": None},
+                must_absent=["Unsqueeze"],
                 no_unused_inputs=True,
             ),
         },
