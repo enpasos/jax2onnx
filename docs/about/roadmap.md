@@ -69,6 +69,22 @@ inspect how it works and upgrade without surprises.
   `jnp.zeros((2 * x.shape[0], 3))` or `x.shape[0] + 1` now export, including
   inside loop bodies and `@onnx_function`.
 
+#### Export gradients through loops
+
+* **`lax.scan(..., reverse=True)` exports.** It becomes a forward ONNX
+  `Loop` whose step `k` reads `xs[T - 1 - k]`. The stacked outputs are then
+  reversed, so a symbolic scan length such as `B` is kept. The export had
+  raised `NotImplementedError`. JAX emits a reverse scan for the gradient
+  of every `lax.scan`, so a function that calls `jax.grad` or `jax.vjp`
+  through a scan now exports too.
+* **`jax.grad`, `jax.jvp` and `jax.hessian` through `lax.fori_loop`.** These
+  had raised `Differentiation rule for 'lax.fori_loop' not implemented`.
+  When it is differentiated, the loop is now traced as a `lax.scan` that
+  carries the loop index. The gradient becomes two `Loop`s. The first
+  stacks each step's residuals. The second runs backwards through them and
+  accumulates the gradients of values the loop body closes over. A loop
+  that is not differentiated exports as before.
+
 #### Key-faithful samplers at the default opset
 
 * **Threefry samplers no longer need opset 26.** With

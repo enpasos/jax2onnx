@@ -17,7 +17,7 @@ try:  # JAX 0.10+ exposes this through jax.errors.
 except ImportError:  # pragma: no cover - compatibility with older JAX versions
     from jax.core import InconclusiveDimensionOperation
 from jax.extend import core as jax_core_ext
-from jax.extend.core import ClosedJaxpr, Jaxpr, JaxprEqn, Primitive
+from jax.extend.core import ClosedJaxpr, Jaxpr, JaxprEqn, Primitive, jaxpr_as_fun
 from jax.interpreters import ad, batching
 
 try:
@@ -171,12 +171,21 @@ def scan_arity(params: Any, total_invars: int) -> tuple[int, int, int]:
 
     ft_in = params.get("ft_in")
     if ft_in is not None:
-        # ``ft_in`` is a flat tree: iterating it yields leaves, so the
-        # ``(consts, carry, xs)`` grouping lives on ``.elts``.
-        groups = getattr(ft_in, "elts", ft_in)
-        if len(groups) != 3:
-            raise ValueError(f"Unexpected scan ft_in arity: {len(groups)}")
-        num_consts, num_carry, num_xs = (len(group) for group in groups)
+        # ``ft_in`` is a flat tree: iterating it yields leaves. A tuple of
+        # groups keeps the ``(consts, carry, xs)`` grouping on ``.elts``. The
+        # general pytree form (e.g. a transposed scan) keeps it only in its
+        # treedef, where a group can be nested, so count leaves per child.
+        # (``.tree`` is not read on tuples: it asserts for singleton groups.)
+        elts = getattr(ft_in, "elts", None)
+        if elts is not None:
+            counts = [len(group) for group in elts]
+        elif isinstance(ft_in, tuple):
+            counts = [len(group) for group in ft_in]
+        else:
+            counts = [child.num_leaves for child in ft_in.tree.children()]
+        if len(counts) != 3:
+            raise ValueError(f"Unexpected scan ft_in arity: {len(counts)}")
+        num_consts, num_carry, num_xs = counts
     else:
         num_carry = int(params.get("num_carry", 0))
         num_consts = int(params.get("num_consts", 0) or 0)
@@ -312,6 +321,7 @@ __all__ = [
     "fresh_var_like",
     "jax_core",
     "jax_core_ext",
+    "jaxpr_as_fun",
     "new_jaxpr_eqn",
     "polynomial_decomposition",
     "preserve_precision_globals",
