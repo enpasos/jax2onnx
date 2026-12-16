@@ -116,11 +116,14 @@ class _Graph:
         *,
         carried: str = "Identity",
         bias: np.ndarray | None = None,
+        copied: bool = False,
     ) -> ir.Value:
         """Loop over ``sequence`` and stack ``sequence[i] @ operand``.
 
         ``carried`` is the operator that hands ``sequence`` to the next iteration.
-        A ``bias`` makes the product a ``Gemm`` that adds it.
+        A ``bias`` makes the product a ``Gemm`` that adds it. With ``copied``,
+        the body adds the product with an ``Identity`` of ``operand``, as for a
+        traced ``jnp.copy``.
         """
         assert sequence.shape is not None and operand.shape is not None
         steps, rows = sequence.shape.numpy()[:2]
@@ -154,6 +157,24 @@ class _Graph:
             [row.outputs[0], states[1], *(node.outputs[0] for node in constants)],
             outputs=[ir.val("product", dtype=_FLOAT, shape=(rows, columns))],
         )
+        products = [product]
+        if copied:
+            copy = ir.Node(
+                "", "Identity", [states[1]], outputs=[ir.val("copy", dtype=_FLOAT)]
+            )
+            second = ir.Node(
+                "",
+                "MatMul",
+                [row.outputs[0], copy.outputs[0]],
+                outputs=[ir.val("second", dtype=_FLOAT, shape=(rows, columns))],
+            )
+            total = ir.Node(
+                "",
+                "Add",
+                [product.outputs[0], second.outputs[0]],
+                outputs=[ir.val("total", dtype=_FLOAT, shape=(rows, columns))],
+            )
+            products += [copy, second, total]
         handed_on = [
             ir.Node(
                 "",
@@ -167,8 +188,8 @@ class _Graph:
         ]
         body = ir.Graph(
             [iteration, proceed, *states],
-            [*(node.outputs[0] for node in handed_on), product.outputs[0]],
-            nodes=[*constants, row, product, *handed_on],
+            [*(node.outputs[0] for node in handed_on), products[-1].outputs[0]],
+            nodes=[*constants, row, *products, *handed_on],
             name="body",
         )
         results = self.builder.op_multi_out(
@@ -663,6 +684,33 @@ def test_weights_dequantized_before_a_loop_reach_an_integer_kernel_in_its_body(
     (fused_loop,) = [n for n in onnx.load(optimized).graph.node if n.op_type == "Loop"]
     (fused_body,) = [a.g for a in fused_loop.attribute if a.name == "body"]
     assert kernel in {node.op_type for node in fused_body.node}
+
+
+def test_a_copy_of_the_weight_in_the_body_reads_the_dequantized_weight() -> None:
+    graph = _Graph()
+    sequence = graph.dequantized(
+        graph.input("a", _FLOAT, _SEQUENCE_SHAPE), _SCALE, _ZERO_POINT
+    )
+    codes = np.random.default_rng(7).integers(-64, 65, _OPERAND_SHAPE)
+    weight = graph.dequantized(
+        graph.constant("codes", codes.astype(np.int8)),
+        _KERNEL_SCALES,
+        np.zeros(4, np.int8),
+        axis=1,
+    )
+    model = graph.model(graph.scan_products(sequence, weight, copied=True))
+
+    optimize_graph(model)
+
+    body = _loop_body(model.graph)
+    assert body.inputs[3].dtype == ir.DataType.INT8
+    # The node that hands the codes on is their only other reader.
+    readers = sorted(node.op_type for node in body.inputs[3].consumers())
+    assert readers == ["DequantizeLinear", "Identity"]
+    feeds = {"a": _values(5, _SEQUENCE_SHAPE)}
+    a = _dequantize(_quantize(feeds["a"], _SCALE, _ZERO_POINT), _SCALE, _ZERO_POINT)
+    expected = 2 * (a @ (codes * _KERNEL_SCALES).astype(np.float32))
+    np.testing.assert_array_equal(_run(model, feeds)[0], expected)
 
 
 def test_a_weight_that_the_graph_returns_from_its_loop_stays_a_float() -> None:

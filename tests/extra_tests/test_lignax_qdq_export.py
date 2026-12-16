@@ -538,6 +538,40 @@ def test_a_kernel_dequantized_before_a_mapped_body_runs_on_integers_there(
     assert "QGemm" in {node.op_type for node in body.node}
 
 
+def test_a_mapped_body_also_reads_the_dequantized_kernel_through_a_copy(
+    tmp_path: Path,
+) -> None:
+    kernel = _halved(lignax.quantize(_random((8, 16)), presets.w8_per_channel))
+    quantizer = _activation(-3.0, 3.0)
+
+    def apply(kernel: Any, x: jax.Array) -> jax.Array:
+        weight = kernel.dequantize()
+        return jax.lax.map(
+            lambda rows: quantizer(rows) @ weight.T + jnp.copy(weight)[0, :8], x
+        )
+
+    x = _random((3, 5, 16), seed=1)
+    with export_ops.lowering_context(mode="qdq"):
+        model = to_onnx(
+            jax.tree_util.Partial(apply, kernel),
+            [x],
+            state=[StateInput(kernel.values, name="kernel", overridable=False)],
+            input_names=["x"],
+        )
+
+    onnx.checker.check_model(model, full_check=True)
+    optimized = tmp_path / "optimized.onnx"
+    np.testing.assert_allclose(
+        _run(model, x, _ORT_LEVEL.ORT_ENABLE_ALL, optimized),
+        apply(kernel, x),
+        rtol=1e-5,
+        atol=1e-5,
+    )
+    (fused,) = [n for n in onnx.load(optimized).graph.node if n.op_type == "Loop"]
+    (body,) = [a.g for a in fused.attribute if a.name == "body"]
+    assert "QGemm" in {node.op_type for node in body.node}
+
+
 @pytest.mark.parametrize("position", ["fixed", "overridable", "loop body"])
 def test_unsigned_kernel_codes_need_no_session_setting(
     position: str, tmp_path: Path

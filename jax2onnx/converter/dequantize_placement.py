@@ -371,6 +371,16 @@ def _is_loop_invariant(state: ir.Value, carried: ir.Value) -> bool:
     )
 
 
+def _readers_in_body(state: ir.Value, carried: ir.Value) -> list[tuple[ir.Node, int]]:
+    """Return the uses of a loop-invariant ``state``, without the node that hands it on.
+
+    Another ``Identity``, such as a traced ``jnp.copy``, is a reader like any
+    other operator.
+    """
+    hand_on = carried.producer()
+    return [(reader, index) for reader, index in state.uses() if reader is not hand_on]
+
+
 def _constant_parameters(dequantize: ir.Node) -> list[ir.TensorProtocol] | None:
     """Return the scale and zero point of ``dequantize`` if they are constants."""
     tensors = []
@@ -418,6 +428,7 @@ def _requantizing_returns_codes(dequantize: ir.Node, state: ir.Value) -> bool:
 
 def _dequantize_in_body(
     state: ir.Value,
+    carried: ir.Value,
     dequantize: ir.Node,
     parameters: list[ir.TensorProtocol],
     *,
@@ -426,7 +437,7 @@ def _dequantize_in_body(
     """Dequantize ``state`` at the start of its loop body and return its readers.
 
     ``state`` holds the codes of ``dequantize``, or its results, which are
-    quantized first.
+    quantized first. The body hands it on unchanged as ``carried``.
     """
     body, codes_above, result_above = (
         state.graph,
@@ -434,11 +445,7 @@ def _dequantize_in_body(
         dequantize.outputs[0],
     )
     assert body is not None and codes_above is not None
-    uses = [
-        (consumer, index)
-        for consumer, index in state.uses()
-        if not _is_standard(consumer, _IDENTITY)
-    ]
+    uses = _readers_in_body(state, carried)
     nodes = [
         _body_constant(f"{state.name}_{role}", tensor)
         for role, tensor in zip(("scale", "zero_point"), parameters)
@@ -560,7 +567,9 @@ def _carry_codes(
     # Runtime needs the shape of a kernel to run its Gemm on integers.
     for value in (state, carried, final):
         value.type, value.shape = codes.type, codes.shape
-    readers = _dequantize_in_body(state, dequantize, parameters, quantize_first=False)
+    readers = _dequantize_in_body(
+        state, carried, dequantize, parameters, quantize_first=False
+    )
     for reader in readers:
         if _has_float_bias_on_dequantized_operands(reader):
             _add_bias_separately(reader)
@@ -639,9 +648,7 @@ def dequantize_in_loop_bodies(graph: ir.Graph) -> None:
             if (
                 dequantize is None
                 or not _is_loop_invariant(state, carried)
-                or all(
-                    _is_standard(consumer, _IDENTITY) for consumer in state.consumers()
-                )
+                or not _readers_in_body(state, carried)
             ):
                 continue
             parameters, codes = _constant_parameters(dequantize), dequantize.inputs[0]
@@ -650,7 +657,7 @@ def dequantize_in_loop_bodies(graph: ir.Graph) -> None:
             if _paired_quantize(dequantize) is not None:
                 if _requantizing_returns_codes(dequantize, state):
                     _dequantize_in_body(
-                        state, dequantize, parameters, quantize_first=True
+                        state, carried, dequantize, parameters, quantize_first=True
                     )
             elif (
                 outer is dequantize.outputs[0]
