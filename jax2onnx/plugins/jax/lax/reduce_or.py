@@ -60,7 +60,7 @@ from jax2onnx.plugins.plugin_system import (
             "input_shapes": [(3, 4)],
             "input_dtypes": [jnp.bool_],
             "post_check_onnx_graph": EG(
-                ["Cast:3x4 -> ReduceSum:3 -> Cast:3 -> Reshape:3x1 -> Expand:3x1"],
+                ["Cast:3x4 -> ReduceSum:3 -> Cast:3 -> Reshape:3x1"],
                 no_unused_inputs=True,
             ),
         },

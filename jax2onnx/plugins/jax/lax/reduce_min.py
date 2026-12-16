@@ -55,7 +55,7 @@ from jax2onnx.plugins.plugin_system import (
             ),
             "input_shapes": [(3, 4)],
             "post_check_onnx_graph": EG(
-                ["ReduceMin:3 -> Reshape:3x1 -> Expand:3x1"],
+                ["ReduceMin:3 -> Reshape:3x1"],
                 no_unused_inputs=True,
             ),
         },

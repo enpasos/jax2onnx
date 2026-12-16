@@ -298,6 +298,30 @@ def test_activation_behind_a_layout_change_loads_in_a_default_session() -> None:
         np.testing.assert_allclose(_run(model, x, level), apply(x))
 
 
+def test_mapped_transposed_convolution_loads_in_a_default_session() -> None:
+    quantizer = _activation(-3.0, 3.0)
+    kernel = _random((3, 4, 2, 2), seed=1)
+
+    def upsample(image: jax.Array) -> jax.Array:
+        # Under vmap, the added axis becomes a broadcast_in_dim below the pair.
+        return jax.lax.conv_transpose(
+            quantizer(image)[None],
+            kernel,
+            (2, 2),
+            "VALID",
+            dimension_numbers=("NCHW", "OIHW", "NCHW"),
+        )[0]
+
+    x = _random((2, 4, 5, 5))
+    with export_ops.lowering_context(mode="qdq"):
+        model = to_onnx(jax.vmap(upsample), [x], input_names=["x"], opset=21)
+
+    for level in (_ORT_LEVEL.ORT_DISABLE_ALL, _ORT_LEVEL.ORT_ENABLE_ALL):
+        np.testing.assert_allclose(
+            _run(model, x, level), jax.vmap(upsample)(x), rtol=1e-5, atol=1e-5
+        )
+
+
 def _attend(
     quantizers: dict[str, Any], query: jax.Array, key: jax.Array, value: jax.Array
 ) -> jax.Array:

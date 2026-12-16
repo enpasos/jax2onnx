@@ -409,6 +409,19 @@ def _constant_singleton_views() -> tuple[Any, ...]:
             ),
         },
         {
+            "testcase": "broadcast_in_dim_singleton_axis",
+            "callable": lambda x: jax.lax.broadcast_in_dim(
+                x, (x.shape[0], 1, 4), broadcast_dimensions=(0, 2)
+            ),
+            "input_shapes": [("B", 4)],
+            "post_check_onnx_graph": EG(
+                ["Reshape:Bx1x4"],
+                symbols={"B": None},
+                must_absent=["Expand"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
             "testcase": "broadcast_in_dim_scalar",
             "callable": lambda x: jax.lax.broadcast_in_dim(
                 x, (2, 3, 4), broadcast_dimensions=()
@@ -490,7 +503,8 @@ def _constant_singleton_views() -> tuple[Any, ...]:
 class BroadcastInDimPlugin(PrimitiveLeafPlugin):
     """
     Use Unsqueeze for stored constants that only gain singleton axes at opset 13+.
-    Other broadcasts use constant folding or optional Reshape followed by Expand.
+    Other broadcasts use constant folding, a Reshape that adds singleton axes, an
+    Expand, or a Reshape followed by an Expand.
     """
 
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
@@ -545,19 +559,24 @@ class BroadcastInDimPlugin(PrimitiveLeafPlugin):
         ):
             return
 
-        # A leading batch axis may have been inserted outside another vmap or
-        # scan. Neither the operand's leading size nor a loop extent identifies it.
-        target = _broadcast_shape(ctx, shape, reshape=False)
         output = ctx.allocate_value_for_var(
             out_var, name_hint=ctx.fresh_name("bcast_out")
         )
         extent = shape[0] if shape else None
+        if output.dtype is not None:
+            x_val = cast_value_to_dtype(
+                ctx, x_val, output.dtype, name_hint="bcast_in_cast"
+            )
+        only_adds_axes = False
         if op_shape and len(shape) != len(op_shape):
             # Reshape can only insert singleton axes. Expand supplies their sizes.
             dims = [1] * len(shape)
             for axis, dim in zip(bdims, op_shape, strict=True):
                 dims[axis] = dim
             reshape = _broadcast_shape(ctx, tuple(dims), reshape=True)
+            # An Expand to the same sizes would only separate a dequantized
+            # operand from the operator that could run on its codes.
+            only_adds_axes = tuple(dims) == shape
             reshaped = _builder_op(
                 ctx,
                 "Reshape",
@@ -565,16 +584,18 @@ class BroadcastInDimPlugin(PrimitiveLeafPlugin):
                 name_hint="bcast_reshape_out",
                 dtype=x_val.dtype,
                 shape=dims,
+                output=output if only_adds_axes else None,
             )
             # Keep stack metadata for a singleton view without changing its size.
             propagate_axis0_override(x_val, reshaped)
             x_val = reshaped
 
-        if output.dtype is not None:
-            x_val = cast_value_to_dtype(
-                ctx, x_val, output.dtype, name_hint="bcast_in_cast"
-            )
-        result = ctx.builder.op("Expand", [x_val, target], output=output)
+        result = x_val
+        if not only_adds_axes:
+            # A leading batch axis may have been inserted outside another vmap or
+            # scan. Neither the operand's leading size nor a loop extent identifies it.
+            target = _broadcast_shape(ctx, shape, reshape=False)
+            result = ctx.builder.op("Expand", [x_val, target], output=output)
         if isinstance(extent, (int, np.integer)) and extent > 1:
             set_axis0_override(result, extent)
         ctx.bind_value_for_var(out_var, result)
