@@ -105,10 +105,11 @@ workarounds:
 Compare once with `ORT_DISABLE_ALL` to check the export itself, then with the
 optimization level you deploy. For 4-bit weights without quantized activations,
 also set `session.qdq_matmulnbits_accuracy_level` to `"0"`. Otherwise ONNX
-Runtime quantizes the activations too, and results move away from JAX.
+Runtime quantizes the activations too, and results move away from JAX. It also
+quantizes a float convolution kernel between two quantized activations.
 
-[Q/DQ Graphs](known_limitations.md#qdq-graphs) lists the layers that reach
-integer kernels and the types without CPU kernels.
+[Q/DQ Graphs](known_limitations.md#qdq-graphs) lists these cases, the layers
+that reach integer kernels and the types without CPU kernels.
 
 If the two sessions differ by more than rounding on an x86 CPU, see the next
 section.

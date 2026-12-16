@@ -245,6 +245,10 @@ only; no other engine has been tested.
   Q/DQ `MatMul` into `MatMulNBits` and then quantizes the activations as well,
   which changes results. Set `session.qdq_matmulnbits_accuracy_level` to `"0"`
   to keep them in FP32.
+* **A float convolution kernel between quantized activations.** With basic or
+  higher optimization, ONNX Runtime 1.32 quantizes such a kernel itself, to INT8
+  with one scale for the whole tensor, and results move away from JAX. Quantize
+  the kernel in the model to choose its scales.
 * **Not every product becomes an integer kernel.** `x @ kernel`,
   `jnp.tensordot`, `eqx.nn.Linear` and Flax `nnx.Linear` do, with or without a
   bias, and so does a `jnp.einsum` that is a matrix product, alone or under
