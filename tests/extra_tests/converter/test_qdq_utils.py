@@ -10,9 +10,11 @@ import onnx
 import onnx_ir as ir
 import pytest
 
+from jax2onnx.converter.four_bit_weights import orient_four_bit_weights
 from jax2onnx.converter.ir_context import IRContext
 from jax2onnx.plugins._qdq_utils import (
     dequantize_linear,
+    dense_on_dequantized_kernel,
     quantize_linear,
     zero_point_like,
 )
@@ -74,6 +76,107 @@ def _run(model: ir.Model, x: np.ndarray) -> np.ndarray:
 def _node(model: ir.Model, op_type: str) -> ir.Node:
     (node,) = [node for node in model.graph if node.op_type == op_type]
     return node
+
+
+def _four_bit_product(
+    codes: np.ndarray, scale: np.ndarray, zero: np.ndarray, block: int | None
+) -> ir.Model:
+    ctx = IRContext(opset=21)
+    rows, width = codes.shape
+    x = ir.val("x", dtype=ir.DataType.DOUBLE, shape=(2, width))
+    ctx.builder.inputs.append(x)
+    weight = dequantize_linear(
+        ctx,
+        ctx.builder.add_initializer_from_array("codes", codes),
+        ctx.builder.add_initializer_from_array("scale", scale),
+        ctx.builder.add_initializer_from_array("zero", zero),
+        axis=1 if block else (0 if scale.ndim else None),
+        block_size=block,
+        output=ir.val("weight", dtype=x.dtype, shape=codes.shape),
+    )
+    output = dense_on_dequantized_kernel(
+        ctx,
+        x,
+        weight,
+        bias=None,
+        kernel_is_out_in=True,
+        output=ir.val("y", dtype=x.dtype, shape=(2, rows)),
+    )
+    ctx.builder.outputs.append(output)
+    return ctx.builder.to_ir_model(name="dense", ir_version=10)
+
+
+@pytest.mark.parametrize("dtype", [ml_dtypes.int4, ml_dtypes.uint4])
+@pytest.mark.parametrize("params", [(), (5,), (5, 3)])
+def test_four_bit_weight_orientation_preserves_codes_offsets_and_casts(
+    dtype: Any, params: tuple[int, ...]
+) -> None:
+    rng = np.random.default_rng(42)
+    codes = rng.integers(0, 16, (5, 9)).astype(dtype)
+    scale = np.asarray(rng.uniform(0.1, 0.9, params), np.float32)
+    zero = rng.integers(1, 8, params).astype(dtype)
+    block = 4 if len(params) == 2 else None
+    model = _four_bit_product(codes, scale, zero, block)
+    x = rng.normal(size=(2, 9))
+    expected = _run(model, x)
+    orient_four_bit_weights(model.graph, set())
+    dq = _node(model, "DequantizeLinear")
+    cast = _node(model, "Cast")
+    assert cast.inputs[0] is dq.outputs[0]
+    assert cast.outputs[0].shape == dq.outputs[0].shape == ir.Shape([9, 5])
+    assert _node(model, "Gemm").attributes.get_int("transB") == 0
+    if params:
+        assert dq.attributes.get_int("axis") == (0 if block else 1)
+    for operand, source in zip(dq.inputs, (codes, scale, zero)):
+        assert operand is not None and operand.const_value is not None
+        np.testing.assert_array_equal(operand.const_value.numpy(), source.T)
+    before = ir.to_proto(model).SerializeToString()
+    orient_four_bit_weights(model.graph, set())
+    assert ir.to_proto(model).SerializeToString() == before
+    np.testing.assert_array_equal(_run(model, x), expected)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "shared",
+        "visible",
+        "overridable",
+        "axis",
+        "alpha",
+        "transA",
+        "transB",
+        "old opset",
+    ],
+)
+def test_four_bit_orientation_preserves_ineligible_graphs(reason: str) -> None:
+    model = _four_bit_product(
+        np.ones((3, 8), ml_dtypes.int4),
+        np.ones(3, np.float32),
+        np.zeros(3, ml_dtypes.int4),
+        None,
+    )
+    dq = _node(model, "DequantizeLinear")
+    product = _node(model, "Gemm")
+    codes = dq.inputs[0]
+    assert codes is not None
+    if reason == "shared":
+        model.graph.append(ir.Node("", "Identity", [codes], num_outputs=1))
+    elif reason == "visible":
+        model.graph.outputs.append(dq.outputs[0])
+    elif reason == "overridable":
+        model.graph.inputs.append(codes)
+    elif reason == "axis":
+        dq.attributes["axis"] = ir.AttrInt64("axis", 1)
+    elif reason == "old opset":
+        model.graph.opset_imports[""] = 20
+    elif reason == "alpha":
+        product.attributes["alpha"] = ir.AttrFloat32("alpha", 0.5)
+    else:
+        product.attributes[reason] = ir.AttrInt64(reason, int(reason == "transA"))
+    before = ir.to_proto(model).SerializeToString()
+    orient_four_bit_weights(model.graph, set())
+    assert ir.to_proto(model).SerializeToString() == before
 
 
 @pytest.mark.parametrize(

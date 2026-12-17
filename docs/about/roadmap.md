@@ -49,6 +49,13 @@ inspect how it works and upgrade without surprises.
 
 #### Quantized models as Q/DQ graphs
 
+* **Fixed four-bit dense products.** From opset 21, the exporter can store
+  INT4 and UINT4 dense weights in input-by-output order, with blocked scales
+  and zero points in the matching layout. It can place a single-use weight
+  inside its consuming loop body. For named state, opt in with
+  [`StateInput(..., overridable=False, allow_layout_change=True)`](../user_guide/state_inputs.md#fixed-inference-files).
+  Check [session accuracy](../user_guide/quantization_qdq.md#compare-with-jax)
+  when the target runtime selects `MatMulNBits`.
 * **Models quantized with lignax export as `QuantizeLinear` and
   `DequantizeLinear`.** Weights keep their integer or low-precision float type
   in the file, from INT2 to FP8, with one scale per tensor, channel or block.

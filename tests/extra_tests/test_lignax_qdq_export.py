@@ -174,7 +174,9 @@ def test_equinox_linear_fuses_into_an_integer_kernel(
     overridable: bool,
     tmp_path: Path,
 ) -> None:
-    linear = eqx.nn.Linear(16, 8, use_bias=use_bias, key=jax.random.key(0))
+    linear = eqx.nn.Linear(
+        16, 8, use_bias=use_bias, dtype=jnp.float32, key=jax.random.key(0)
+    )
     kernel = lignax.quantize(linear.weight, presets.w8_per_channel)
     if overridable:
         kernel = _halved(kernel)
@@ -255,6 +257,7 @@ def test_w4_kernel_is_stored_as_int4_and_matches_jax() -> None:
 
     (kernel,) = [item for item in model.graph.initializer if item.name == "kernel"]
     assert kernel.data_type == onnx.TensorProto.INT4
+    assert tuple(kernel.dims) == (8, 16)
     assert [value.name for value in model.graph.input] == ["x"]
     # By default, ONNX Runtime also quantizes the activations of a 4-bit product.
     config = {"session.qdq_matmulnbits_accuracy_level": "0"}
@@ -265,6 +268,81 @@ def test_w4_kernel_is_stored_as_int4_and_matches_jax() -> None:
             rtol=1e-5,
             atol=1e-5,
         )
+
+
+@pytest.mark.parametrize(
+    ("frontend", "batch", "group"),
+    [
+        ("equinox", (5,), 128),
+        ("equinox", (2, 5), 64),
+        ("flax", (5,), None),
+        ("dot", (5,), None),
+    ],
+)
+@pytest.mark.parametrize("x64", [False, True])
+def test_fixed_four_bit_kernel_reaches_the_product_in_input_output_order(
+    frontend: str, batch: tuple[int, ...], group: int | None, x64: bool, tmp_path: Path
+) -> None:
+    config = {"session.qdq_matmulnbits_accuracy_level": "1"}
+    with jax.enable_x64(x64):
+        linear = eqx.nn.Linear(256, 32, dtype=jnp.float32, key=jax.random.key(42))
+        spec = _W4_PER_CHANNEL
+        if group is not None:
+            level = lignax.ScaleLevel(lignax.Block(-1, group))
+            spec = dataclasses.replace(
+                spec, encoding=dataclasses.replace(spec.encoding, scales=(level,))
+            )
+        kernel = lignax.quantize(linear.weight, spec)
+        if frontend == "flax":
+            nnx: Any = pytest.importorskip("flax.nnx")
+            graphdef, state = nnx.split(nnx.Linear(256, 32, rngs=nnx.Rngs(0)))
+
+        def apply(kernel: Any, x: jax.Array) -> jax.Array:
+            weight = kernel.dequantize()
+            if frontend == "dot":
+                return x @ weight.T
+            if frontend == "flax":
+                layer = nnx.merge(graphdef, state)
+                layer.kernel = nnx.Param(weight.T)
+                return layer(x)
+            fn = eqx.tree_at(lambda m: m.weight, linear, weight)
+            for _ in batch:
+                fn = jax.vmap(fn)
+            return fn(x)
+
+        x = _random((*batch, 256), seed=1)
+        expected = apply(kernel, x)
+        with export_ops.lowering_context(mode="qdq"):
+            model = to_onnx(
+                jax.tree_util.Partial(apply, kernel),
+                [("B", *x.shape[1:])],
+                state=[
+                    StateInput(
+                        kernel.values,
+                        "kernel",
+                        overridable=False,
+                        allow_layout_change=True,
+                    )
+                ],
+                input_names=["x"],
+                opset=21,
+            )
+    onnx.checker.check_model(model, full_check=True)
+    (stored,) = [t for t in model.graph.initializer if t.name == "kernel"]
+    assert tuple(stored.dims) == (256, 32)
+    np.testing.assert_array_equal(
+        onnx.numpy_helper.to_array(stored), np.asarray(kernel.values).T
+    )
+    (dq,) = [n for n in model.graph.node if n.op_type == "DequantizeLinear"]
+    (product,) = [n for n in model.graph.node if n.op_type in {"Gemm", "MatMul"}]
+    assert product.input[1] == dq.output[0]
+    assert not any(a.name == "transB" and a.i for a in product.attribute)
+    np.testing.assert_allclose(_run(model, x), expected, atol=1e-5, rtol=1e-5)
+    optimized = tmp_path / "optimized.onnx"
+    actual = _run(model, x, _ORT_LEVEL.ORT_ENABLE_ALL, optimized, config)
+    np.testing.assert_allclose(actual, expected, atol=1e-5, rtol=1e-5)
+    if tuple(map(int, ort.__version__.split(".")[:2])) >= (1, 28):
+        assert _op_counts(onnx.load(optimized))["MatMulNBits"] == 1
 
 
 def test_overridable_kernel_accepts_new_codes() -> None:
@@ -561,7 +639,9 @@ def test_a_kernel_dequantized_in_a_mapped_body_runs_on_integers_there(
 def test_a_kernel_dequantized_before_a_mapped_body_runs_on_integers_there(
     use_bias: bool, tmp_path: Path
 ) -> None:
-    linear = eqx.nn.Linear(16, 8, use_bias=use_bias, key=jax.random.key(0))
+    linear = eqx.nn.Linear(
+        16, 8, use_bias=use_bias, dtype=jnp.float32, key=jax.random.key(0)
+    )
     kernel = _halved(lignax.quantize(linear.weight, presets.w8_per_channel))
     quantizer = _activation(-3.0, 3.0)
 

@@ -241,10 +241,13 @@ only; no other engine has been tested.
 * **INT8 weights on x86 CPUs without VNNI.** The integer kernels of ONNX
   Runtime saturate there, so an optimized session returns other values than
   JAX. See [x86 CPUs without VNNI](quantization_qdq.md#x86-cpus-without-vnni).
-* **4-bit weights with default optimizations.** ONNX Runtime turns a weight-only
-  Q/DQ `MatMul` into `MatMulNBits` and then quantizes the activations as well,
-  which changes results. Set `session.qdq_matmulnbits_accuracy_level` to `"0"`
-  to keep them in FP32.
+* **Four-bit weights with default optimizations.** When ONNX Runtime fuses a
+  weight-only product into `MatMulNBits`, it can also quantize its inputs.
+  Compare the default session with optimizations disabled and with explicit
+  `session.qdq_matmulnbits_accuracy_level` settings `"0"` and `"1"`.
+  [Fixed four-bit kernels](quantization_qdq.md#fixed-four-bit-kernels) can
+  enable this fusion for additional layouts. A loop needs the initializers
+  in the body itself on CPU ONNX Runtime 1.28.
 * **A float convolution kernel between quantized activations.** With basic or
   higher optimization, ONNX Runtime 1.32 quantizes such a kernel itself, to INT8
   with one scale for the whole tensor, and results move away from JAX. Quantize
@@ -260,7 +263,7 @@ only; no other engine has been tested.
   that is quantized before `lax.map` or `lax.scan` is quantized again inside
   the loop body, which returns the same values and lets the body use integer
   kernels. This needs one float32 scale for the whole tensor and a body that
-  does not modify the array. A quantized weight that a body closes over enters
+  does not modify the array. An INT8 weight that a body closes over enters
   the loop as its integer codes and is dequantized in the body. This needs a
   `DequantizeLinear` that feeds the loop directly: a weight that is rearranged
   between its dequantization and the loop stays in FP32, and so do its

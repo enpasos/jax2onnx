@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import json
 from pathlib import Path
 from typing import Any, Final
 
+import equinox as eqx
+import jax
+import jax.numpy as jnp
 import numpy as np
 import onnx
 import onnx_ir as ir
 import pytest
 
+from jax2onnx import StateInput, to_onnx
 from jax2onnx.converter.dequantize_placement import (
     dequantize_in_loop_bodies,
     move_dequantize_below_layout_ops,
 )
+from jax2onnx.converter.four_bit_weights import orient_four_bit_weights
 from jax2onnx.converter.ir_context import IRContext
 from jax2onnx.converter.ir_optimizations import optimize_graph
 from jax2onnx.plugins._qdq_utils import (
@@ -779,6 +785,102 @@ def test_weights_dequantized_before_a_loop_reach_an_integer_kernel_in_its_body(
     (fused_loop,) = [n for n in onnx.load(optimized).graph.node if n.op_type == "Loop"]
     (fused_body,) = [a.g for a in fused_loop.attribute if a.name == "body"]
     assert kernel in {node.op_type for node in fused_body.node}
+
+
+@pytest.mark.parametrize("copied", [False, True])
+def test_four_bit_loop_bias_keeps_the_kernel_name_unique(copied: bool) -> None:
+    graph = _Graph()
+    sequence = graph.input("a", _FLOAT, _SEQUENCE_SHAPE)
+    codes = np.arange(64, dtype=np.int8).reshape(8, 8) % 16 - 8
+    # This fixed state name is also the default name for the unbiased product.
+    name = "product_product"
+    weight = graph.dequantized(
+        graph.constant(name, codes.astype(ir.DataType.INT4.numpy())),
+        _SCALE,
+        np.zeros((), ir.DataType.INT4.numpy()),
+    )
+    bias = np.arange(8, dtype=np.float32)
+    model = graph.model(graph.scan_products(sequence, weight, bias=bias, copied=copied))
+    body = _loop_body(model.graph)
+    (gemm,) = [node for node in body if node.op_type == "Gemm"]
+    gemm.attributes["transB"] = ir.AttrInt64("transB", 1)
+
+    orient_four_bit_weights(model.graph, set())
+
+    assert (name in body.initializers) == (not copied)
+    assert (name in model.graph.initializers) == copied
+    x = np.arange(48, dtype=np.float32).reshape(_SEQUENCE_SHAPE)
+    decoded = codes.astype(np.float32) * _SCALE
+    expected = x @ decoded.T + bias
+    if copied:
+        expected += x @ decoded
+    np.testing.assert_array_equal(_run(model, {"a": x})[0], expected)
+
+
+@pytest.mark.parametrize("permit", [False, True])
+def test_nested_loop_uses_a_single_fixed_four_bit_kernel(
+    permit: bool, tmp_path: Path
+) -> None:
+    export_ops = pytest.importorskip("lignax.export_ops")
+    linear = eqx.nn.Linear(128, 32, dtype=jnp.float32, key=jax.random.key(42))
+    codes = (jnp.arange(4096, dtype=jnp.int32).reshape(32, 128) % 16 - 8).astype(
+        jnp.int4
+    )
+    scale = jnp.full((32,), 0.01, dtype=jnp.float32)
+
+    def apply(codes: jax.Array, x: jax.Array) -> jax.Array:
+        weight = export_ops.dequantize_linear(
+            codes,
+            scale,
+            None,
+            axis=0,
+            block_size=None,
+            out_dtype="float32",
+        )
+        layer = eqx.tree_at(lambda m: m.weight, linear, weight)
+        return jax.lax.map(lambda batch: jax.lax.map(jax.vmap(layer), batch), x)
+
+    x = _values(0, (2, 3, 5, 128))
+    with export_ops.lowering_context(mode="qdq"):
+        model = to_onnx(
+            jax.tree_util.Partial(apply, codes),
+            [x],
+            state=[
+                StateInput(
+                    codes, "codes", overridable=False, allow_layout_change=permit
+                )
+            ],
+            return_mode="ir",
+            opset=21,
+        )
+    outer = _loop_body(model.graph)
+    inner = _loop_body(outer)
+    owner = inner if permit else model.graph
+    for graph in (model.graph, outer, inner):
+        assert ("codes" in graph.initializers) == (graph is owner)
+        assert _op_types(graph).count("DequantizeLinear") == int(graph is owner)
+    expected = apply(codes, x)
+    feeds = {"in_0": x}
+    np.testing.assert_allclose(_run(model, feeds)[0], expected, atol=1e-5, rtol=1e-5)
+    options = ort.SessionOptions()
+    options.enable_profiling = True
+    options.profile_file_prefix = str(tmp_path / "loop")
+    options.add_session_config_entry("session.qdq_matmulnbits_accuracy_level", "1")
+    session = ort.InferenceSession(
+        ir.to_proto(model).SerializeToString(),
+        options,
+        providers=["CPUExecutionProvider"],
+    )
+    actual = session.run(None, feeds)[0]
+    np.testing.assert_allclose(actual, expected, atol=1e-5, rtol=1e-5)
+    events = json.loads(Path(session.end_profiling()).read_text())
+    if tuple(map(int, ort.__version__.split(".")[:2])) >= (1, 28):
+        products = [
+            event
+            for event in events
+            if event["cat"] == "Node" and event["args"].get("op_name") == "MatMulNBits"
+        ]
+        assert len(products) == (6 if permit else 0)
 
 
 def test_codes_that_a_body_dequantizes_keep_their_shape_there(tmp_path: Path) -> None:

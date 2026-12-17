@@ -86,6 +86,7 @@ from jax2onnx.converter.conversion_api import (
     ShapeTupleSpec,
     to_onnx as to_onnx_impl,
 )
+from jax2onnx.converter.four_bit_weights import orient_four_bit_weights
 from jax2onnx.converter.ir_postprocess import postprocess_ir_model
 from jax2onnx.converter.state_inputs import StateInput, prepare_state_inputs
 from jax2onnx.ir_utils import numpy_dtype_to_ir
@@ -820,6 +821,7 @@ def to_onnx(
         return dest
 
     _materialize_input_params_on_ir(result, param_map)
+    protected: set[ir.Value] = set()
     if state_inputs is None:
         _apply_custom_io_names_on_ir(
             result,
@@ -842,8 +844,11 @@ def to_onnx(
             output_names=normalized_output_names,
             positional_input_count=positional_count,
         )
-        # Defaults go on last, after every rewrite and rename.
-        state_inputs.attach_defaults(result, positional[len(normalized_inputs) :])
+        # State remains abstract through general optimization and naming.
+        protected = state_inputs.attach_defaults(
+            result, positional[len(normalized_inputs) :]
+        )
+    orient_four_bit_weights(result.graph, protected)
     if normalized_mode == "ir":
         return result
 

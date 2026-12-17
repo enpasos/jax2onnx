@@ -518,7 +518,7 @@ def _has_float_bias_on_dequantized_operands(node: ir.Node) -> bool:
     )
 
 
-def _add_bias_separately(gemm: ir.Node) -> None:
+def _add_bias_separately(gemm: ir.Node, *, product_name: str | None = None) -> None:
     """Rewrite ``Gemm(a, b, c)`` as ``Gemm(a, b) + c``.
 
     ONNX Runtime has no integer kernel for a ``Gemm`` with a float bias. A plugin
@@ -528,7 +528,9 @@ def _add_bias_separately(gemm: ir.Node) -> None:
     graph, result = gemm.graph, gemm.outputs[0]
     assert graph is not None
     product = ir.Value(
-        name=f"{result.name}_product", type=result.type, shape=result.shape
+        name=product_name or f"{result.name}_product",
+        type=result.type,
+        shape=result.shape,
     )
     # The sum takes over the name and metadata of the result, which can be a
     # graph output.

@@ -44,12 +44,16 @@ class StateInput:
         overridable: Keep the array in ``graph.input`` so callers can replace
             it. When false it is an ordinary initializer, which runtimes may
             fold.
+        allow_layout_change: Permit a fixed four-bit dense kernel or its
+            quantization parameters to be stored transposed or moved into
+            the loop body that uses them. Requires ``overridable=False``.
     """
 
     array: Any
     name: str
     metadata: Mapping[str, str] = field(default_factory=dict)
     overridable: bool = True
+    allow_layout_change: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or _NAME_PATTERN.fullmatch(self.name) is None:
@@ -88,6 +92,14 @@ class StateInput:
                 )
         if not isinstance(self.overridable, bool):
             raise TypeError(f"StateInput {self.name!r} overridable must be a bool.")
+        if not isinstance(self.allow_layout_change, bool):
+            raise TypeError(
+                f"StateInput {self.name!r} allow_layout_change must be a bool."
+            )
+        if self.overridable and self.allow_layout_change:
+            raise ValueError(
+                f"StateInput {self.name!r} allow_layout_change requires overridable=False."
+            )
 
 
 class StateInputs:
@@ -192,13 +204,16 @@ class StateInputs:
                 "@onnx_function as an argument."
             )
 
-    def attach_defaults(self, model: ir.Model, values: Sequence[ir.Value]) -> None:
-        """Store each array on its input once graph rewriting has finished.
+    def attach_defaults(
+        self, model: ir.Model, values: Sequence[ir.Value]
+    ) -> set[ir.Value]:
+        """Store each array and return the values whose layout must stay fixed.
 
         Attaching last keeps the values invisible to constant evaluation, so
         the optimizer cannot fold or copy state.
         """
         graph = model.graph
+        protected: set[ir.Value] = set()
         unused = {
             entry.name
             for entry, value in zip(self._entries, values)
@@ -220,6 +235,9 @@ class StateInputs:
             graph.register_initializer(value)
             if not entry.overridable:
                 graph.inputs.remove(value)
+            if not entry.allow_layout_change:
+                protected.add(value)
+        return protected
 
 
 def prepare_state_inputs(

@@ -10,9 +10,10 @@ callable and runs over a corpus of programs.
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 import contextlib
 import copy
+from dataclasses import replace
 from pathlib import Path
 import re
 from typing import Any
@@ -118,6 +119,8 @@ def _perturb(array: jax.Array) -> jax.Array:
         return array * 1.07 + 0.03
     if array.dtype == jnp.bool_:
         return jnp.logical_not(array)
+    if array.dtype in (jnp.int4, jnp.uint4):
+        return (array.astype(jnp.int32) ^ 1).astype(array.dtype)
     return array + 1
 
 
@@ -125,9 +128,17 @@ def _metadata(tensor: onnx.TensorProto) -> dict[str, str]:
     return {prop.key: prop.value for prop in tensor.metadata_props}
 
 
+def _initializers(graph: onnx.GraphProto) -> Iterator[onnx.TensorProto]:
+    yield from graph.initializer
+    for node in graph.node:
+        for attribute in node.attribute:
+            if attribute.type == onnx.AttributeProto.GRAPH:
+                yield from _initializers(attribute.g)
+
+
 def _without_state_payloads(proto: onnx.ModelProto, names: set[str]) -> bytes:
     stripped = copy.deepcopy(proto)
-    for tensor in stripped.graph.initializer:
+    for tensor in _initializers(stripped.graph):
         if tensor.name in names:
             for payload in ("raw_data", "float_data", "double_data", "int32_data"):
                 tensor.ClearField(payload)
@@ -143,6 +154,7 @@ def check_contract(
     rtol: float = 1e-3,
     specs: list[Any] | None = None,
     runtime: bool = True,
+    transposed: tuple[str, ...] = (),
     **export_options: Any,
 ) -> onnx.ModelProto:
     """Check the file-level clauses K6-K10 for one stateful callable.
@@ -171,11 +183,25 @@ def check_contract(
     assert not set(unused) & (set(initializers) | {value.name for value in inputs})
     for entry in bound:
         source = np.asarray(entry.array)
-        tensor = initializers[entry.name]
+        if entry.allow_layout_change:
+            (tensor,) = (v for v in _initializers(proto.graph) if v.name == entry.name)
+        else:
+            tensor = initializers[entry.name]
         stored = onnx.numpy_helper.to_array(tensor)
-        # K7: the array's bits, dtype and shape, without a cast.
+        # K7: the expected permutation is supplied by the test independently.
+        if entry.name in transposed:
+            assert entry.allow_layout_change and not entry.overridable
+            source = source.T
         assert stored.dtype == source.dtype and stored.shape == source.shape
-        assert stored.tobytes() == source.tobytes()
+        if source.dtype in (jnp.int4, jnp.uint4):
+            bits = source.astype(np.int16).ravel() & 15
+            if bits.size % 2:
+                bits = np.append(bits, 0)
+            assert tensor.raw_data == bytes(
+                (bits[::2] | (bits[1::2] << 4)).astype(np.uint8)
+            )
+        else:
+            assert stored.tobytes() == source.tobytes()
         # K8: exactly the declared metadata.
         assert _metadata(tensor) == dict(entry.metadata)
         if entry.overridable:
@@ -196,9 +222,7 @@ def check_contract(
         for entry, other in zip(entries, new.values())
     ), "the perturbation must keep the type"
     fn2 = tu.tree_unflatten(treedef, [new.get(id(leaf), leaf) for leaf in leaves])
-    entries2 = [
-        StateInput(new[id(e.array)], e.name, e.metadata, e.overridable) for e in entries
-    ]
+    entries2 = [replace(e, array=new[id(e.array)]) for e in entries]
     reference2 = _flat(fn2(*xs))
     assert not _close(reference2, reference, rtol), "the perturbation must show"
     proto2 = to_onnx(fn2, specs, state=entries2, **options)
@@ -936,6 +960,55 @@ def test_K10_symbolic_data_dimensions_stay_dynamic(spec: Any) -> None:
         assert _close(_run(proto, feed), _flat(other(x)), 1e-3)
 
 
+def test_K7_layout_changes_require_fixed_state() -> None:
+    with pytest.raises(ValueError, match="requires overridable=False"):
+        StateInput(W(2), "w", allow_layout_change=True)
+    with pytest.raises(TypeError, match="allow_layout_change must be a bool"):
+        StateInput(W(2), "w", allow_layout_change=1)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("mapped", [False, True])
+@pytest.mark.parametrize("permit_scale", [False, True])
+def test_K7_to_K10_fixed_blocked_weights_keep_one_named_initializer(
+    mapped: bool, permit_scale: bool
+) -> None:
+    export_ops = pytest.importorskip("lignax.export_ops")
+    codes = (jnp.arange(5 * 64, dtype=jnp.int32).reshape(5, 64) % 16 - 8).astype(
+        jnp.int4
+    )
+    scale = jnp.full((5, 2), 0.125, dtype=jnp.float32)
+    zero = jnp.full(scale.shape, 2, dtype=jnp.int4)
+    entries = [
+        StateInput(
+            array, name, {"path": name}, overridable=False, allow_layout_change=permit
+        )
+        for name, array, permit in (
+            ("codes", codes, True),
+            ("scale", scale, permit_scale),
+            ("zero", zero, True),
+        )
+    ]
+
+    def apply(
+        codes: jax.Array, scale: jax.Array, zero: jax.Array, x: jax.Array
+    ) -> jax.Array:
+        weight = export_ops.dequantize_linear(
+            codes, scale, zero, axis=1, block_size=32, out_dtype="float32"
+        )
+        return jax.lax.map(lambda row: row @ weight.T, x) if mapped else x @ weight.T
+
+    # Keep K10 independent of the runtime's optional activation quantization.
+    x = jnp.ones((2, 3, 64) if mapped else (3, 64), dtype=jnp.float32)
+    with export_ops.lowering_context(mode="qdq"):
+        check_contract(
+            tu.Partial(apply, codes, scale, zero),
+            [x],
+            entries,
+            opset=21,
+            transposed=("codes", "scale", "zero") if permit_scale else (),
+        )
+
+
 def test_K7_defaults_keep_signed_zeros_and_nan_payloads() -> None:
     bits = np.array(
         [0, 0x80000000, 0x7FC00011, 0xFFC00022, 0x3F800000, 0xBF800000], np.uint32
@@ -989,6 +1062,50 @@ def test_K8_metadata_values_may_be_empty_or_non_ascii() -> None:
     restored = onnx.load_model_from_string(proto.SerializeToString())
     default = next(t for t in restored.graph.initializer if t.name == "w")
     assert _metadata(default) == labels
+
+
+@pytest.mark.parametrize("mode", ["standard", "web"])
+def test_K8_four_bit_file_keeps_metadata_and_zero_tail_nibble(
+    tmp_path: Path, mode: str
+) -> None:
+    export_ops = pytest.importorskip("lignax.export_ops")
+    # Odd element count, with a packed size just over the external-data limit.
+    codes = jnp.asarray(
+        np.random.default_rng(42).integers(-8, 8, (2049, 1025), dtype=np.int8),
+        dtype=jnp.int4,
+    )
+    scale = jnp.ones((2049,), dtype=jnp.float32)
+
+    def apply(codes: jax.Array, x: jax.Array) -> jax.Array:
+        weight = export_ops.dequantize_linear(
+            codes, scale, None, axis=0, block_size=None, out_dtype="float32"
+        )
+        return x @ weight.T
+
+    entry = StateInput(
+        codes, "kernel", {"path": "dense"}, overridable=False, allow_layout_change=True
+    )
+    with export_ops.lowering_context(mode="qdq"):
+        path = to_onnx(
+            tu.Partial(apply, codes),
+            [("B", 1025)],
+            state=[entry],
+            opset=21,
+            return_mode="file",
+            output_path=tmp_path / "weights.onnx",
+            export_mode=mode,
+        )
+    raw = onnx.load(path, load_external_data=False)
+    (tensor,) = [t for t in raw.graph.initializer if t.name == "kernel"]
+    assert bool(tensor.external_data) == (mode == "standard")
+    model = onnx.load(path)
+    onnx.checker.check_model(model, full_check=True)
+    (stored,) = [t for t in model.graph.initializer if t.name == "kernel"]
+    assert _metadata(stored) == entry.metadata
+    assert stored.raw_data[-1] >> 4 == 0
+    np.testing.assert_array_equal(
+        onnx.numpy_helper.to_array(stored), np.asarray(codes).T
+    )
 
 
 @pytest.mark.parametrize("export_mode", ["standard", "web"])

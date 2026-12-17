@@ -54,6 +54,37 @@ Three parts of this example matter:
   stores them as a fixed initializer, which ONNX Runtime needs to use its 4-bit
   kernel. See [Model State as Inputs](state_inputs.md).
 
+## Fixed four-bit kernels
+
+For a weight-only dense product `x @ kernel.dequantize().T` at opset 21 or
+later, declare the kernel as
+`StateInput(kernel.values, "kernel", overridable=False, allow_layout_change=True)`.
+The exporter can then store INT4 or UINT4 codes in input-by-output order so
+that a `DequantizeLinear` feeds the product directly. It also transposes
+blocked parameters and remaps the quantization axis. A single scale and a
+vector of output scales keep their order. The same rules apply to fixed
+initializers outside `state` without any extra option.
+
+This requires a single use, static matrix dimensions, fixed parameters and
+one scale per tensor, per output or per block of input features. Shared or
+overridable kernels keep their source layout. If a `lax.map` or `lax.scan`
+body alone uses the unchanged dequantized weight, the exporter can move the
+initializers into that body. Every declared array that changes shape, order
+or graph needs permission. Keep the defaults if a reader expects the original
+layout.
+
+The file uses standard ONNX operators. Inspect the optimized model or runtime
+profile for `MatMulNBits` on your target. Compare with JAX using the session
+settings [below](#compare-with-jax) before relying on the fused output.
+
+For CPU deployment, prefer blocks of 16, 32, 64, 128 or 256 input features.
+With the optimized layout, blocks of 512 and 1024 failed at session creation
+in ONNX Runtime 1.28.0 and ran as `MatMulNBits` in 1.32.0. Older versions can
+also [return incorrect values](https://github.com/microsoft/onnxruntime/issues/28551).
+To preserve the original layout for larger blocks, pass the codes through
+`StateInput` and leave `allow_layout_change=False`. Check the actual target
+runtime even when the file passes the ONNX checker.
+
 ## Minimum Opset
 
 The export raises `NotImplementedError` and names the required opset when the
@@ -104,9 +135,10 @@ workarounds:
 
 Compare once with `ORT_DISABLE_ALL` to check the export itself, then with the
 optimization level you deploy. For 4-bit weights without quantized activations,
-also set `session.qdq_matmulnbits_accuracy_level` to `"0"`. Otherwise ONNX
-Runtime quantizes the activations too, and results move away from JAX. It also
-quantizes a float convolution kernel between two quantized activations.
+test explicit values `"0"` and `"1"` of `session.qdq_matmulnbits_accuracy_level`
+against FP32 inputs. Both tracked the reference on CPU ONNX Runtime 1.28.
+Default and level `"4"` sessions can quantize the activations too. ONNX Runtime
+also quantizes a float convolution kernel between two quantized activations.
 
 [Q/DQ Graphs](known_limitations.md#qdq-graphs) lists these cases, the layers
 that reach integer kernels and the types without CPU kernels.
