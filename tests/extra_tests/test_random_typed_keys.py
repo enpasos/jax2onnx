@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any, Callable
 
 import jax
@@ -11,6 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 import onnx
 import pytest
+from jax.sharding import PartitionSpec as P
 
 from jax2onnx import onnx_function
 from jax2onnx.user_interface import to_onnx
@@ -68,6 +70,17 @@ def _scan_key_carry(k: Any) -> Any:
         return key, jax.random.normal(sub, ())
 
     return jax.lax.scan(body, _W(k), None, length=3)[1]
+
+
+def _shard_map_bits(k: Any) -> Any:
+    """A key passed into ``shard_map``, whose body is not re-traced on its own."""
+    mesh = jax.make_mesh((1,), ("x",))
+
+    @partial(jax.shard_map, mesh=mesh, in_specs=P(), out_specs=P())
+    def body(key: Any) -> Any:
+        return jax.random.bits(key, (3,))
+
+    return body(jax.random.split(_W(k))[1])
 
 
 def _bernoulli_and_categorical(k: Any) -> Any:
@@ -128,6 +141,7 @@ _DEFAULT_MODE_CASES: dict[str, tuple[Callable[..., Any], list[np.ndarray]]] = {
         lambda x, k: _add_noise_from_split(x, _W(k)),
         [_X, _KEY],
     ),
+    "shard_map_key_operand": (_shard_map_bits, [_KEY]),
     "rbg_key_index": (
         lambda k: jax.random.normal(_W(k, impl="rbg")[1], (2,)),
         [np.arange(12, dtype=np.uint32).reshape(3, 4)],
@@ -194,6 +208,11 @@ def test_rbg_keys_keep_all_four_words_in_default_mode() -> None:
     data = np.arange(12, dtype=np.uint32).reshape(3, 4)
     _, (got,) = _run(fn, [data], "onnx")
     np.testing.assert_array_equal(got, np.asarray(fn(data)))
+
+
+def test_shard_map_with_typed_key_matches_jax_in_threefry_mode() -> None:
+    _, (got,) = _run(_shard_map_bits, [_KEY], "threefry")
+    np.testing.assert_array_equal(got, np.asarray(_shard_map_bits(_KEY)))
 
 
 def test_onnx_function_with_typed_key_matches_jax_in_threefry_mode() -> None:

@@ -12,14 +12,16 @@ data:
 * typed keys that the function captured, for example from a closure or a
   model's state, are replaced by their key data before the re-trace;
 * ``random_bits``, ``random_split``, ``random_fold_in`` and ``random_seed``,
-  the samplers that ``prng_mode="onnx"`` binds as primitives of their own and
-  ``@onnx_function`` calls wrap their key operands locally and unwrap key
-  results;
+  the samplers that ``prng_mode="onnx"`` binds as primitives of their own,
+  ``@onnx_function`` calls and higher-order primitives other than control flow,
+  such as ``shard_map``, wrap their key operands locally and unwrap key
+  results. Their bodies keep typed keys; a ``shard_map`` body can use mesh
+  axes and cannot be re-traced on its own;
 * other first-order operations on keys run once per key word and stack the
   results along a trailing axis, two words for ``threefry2x32`` keys and four
   for ``rbg`` keys;
-* calls are inlined, and nested JAXPRs (``scan``, ``while``, ``cond``) are
-  re-traced the same way.
+* calls are inlined, and the bodies of ``scan``, ``while``, ``cond`` and
+  ``lax.fori_loop`` are re-traced the same way.
 """
 
 from __future__ import annotations
@@ -29,7 +31,13 @@ from typing import Any, Callable, Final, Sequence
 import jax
 from jax import lax
 
-from jax2onnx._compat.jax import ClosedJaxpr, Jaxpr, Literal, prng_impl
+from jax2onnx._compat.jax import (
+    ClosedJaxpr,
+    Jaxpr,
+    Literal,
+    bind_eqn_primitive,
+    prng_impl,
+)
 from jax2onnx.plugins.plugin_system import ONNX_FUNCTION_PRIMITIVE_PREFIX
 
 _KEY_PRIMITIVES: Final[frozenset[str]] = frozenset(
@@ -43,6 +51,10 @@ _KEY_PRIMITIVES: Final[frozenset[str]] = frozenset(
         "jax.random.categorical",
         "jax.random.normal",
     }
+)
+# Control flow whose bodies are re-traced so that keys can be carried.
+_RETRACED_BODY_PRIMITIVES: Final[frozenset[str]] = frozenset(
+    {"cond", "scan", "while", "lax.fori_loop"}
 )
 _PASSTHROUGH_PRIMITIVES: Final[frozenset[str]] = frozenset(
     {"random_wrap", "random_unwrap", "random_clone"}
@@ -62,8 +74,18 @@ _INLINE_PRIMITIVES: Final[frozenset[str]] = frozenset(
 )
 
 
-def _wraps_keys_locally(name: str) -> bool:
-    return name in _KEY_PRIMITIVES or name.startswith(ONNX_FUNCTION_PRIMITIVE_PREFIX)
+def _wraps_keys_locally(name: str, params: dict[str, Any]) -> bool:
+    if name in _KEY_PRIMITIVES or name.startswith(ONNX_FUNCTION_PRIMITIVE_PREFIX):
+        return True
+    if name in _RETRACED_BODY_PRIMITIVES or name in _INLINE_PRIMITIVES:
+        return False
+    return any(_jaxpr_has_keys(_open(sub)) for sub in _sub_jaxprs(params))
+
+
+def _open(jaxpr: Any) -> Jaxpr:
+    """The open JAXPR of ``jaxpr``; JAX 0.12 merged ``ClosedJaxpr`` into ``Jaxpr``."""
+    inner = jaxpr.jaxpr if isinstance(jaxpr, ClosedJaxpr) else jaxpr
+    return jaxpr if inner is jaxpr else inner
 
 
 def _is_key_aval(aval: Any) -> bool:
@@ -97,7 +119,7 @@ def _jaxpr_has_keys(jaxpr: Jaxpr) -> bool:
             if _is_key_aval(getattr(var, "aval", None)):
                 return True
         for sub in _sub_jaxprs(eqn.params):
-            if _jaxpr_has_keys(sub.jaxpr if isinstance(sub, ClosedJaxpr) else sub):
+            if _jaxpr_has_keys(_open(sub)):
                 return True
     return False
 
@@ -125,7 +147,7 @@ def _key_words(aval: Any) -> int:
 
 
 def _bind(eqn: Any, args: Sequence[Any], params: dict[str, Any]) -> list[Any]:
-    out = eqn.primitive.bind(*args, **params)
+    out = bind_eqn_primitive(eqn, args, params)
     return list(out) if eqn.primitive.multiple_results else [out]
 
 
@@ -133,11 +155,16 @@ def _physicalize_param(value: Any) -> Any:
     if isinstance(value, ClosedJaxpr):
         return physicalize_closed_jaxpr(value)
     if isinstance(value, Jaxpr):
-        if _jaxpr_has_keys(value):
-            raise NotImplementedError(
-                "cannot rewrite an open JAXPR that carries typed PRNG keys"
-            )
-        return value
+        # JAX 0.10: an open body, such as the one of lax.fori_loop.
+        if not _jaxpr_has_keys(value):
+            return value
+        if not value.constvars:
+            closed = physicalize_closed_jaxpr(ClosedJaxpr(value, ()))
+            if not closed.consts:
+                return closed.jaxpr
+        raise NotImplementedError(
+            "cannot rewrite an open JAXPR that carries typed PRNG keys and " "constants"
+        )
     if isinstance(value, tuple):
         return tuple(_physicalize_param(v) for v in value)
     if isinstance(value, list):
@@ -179,7 +206,7 @@ def _eval(jaxpr: Jaxpr, consts: Sequence[Any], args: Sequence[Any]) -> list[Any]
 
         if name in _PASSTHROUGH_PRIMITIVES:
             outs = ins
-        elif _wraps_keys_locally(name):
+        elif _wraps_keys_locally(name, eqn.params):
             wrapped = [
                 jax.random.wrap_key_data(x, impl=prng_impl(v.aval.dtype)) if k else x
                 for x, v, k in zip(ins, eqn.invars, in_keys)
