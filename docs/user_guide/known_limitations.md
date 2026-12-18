@@ -126,16 +126,23 @@ for how that exports below opset 26.
 In the default `prng_mode="onnx"`, ONNX random operators ignore the key and
 can return different samples on successive calls. `fold_in` passes the key
 through unchanged and `truncated_normal` exports as zeros. The `split`
-operation itself uses Threefry in both modes.
+operation itself uses Threefry in both modes. In this mode, `jax.vmap` over
+`normal`, `bernoulli` or `categorical` raises `NotImplementedError`; use
+`prng_mode="threefry"` for that.
+
+In both modes, typed keys travel through the model as their `uint32` key
+data. A function can index or unpack the keys from `split`, use typed keys
+captured from closures or model state, carry keys through `scan`,
+`fori_loop` and `cond`, pass keys to an `@onnx_function` and return one
+from it.
 
 With [`prng_mode="threefry"`](api.md#random-numbers), the model computes
 JAX's Threefry-2x32 generator from the key using integer operators. The
 results of `jax.random.bits`, `split`, `fold_in` and `key` match JAX bit for
 bit. Pass a single key as a `uint32` input of shape `(2,)`. The traced
-function can also use typed keys captured from closures or model state,
-`vmap` over keys or seeds, and carry keys through `scan` and `cond`. Each
-Threefry evaluation adds about 120 nodes. Large draws generate counters
-with `Range` to avoid storing a table in the model.
+function can also `vmap` over keys or seeds. Each Threefry evaluation adds
+about 120 nodes. Large draws generate counters with `Range` to avoid storing
+a table in the model.
 
 * Use `jax_threefry_partitionable=True`, the JAX default.
 * Use keys from JAX's default `threefry2x32` generator. A key from another
@@ -155,8 +162,6 @@ with `Range` to avoid storing a table in the model.
   runtime, request `dtype=jnp.float32` explicitly when x64 is enabled.
   See also the [kernel gaps for `randint` on older runtimes](../about/dependencies.md#onnx-runtime-kernel-gaps).
 * Shapes passed to the samplers must be static.
-* `@onnx_function` bodies that are traced while lowering are not rewritten,
-  so typed keys inside them are not supported in this mode.
 
 ### Cumulative Products from Opset 26
 

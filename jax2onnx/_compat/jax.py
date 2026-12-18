@@ -247,6 +247,20 @@ def preserve_precision_globals() -> Iterator[None]:
                 jax.config.update(name, original)
 
 
+def bind_eqn_primitive(eqn: JaxprEqn, args: Sequence[Any], params: Any) -> Any:
+    """Bind ``eqn``'s primitive to ``args`` with ``params``, as ``eval_jaxpr`` does.
+
+    ``get_bind_params`` turns the body of ``shard_map`` and other call
+    primitives into what ``bind`` expects. JAX 0.12 returns only the bind
+    parameters; older releases also return functions that precede the operands.
+    """
+    bind_params = eqn.primitive.get_bind_params(params)
+    if isinstance(bind_params, tuple):
+        subfuns, bind_params = bind_params
+        return eqn.primitive.bind(*subfuns, *args, **bind_params)
+    return eqn.primitive.bind(*args, **bind_params)
+
+
 def prng_impl(dtype: Any) -> Any:
     """Generator implementation behind a typed PRNG key dtype, or ``None``.
 
@@ -305,6 +319,7 @@ __all__ = [
     "Var",
     "ad",
     "batching",
+    "bind_eqn_primitive",
     "call_hi_primitive_jaxpr",
     "canonicalize_precision",
     "concrete_or_error",

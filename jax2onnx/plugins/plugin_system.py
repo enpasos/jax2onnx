@@ -98,6 +98,9 @@ PLUGIN_REGISTRY: PluginRegistry = PluginRegistry()
 PatchCallable = Callable[[Callable[..., Any]], Callable[..., Any]]
 PatchSpec = tuple[PatchCallable, list[Any], str]
 
+# Primitive names of @onnx_function calls: f"{prefix}{qualified target}".
+ONNX_FUNCTION_PRIMITIVE_PREFIX: Final[str] = "onnx_fn::"
+
 # Qualified target name -> FunctionPlugin (for reference)
 ONNX_FUNCTION_PLUGIN_REGISTRY: Dict[str, "FunctionPlugin"] = {}
 
@@ -1172,13 +1175,18 @@ class FunctionPlugin(PrimitivePlugin):
             with _restore_function_trace_context(trace_context):
                 return callee(*arguments[:base_count], **kwargs)
 
+        # Imported here because _physicalize imports this module.
+        from jax2onnx.plugins.jax.random._physicalize import physicalize_closed_jaxpr
+
         active = _IN_FUNCTION_BUILD.get()
         token = _IN_FUNCTION_BUILD.set(active | {self.name})
         try:
             with _activate_full_plugin_worlds_for_body(), jax.enable_x64(True):
-                return jax.make_jaxpr(wrapped)(
+                closed = jax.make_jaxpr(wrapped)(
                     *base_specs, *(capture.spec for capture in captures.dynamic)
                 )
+                # Typed PRNG keys travel as their key data, as in the outer JAXPR.
+                return physicalize_closed_jaxpr(closed)
         finally:
             _IN_FUNCTION_BUILD.reset(token)
 
@@ -1248,6 +1256,17 @@ class FunctionPlugin(PrimitivePlugin):
     ) -> None:
         inputs = [ctx.require_value_for_var(var) for var in eqn.invars]
         inputs.extend(capture.value for capture in captures.dynamic)
+        for var, declared in zip(eqn.outvars, definition.outputs):
+            if jax.dtypes.issubdtype(var.aval.dtype, jax.dtypes.prng_key):
+                # A typed key has no ONNX dtype; the function returns its key data.
+                ctx.bind_value_for_var(
+                    var,
+                    ir.Value(
+                        name=ctx.fresh_name("key_data"),
+                        type=declared.type,
+                        shape=declared.shape,
+                    ),
+                )
         outputs = [ctx.allocate_value_for_var(var) for var in eqn.outvars]
         builder = ctx.builder
         # Builder names have a numeric suffix starting at zero; calls historically start at one.
@@ -1280,7 +1299,7 @@ def _register_onnx_function_plugin(
     override_name: str | None,
 ) -> tuple[str, FunctionPlugin]:
     qual = _qualname_of_target(actual_target)
-    prim_name = f"onnx_fn::{qual}"
+    prim_name = f"{ONNX_FUNCTION_PRIMITIVE_PREFIX}{qual}"
     plugin = PLUGIN_REGISTRY.get(prim_name)
 
     if plugin is None:
