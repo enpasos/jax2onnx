@@ -116,6 +116,10 @@ inspect how it works and upgrade without surprises.
   `prng_mode="threefry"` at the default opset 23, ONNX Runtime makes the
   same accept decisions as JAX from the same key, and the samples agree up
   to float32 rounding.
+* **A likelihood written as a loop.** A second model in the example, an
+  AR(1) time series, accumulates its likelihood with `lax.scan`. Its
+  leapfrog gradient therefore exports a reverse scan inside the
+  `fori_loop`, which relies on the loop gradients above.
 
 ## Current Version
 

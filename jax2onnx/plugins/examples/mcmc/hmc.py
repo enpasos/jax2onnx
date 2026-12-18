@@ -148,3 +148,77 @@ register_example(
         },
     ],
 )
+
+# AR(1) series y_t = 0.8 y_{t-1} + 0.5 e_t with 30 steps, built with NumPy.
+_e: np.ndarray = np.random.default_rng(11).normal(size=30)
+_AR_Y: np.ndarray = np.zeros(30, dtype=np.float32)
+for _t in range(1, 30):
+    _AR_Y[_t] = 0.8 * _AR_Y[_t - 1] + 0.5 * _e[_t]
+
+
+def ar1_log_prob(theta: jax.Array) -> jax.Array:
+    """Log posterior of ``(phi, log_sigma)`` for an AR(1) model.
+
+    The likelihood is accumulated with ``lax.scan``, so ``jax.grad`` of this
+    density exports a reverse scan inside the leapfrog ``fori_loop``.
+    """
+    phi, log_sigma = theta[0], theta[1]
+    y = jnp.asarray(_AR_Y)
+
+    def step(
+        total: jax.Array, pair: tuple[jax.Array, jax.Array]
+    ) -> tuple[jax.Array, None]:
+        prev, cur = pair
+        z = (cur - phi * prev) * jnp.exp(-log_sigma)
+        return total - 0.5 * z**2 - log_sigma, None
+
+    log_lik, _ = jax.lax.scan(step, jnp.zeros((), theta.dtype), (y[:-1], y[1:]))
+    return log_lik - 0.5 * jnp.sum(theta**2)
+
+
+def ar1_hmc_step(q: jax.Array, key_data: jax.Array) -> tuple[jax.Array, jax.Array]:
+    return hmc_step(ar1_log_prob, q, jax.random.wrap_key_data(key_data))
+
+
+def ar1_hmc_chain(key_data: jax.Array) -> tuple[jax.Array, jax.Array]:
+    return hmc_chain(ar1_log_prob, jnp.array([0.5, -0.5], jnp.float32), key_data)
+
+
+register_example(
+    component="HmcAutoregressive",
+    description=(
+        "Hamiltonian Monte Carlo for an AR(1) model whose likelihood is a "
+        "lax.scan, so the leapfrog gradient exports a reverse scan."
+    ),
+    since="0.20.1",
+    context="examples.mcmc",
+    children=["jax.lax.scan", "jax.random.normal", "jax.random.uniform"],
+    testcases=[
+        {
+            "testcase": "hmc_ar1_step",
+            "callable": ar1_hmc_step,
+            "input_values": [
+                np.array([0.5, -0.5], dtype=np.float32),
+                np.array([0, 5], dtype=np.uint32),
+            ],
+            "prng_mode": "threefry",
+            "expected_output_shapes": [(2,), ()],
+            "expected_output_dtypes": [np.dtype(np.float32), np.dtype(np.bool_)],
+            "run_only_f32_variant": True,
+            "post_check_onnx_graph": EG(["Loop", "If"], must_absent=_NO_RANDOM_OPS),
+        },
+        {
+            "testcase": "hmc_ar1_chain",
+            "callable": ar1_hmc_chain,
+            "input_values": [np.array([0, 5], dtype=np.uint32)],
+            "prng_mode": "threefry",
+            "expected_output_shapes": [
+                ("JAX2ONNX_DYNAMIC_DIM_SENTINEL", 2),
+                ("JAX2ONNX_DYNAMIC_DIM_SENTINEL",),
+            ],
+            "expected_output_dtypes": [np.dtype(np.float32), np.dtype(np.bool_)],
+            "run_only_f32_variant": True,
+            "post_check_onnx_graph": EG(["Loop"], must_absent=_NO_RANDOM_OPS),
+        },
+    ],
+)
