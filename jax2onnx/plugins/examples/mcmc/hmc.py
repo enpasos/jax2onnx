@@ -12,10 +12,13 @@ same key.
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
+import onnx_ir as ir
+from onnx_ir.traversal import RecursiveGraphIterator
 
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.plugin_system import register_example
@@ -105,7 +108,50 @@ def logistic_hmc_chain(key_data: jax.Array) -> tuple[jax.Array, jax.Array]:
     return hmc_chain(logistic_log_prob, jnp.zeros(2, jnp.float32), key_data)
 
 
-_NO_RANDOM_OPS: list[str] = ["RandomNormal", "RandomNormalLike", "RandomUniform"]
+# ONNX operators that draw random numbers without a key.
+_ONNX_RANDOM_OPS: frozenset[str] = frozenset(
+    {
+        "Bernoulli",
+        "Multinomial",
+        "RandomNormal",
+        "RandomNormalLike",
+        "RandomUniform",
+        "RandomUniformLike",
+    }
+)
+
+
+def _expect_keyed_graph(patterns: list[str]) -> Callable[[Any], bool]:
+    """Match ``patterns`` and reject ONNX random operators in every graph.
+
+    ``expect_graph`` searches only the top graph, but the chain testcases draw
+    their samples inside the body of the scan's ``Loop``, so the random
+    operators are looked for in ``Loop`` and ``If`` bodies and functions too.
+    """
+    check_structure = EG(patterns)
+
+    def check(model: Any) -> bool:
+        ir_model = (
+            model if isinstance(model, ir.Model) else ir.serde.deserialize_model(model)
+        )
+        graphs: list[ir.Graph | ir.Function] = [
+            ir_model.graph,
+            *ir_model.functions.values(),
+        ]
+        found = sorted(
+            {
+                node.op_type
+                for graph in graphs
+                for node in RecursiveGraphIterator(graph)
+                if node.op_type in _ONNX_RANDOM_OPS
+            }
+        )
+        if found:
+            raise AssertionError(f"ONNX random operators in the graph: {found}")
+        return bool(check_structure(model))
+
+    return check
+
 
 register_example(
     component="HmcLogisticRegression",
@@ -129,22 +175,22 @@ register_example(
             "expected_output_shapes": [(2,), ()],
             "expected_output_dtypes": [np.dtype(np.float32), np.dtype(np.bool_)],
             "run_only_f32_variant": True,
-            "post_check_onnx_graph": EG(["Loop", "If"], must_absent=_NO_RANDOM_OPS),
+            "post_check_onnx_graph": _expect_keyed_graph(["Loop", "If"]),
         },
         {
             "testcase": "hmc_logistic_chain",
             "callable": logistic_hmc_chain,
             "input_values": [np.array([0, 3], dtype=np.uint32)],
             "prng_mode": "threefry",
-            # The scan has closed-over inputs, so the graph declares the stacked
-            # outputs with a symbolic length; ONNX Runtime returns N_SAMPLES rows.
+            # The export declares the stacked outputs of every lax.scan with a
+            # symbolic length; ONNX Runtime returns N_SAMPLES rows.
             "expected_output_shapes": [
                 ("JAX2ONNX_DYNAMIC_DIM_SENTINEL", 2),
                 ("JAX2ONNX_DYNAMIC_DIM_SENTINEL",),
             ],
             "expected_output_dtypes": [np.dtype(np.float32), np.dtype(np.bool_)],
             "run_only_f32_variant": True,
-            "post_check_onnx_graph": EG(["Loop"], must_absent=_NO_RANDOM_OPS),
+            "post_check_onnx_graph": _expect_keyed_graph(["Loop"]),
         },
     ],
 )
@@ -205,7 +251,7 @@ register_example(
             "expected_output_shapes": [(2,), ()],
             "expected_output_dtypes": [np.dtype(np.float32), np.dtype(np.bool_)],
             "run_only_f32_variant": True,
-            "post_check_onnx_graph": EG(["Loop", "If"], must_absent=_NO_RANDOM_OPS),
+            "post_check_onnx_graph": _expect_keyed_graph(["Loop", "If"]),
         },
         {
             "testcase": "hmc_ar1_chain",
@@ -218,7 +264,7 @@ register_example(
             ],
             "expected_output_dtypes": [np.dtype(np.float32), np.dtype(np.bool_)],
             "run_only_f32_variant": True,
-            "post_check_onnx_graph": EG(["Loop"], must_absent=_NO_RANDOM_OPS),
+            "post_check_onnx_graph": _expect_keyed_graph(["Loop"]),
         },
     ],
 )

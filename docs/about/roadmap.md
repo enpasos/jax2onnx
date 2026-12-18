@@ -119,7 +119,9 @@ inspect how it works and upgrade without surprises.
 * **A likelihood written as a loop.** A second model in the example, an
   AR(1) time series, accumulates its likelihood with `lax.scan`. Its
   leapfrog gradient therefore exports a reverse scan inside the
-  `fori_loop`, which relies on the loop gradients above.
+  `fori_loop`, which relies on the loop gradients above. Thanks to
+  [@yutomi7a](https://github.com/yutomi7a) for
+  [#342](https://github.com/enpasos/jax2onnx/pull/342).
 
 ## Current Version
 
