@@ -4,17 +4,20 @@
 
 Typed keys (``jax.random.key``, ``wrap_key_data``, Flax NNX ``Rngs``) give
 values with an extended ``key<fry>`` dtype. Structural operations on them,
-such as ``slice`` after ``split(key)[1]``, have no ONNX dtype. With
-``prng_mode="threefry"`` the converter re-traces the JAXPR so that keys travel
-as key data:
+such as ``slice`` after ``split(key)[1]``, have no ONNX dtype. In every
+``prng_mode`` the converter re-traces the JAXPR so that keys travel as key
+data:
 
 * ``random_wrap`` / ``random_unwrap`` / ``random_clone`` become no-ops;
 * typed keys that the function captured, for example from a closure or a
   model's state, are replaced by their key data before the re-trace;
-* ``random_bits``, ``random_split``, ``random_fold_in`` and ``random_seed``
-  wrap their key operands locally and unwrap key results;
+* ``random_bits``, ``random_split``, ``random_fold_in`` and ``random_seed``,
+  the samplers that ``prng_mode="onnx"`` binds as primitives of their own and
+  ``@onnx_function`` calls wrap their key operands locally and unwrap key
+  results;
 * other first-order operations on keys run once per key word and stack the
-  two results along a trailing axis;
+  results along a trailing axis, two words for ``threefry2x32`` keys and four
+  for ``rbg`` keys;
 * calls are inlined, and nested JAXPRs (``scan``, ``while``, ``cond``) are
   re-traced the same way.
 """
@@ -27,9 +30,19 @@ import jax
 from jax import lax
 
 from jax2onnx._compat.jax import ClosedJaxpr, Jaxpr, Literal, prng_impl
+from jax2onnx.plugins.plugin_system import ONNX_FUNCTION_PRIMITIVE_PREFIX
 
 _KEY_PRIMITIVES: Final[frozenset[str]] = frozenset(
-    {"random_bits", "random_split", "random_fold_in", "random_seed"}
+    {
+        "random_bits",
+        "random_split",
+        "random_fold_in",
+        "random_seed",
+        # Samplers bound by the plugins in prng_mode="onnx".
+        "jax.random.bernoulli",
+        "jax.random.categorical",
+        "jax.random.normal",
+    }
 )
 _PASSTHROUGH_PRIMITIVES: Final[frozenset[str]] = frozenset(
     {"random_wrap", "random_unwrap", "random_clone"}
@@ -47,6 +60,10 @@ _INLINE_PRIMITIVES: Final[frozenset[str]] = frozenset(
         "checkpoint",
     }
 )
+
+
+def _wraps_keys_locally(name: str) -> bool:
+    return name in _KEY_PRIMITIVES or name.startswith(ONNX_FUNCTION_PRIMITIVE_PREFIX)
 
 
 def _is_key_aval(aval: Any) -> bool:
@@ -97,11 +114,14 @@ def _word(x: Any, index: int) -> Any:
     return lax.index_in_dim(x, index, axis=-1, keepdims=False)
 
 
-def _stack_words(a: Any, b: Any) -> Any:
-    axis = len(a.shape)
-    return lax.concatenate(
-        [lax.expand_dims(a, (axis,)), lax.expand_dims(b, (axis,))], axis
-    )
+def _stack_words(words: Sequence[Any]) -> Any:
+    axis = len(words[0].shape)
+    return lax.concatenate([lax.expand_dims(w, (axis,)) for w in words], axis)
+
+
+def _key_words(aval: Any) -> int:
+    """Number of ``uint32`` words in one key of the extended dtype of ``aval``."""
+    return int(_physical_spec(aval).shape[-1])
 
 
 def _bind(eqn: Any, args: Sequence[Any], params: dict[str, Any]) -> list[Any]:
@@ -115,8 +135,7 @@ def _physicalize_param(value: Any) -> Any:
     if isinstance(value, Jaxpr):
         if _jaxpr_has_keys(value):
             raise NotImplementedError(
-                "prng_mode='threefry' cannot rewrite an open JAXPR that carries "
-                "typed PRNG keys"
+                "cannot rewrite an open JAXPR that carries typed PRNG keys"
             )
         return value
     if isinstance(value, tuple):
@@ -160,7 +179,7 @@ def _eval(jaxpr: Jaxpr, consts: Sequence[Any], args: Sequence[Any]) -> list[Any]
 
         if name in _PASSTHROUGH_PRIMITIVES:
             outs = ins
-        elif name in _KEY_PRIMITIVES:
+        elif _wraps_keys_locally(name):
             wrapped = [
                 jax.random.wrap_key_data(x, impl=prng_impl(v.aval.dtype)) if k else x
                 for x, v, k in zip(ins, eqn.invars, in_keys)
@@ -181,13 +200,22 @@ def _eval(jaxpr: Jaxpr, consts: Sequence[Any], args: Sequence[Any]) -> list[Any]
             params = {k: _physicalize_param(v) for k, v in eqn.params.items()}
             outs = _bind(eqn, ins, params)
         elif any(in_keys) or any(out_keys):
-            per_word: list[list[Any]] = []
-            for index in (0, 1):
-                word_args = [_word(x, index) if k else x for x, k in zip(ins, in_keys)]
-                per_word.append(_bind(eqn, word_args, dict(eqn.params)))
+            key_aval = next(
+                v.aval
+                for v, k in zip((*eqn.invars, *eqn.outvars), (*in_keys, *out_keys))
+                if k
+            )
+            per_word = [
+                _bind(
+                    eqn,
+                    [_word(x, index) if k else x for x, k in zip(ins, in_keys)],
+                    dict(eqn.params),
+                )
+                for index in range(_key_words(key_aval))
+            ]
             outs = [
-                _stack_words(a, b) if k else a
-                for a, b, k in zip(per_word[0], per_word[1], out_keys)
+                _stack_words([word[j] for word in per_word]) if k else per_word[0][j]
+                for j, k in enumerate(out_keys)
             ]
         else:
             outs = _bind(eqn, ins, dict(eqn.params))

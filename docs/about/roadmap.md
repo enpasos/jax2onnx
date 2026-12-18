@@ -107,6 +107,21 @@ inspect how it works and upgrade without surprises.
   reinterpretation still needs opset 26. See
   [Bit Reinterpretation below Opset 26](../user_guide/known_limitations.md#bit-reinterpretation-below-opset-26).
 
+#### Typed keys in both PRNG modes
+
+* **Split keys export in the default mode.** With the default
+  `prng_mode="onnx"`, a function that unpacked or indexed the keys from
+  `jax.random.split`, carried keys through `lax.scan`, `lax.fori_loop` or
+  `lax.cond`, or captured a typed key raised `TypeError: Aval missing dtype`.
+  Typed keys now travel as their `uint32` key data in both modes, as they
+  already did with `prng_mode="threefry"`. Keys of the `rbg` generator keep
+  all four words.
+* **Typed keys in `@onnx_function`s.** In both modes, a function body can
+  now split and index typed keys, and a function can return a key. With
+  `prng_mode="threefry"`, passing a typed key to an `@onnx_function` had
+  raised `TypeError`. See
+  [Key-faithful random numbers](../user_guide/known_limitations.md#key-faithful-random-numbers).
+
 #### Example: Hamiltonian Monte Carlo
 
 * **A sampler that follows the key.** The new `examples.mcmc` example runs
