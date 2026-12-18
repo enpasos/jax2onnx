@@ -107,6 +107,20 @@ inspect how it works and upgrade without surprises.
   reinterpretation still needs opset 26. See
   [Bit Reinterpretation below Opset 26](../user_guide/known_limitations.md#bit-reinterpretation-below-opset-26).
 
+#### Example: Hamiltonian Monte Carlo
+
+* **A sampler that follows the key.** The new `examples.mcmc` example runs
+  Hamiltonian Monte Carlo for a Bayesian logistic regression in plain JAX:
+  `jax.grad` inside a `lax.fori_loop` leapfrog integrator, a `lax.cond`
+  accept step and a `lax.scan` over the chain. With
+  `prng_mode="threefry"` at the default opset 23, ONNX Runtime makes the
+  same accept decisions as JAX from the same key, and the samples agree up
+  to float32 rounding.
+* **A likelihood written as a loop.** A second model in the example, an
+  AR(1) time series, accumulates its likelihood with `lax.scan`. Its
+  leapfrog gradient therefore exports a reverse scan inside the
+  `fori_loop`, which relies on the loop gradients above.
+
 ## Current Version
 
 ### **jax2onnx 0.20.0**
