@@ -4,18 +4,21 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Any, Callable, Dict, Iterator, Optional, cast
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 
 class ConstantFolder:
     def __init__(self) -> None:
-        self._known: Dict[int, NDArray[np.generic]] = {}
+        # JAX literals can be unhashable. Keep each object alive alongside its
+        # value so Python cannot reuse its id across inlined JAXPRs.
+        self._known: Dict[int, tuple[object, NDArray[np.generic]]] = {}
         self._producer: Dict[int, tuple[Any, int]] = {}
         self._handlers: Dict[str, Callable[..., Any]] = {}
 
-    def register_const(self, var: Any, value: np.ndarray) -> None:
-        arr = np.asarray(value)
-        self._known[id(var)] = cast(NDArray[np.generic], arr)
+    def register_const(self, var: object, value: ArrayLike) -> NDArray[np.generic]:
+        arr = cast(NDArray[np.generic], np.asarray(value))
+        self._known[id(var)] = (var, arr)
+        return arr
 
     def install_producers(self, jaxpr: Any) -> None:
         self._producer.clear()
@@ -40,15 +43,13 @@ class ConstantFolder:
 
     def try_evaluate(self, var: Any) -> Optional[NDArray[np.generic]]:
         vid = id(var)
-        if vid in self._known:
-            return self._known[vid]
+        cached = self._known.get(vid)
+        if cached is not None and cached[0] is var:
+            return cached[1]
 
         literal = getattr(var, "val", None)
         if literal is not None:
-            arr = np.asarray(literal)
-            cast_arr = cast(NDArray[np.generic], arr)
-            self._known[vid] = cast_arr
-            return cast_arr
+            return self.register_const(var, literal)
 
         producer = self._producer.get(vid)
         if producer is None:
@@ -81,7 +82,8 @@ class ConstantFolder:
         else:
             return None
 
-        for outvar, raw_output in zip(eqn.outvars, outputs):
-            arr = np.asarray(raw_output)
-            self._known[id(outvar)] = cast(NDArray[np.generic], arr)
-        return self._known.get(id(eqn.outvars[output_index]))
+        values = [
+            self.register_const(outvar, raw_output)
+            for outvar, raw_output in zip(eqn.outvars, outputs)
+        ]
+        return values[output_index]

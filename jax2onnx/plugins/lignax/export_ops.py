@@ -73,7 +73,7 @@ def _operands(
     jaxpr_primitive="lignax.dequantize_linear",
     jax_doc=_DOC_URL,
     onnx=[_DEQUANTIZE_LINEAR],
-    since="0.20.1",
+    since="0.21.0",
     context="primitives.lignax",
     component="dequantize_linear",
     testcases=(
@@ -190,7 +190,7 @@ class DequantizeLinearPlugin(PrimitiveLeafPlugin):
     jaxpr_primitive="lignax.quantize_dequantize_linear",
     jax_doc=_DOC_URL,
     onnx=[_QUANTIZE_LINEAR, _DEQUANTIZE_LINEAR],
-    since="0.20.1",
+    since="0.21.0",
     context="primitives.lignax",
     component="quantize_dequantize_linear",
     testcases=(

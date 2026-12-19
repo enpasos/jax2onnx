@@ -1,5 +1,18 @@
 # Past Versions
 
+- **0.20.0** added `to_onnx(..., prng_mode="threefry")`, which reproduces
+  `jax.random.bits`, `split` and `fold_in` from a key bit for bit at opset 18
+  or later and builds float samples with `BitCast` from opset 26 (see
+  [key-faithful random numbers](../user_guide/known_limitations.md#key-faithful-random-numbers)).
+  Every `jax.image.resize` method can keep an unknown batch size, and
+  `nearest`, `linear`, `cubic` and `cubic-pytorch` can compute resized sizes at
+  runtime. Resizing selects the same pixels and result types as JAX and adds
+  `lanczos3` and `lanczos5`. Integer `jnp.arange` keeps the length and the
+  wrapped values of JAX for narrow and unsigned dtypes, and `jax.vmap` over
+  nested `lax.cond` calls with a predicate per sample runs in ONNX Runtime.
+  The release requires `onnx-ir>=1.2.0`, which keeps `+0.0` and `-0.0`
+  attributes distinct and preserves state metadata in external tensors (see
+  [why the minimum changed](dependencies.md#why-jax2onnx-requires-onnx-ir-120)).
 - **0.19.2** fixed `jax.vmap` exports for dot and matrix products, outer
   products, broadcasting between samples of different ranks, Equinox layers
   and `jax.nn.standardize`. Reshapes now respect axis order, including

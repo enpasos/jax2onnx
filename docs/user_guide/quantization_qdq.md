@@ -12,6 +12,8 @@ Lignax is optional and needs Python 3.12 and JAX 0.11.1 or newer:
 pip install jax2onnx lignax
 ```
 
+The export is tested with lignax 0.3.0.
+
 ## Export a Quantized Layer
 
 ```python
@@ -54,6 +56,14 @@ Three parts of this example matter:
   stores them as a fixed initializer, which ONNX Runtime needs to use its 4-bit
   kernel. See [Model State as Inputs](state_inputs.md).
 
+`per_channel_linear()` gives each row of the weights its own scale, which suits
+the `(out, in)` layout of this example and of `eqx.nn.Linear`. A Flax
+`nnx.Linear` kernel is stored as `(in, out)`. Quantize its transpose, as in
+`lignax.quantize(layer.kernel[...].T, spec)`, and transpose the dequantized
+kernel back.
+Quantized as stored, the kernel has one scale per input feature, which ONNX
+Runtime cannot compute in its integer kernels, so the product runs in FP32.
+
 ## Fixed four-bit kernels
 
 For a weight-only dense product `x @ kernel.dequantize().T` at opset 21 or
@@ -69,7 +79,10 @@ This requires a single use, static matrix dimensions, fixed parameters and
 one scale per tensor, per output or per block of input features. Shared or
 overridable kernels keep their source layout. If a `lax.map` or `lax.scan`
 body alone uses the unchanged dequantized weight, the exporter can move the
-initializers into that body. Every declared array that changes shape, order
+initializers into that body. Call `kernel.dequantize()` outside the body for
+this: codes that the body dequantizes itself enter the loop as INT8 or UINT8,
+because ONNX Runtime has no `Loop` kernel for four-bit state, and the product
+computes in FP32. Every declared array that changes shape, order
 or graph needs permission. Keep the defaults if a reader expects the original
 layout.
 

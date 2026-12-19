@@ -6,7 +6,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
+import pytest
 
+from jax2onnx.converter import ir_constants
 from jax2onnx.converter.ir_constants import ConstantFolder
 
 
@@ -22,6 +24,23 @@ def _eqn(
         invars=invars,
         outvars=outvars,
         params=params or {},
+    )
+
+
+def test_constant_folder_does_not_reuse_a_literal_for_dynamic_indices(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Simulate the address reuse seen between inlined jit bodies in intersect1d.
+    monkeypatch.setattr(ir_constants, "id", lambda _: 1, raising=False)
+    folder = ConstantFolder()
+    literal = SimpleNamespace(val=np.int32(0))
+    folder.register_const(literal, np.asarray(literal.val))
+    np.testing.assert_array_equal(folder.try_evaluate(literal), np.int32(0))
+
+    indices = SimpleNamespace(aval=SimpleNamespace(shape=(3, 1)))
+    assert folder.try_evaluate(indices) is None
+    np.testing.assert_array_equal(
+        folder.try_evaluate(SimpleNamespace(val=np.int32(4))), np.int32(4)
     )
 
 
