@@ -40,6 +40,7 @@ from __future__ import annotations
 
 from typing import Final
 
+import numpy as np
 import onnx_ir as ir
 
 from .optimizer_graph_utils import consumers_in_graph
@@ -754,3 +755,137 @@ def move_dequantize_below_layout_ops(graph: ir.Graph) -> None:
             pending.append(_move_below(dequantize, layout, keep_pair=stays))
         if _remove_if_unused(dequantize) and quantize is not None:
             _remove_if_unused(quantize)
+
+
+_PRODUCTS: Final = frozenset({"MatMul", "Gemm"})
+# Codes that ONNX Runtime's QGemm and MatMulIntegerToFloat take.
+_BYTE_CODES: Final = frozenset({ir.DataType.INT8, ir.DataType.UINT8})
+_FLOAT_SCALES: Final = frozenset({ir.DataType.FLOAT, ir.DataType.FLOAT16})
+
+
+def _fuses_correctly(product: ir.Node, index: int, dequantize: ir.Node) -> bool:
+    """Tell whether ONNX Runtime can run ``product`` on the codes of ``dequantize``.
+
+    Its integer kernels take one scale for the left operand and one scale per
+    output column of the right one. Its fusion does not check the axis or the
+    block size of ``DequantizeLinear``, and it returns wrong values for a scale
+    per contracted row.
+    """
+    codes, scale = dequantize.inputs[0], dequantize.inputs[1]
+    assert codes is not None and scale is not None and scale.shape is not None
+    if len(scale.shape) == 0:
+        return True
+    if index != 1 or dequantize.attributes.get_int("block_size", 0) != 0:
+        return False
+    if codes.shape is None:
+        return False
+    rank = len(codes.shape)
+    axis = dequantize.attributes.get_int("axis", 1)
+    if not -rank <= axis < rank:
+        return False
+    axis %= rank
+    if product.op_type == "Gemm":
+        return axis == (0 if product.attributes.get_int("transB", 0) else 1)
+    return rank >= 2 and axis == rank - 1
+
+
+def _dequantized_apart(dequantize: ir.Node) -> ir.Value:
+    """Compute the results of ``dequantize`` as offsets times scales.
+
+    Both factors come from a ``DequantizeLinear`` with the original axis and
+    block size: the codes with unit scales, and unit codes with the scales.
+    Each is exact, so their product rounds once, as ``dequantize`` does.
+    """
+    graph = dequantize.graph
+    codes, scale = dequantize.inputs[0], dequantize.inputs[1]
+    result = dequantize.outputs[0]
+    assert graph is not None and codes is not None and scale is not None
+    assert scale.dtype is not None and scale.shape is not None
+    name = result.name
+    shape = tuple(scale.shape.numpy())
+    constants = [
+        _body_constant(
+            f"{name}_unit_scale", ir.tensor(np.ones(shape, scale.dtype.numpy()))
+        ),
+        _body_constant(f"{name}_unit_code", ir.tensor(np.int8(1))),
+        _body_constant(f"{name}_unit_zero_point", ir.tensor(np.zeros(shape, np.int8))),
+    ]
+    unit_scale, unit_code, unit_zero_point = (node.outputs[0] for node in constants)
+    attributes = list(dequantize.attributes.values())
+    codes_shape = ir.Value(
+        name=f"{name}_codes_shape",
+        type=ir.TensorType(ir.DataType.INT64),
+        shape=ir.Shape([None if codes.shape is None else len(codes.shape)]),
+    )
+    unit_codes = ir.Value(
+        name=f"{name}_unit_codes",
+        type=ir.TensorType(ir.DataType.INT8),
+        shape=codes.shape,
+    )
+    offsets = ir.Value(name=f"{name}_offsets", type=result.type, shape=result.shape)
+    scales = ir.Value(name=f"{name}_scales", type=result.type, shape=result.shape)
+    product = ir.Value(name=f"{name}_apart", type=result.type, shape=result.shape)
+    nodes = [
+        *constants,
+        ir.Node("", "Shape", inputs=[codes], outputs=[codes_shape]),
+        ir.Node("", "Expand", inputs=[unit_code, codes_shape], outputs=[unit_codes]),
+        ir.Node(
+            "",
+            "DequantizeLinear",
+            inputs=[codes, unit_scale, *dequantize.inputs[2:]],
+            attributes=attributes,
+            outputs=[offsets],
+            version=dequantize.version,
+        ),
+        ir.Node(
+            "",
+            "DequantizeLinear",
+            inputs=[unit_codes, scale, unit_zero_point],
+            attributes=attributes,
+            outputs=[scales],
+            version=dequantize.version,
+        ),
+        ir.Node("", "Mul", inputs=[offsets, scales], outputs=[product]),
+    ]
+    graph.insert_after(dequantize, nodes)
+    return product
+
+
+def dequantize_unfusable_operands_apart(graph: ir.Graph) -> None:
+    """Keep products in floating point where ONNX Runtime would fuse them wrongly.
+
+    ONNX Runtime fuses ``DequantizeLinear`` of INT8 or UINT8 codes into
+    ``QGemm`` or ``MatMulIntegerToFloat`` without checking where the scales
+    lie. A scale per contracted row then gives wrong values or fails at run
+    time, and so do block scales and a left operand with more than one scale.
+    Such an operand is dequantized as offsets times scales, which no runtime
+    fuses. Nested graphs are rewritten too, and other readers keep the original.
+    """
+    apart: dict[ir.Node, ir.Value] = {}
+    for product in list(ir.traversal.RecursiveGraphIterator(graph)):
+        if product.op_type not in _PRODUCTS or product.domain != "":
+            continue
+        for index, operand in enumerate(product.inputs[:2]):
+            dequantize = None if operand is None else operand.producer()
+            if (
+                dequantize is None
+                or dequantize.graph is not product.graph
+                or not _is_standard(dequantize, _DEQUANTIZE)
+            ):
+                continue
+            codes, scale = dequantize.inputs[0], dequantize.inputs[1]
+            if (
+                codes is None
+                or scale is None
+                or codes.dtype not in _BYTE_CODES
+                or scale.dtype not in _FLOAT_SCALES
+                or scale.shape is None
+                or not scale.shape.is_static()
+                or _fuses_correctly(product, index, dequantize)
+            ):
+                continue
+            if dequantize not in apart:
+                apart[dequantize] = _dequantized_apart(dequantize)
+            product.replace_input_with(index, apart[dequantize])
+    for dequantize in apart:
+        _remove_if_unused(dequantize)

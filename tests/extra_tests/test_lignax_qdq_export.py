@@ -673,6 +673,112 @@ def test_a_kernel_dequantized_before_a_mapped_body_runs_on_integers_there(
     assert "QGemm" in {node.op_type for node in body.node}
 
 
+@pytest.mark.parametrize("loop", ["map", "scan"])
+@pytest.mark.parametrize("rows", [(), (5,)], ids=["vector", "matrix"])
+def test_equinox_linear_with_a_dequantized_kernel_in_a_loop_body(
+    loop: str, rows: tuple[int, ...]
+) -> None:
+    linear = eqx.nn.Linear(16, 8, dtype=jnp.float32, key=jax.random.key(0))
+    kernel = lignax.quantize(linear.weight, presets.w8_per_channel)
+
+    def apply(kernel: Any, x: jax.Array) -> jax.Array:
+        # Weights only: the body's slice of x has no recorded shape.
+        def layer(row: jax.Array) -> jax.Array:
+            fn = eqx.tree_at(lambda m: m.weight, linear, kernel.dequantize())
+            return jax.vmap(fn)(row) if rows else fn(row)
+
+        if loop == "map":
+            return jax.lax.map(layer, x)
+        return jax.lax.scan(lambda c, row: (c, layer(row)), 0.0, x)[1]
+
+    x = _random((3, *rows, 16), seed=1)
+    with export_ops.lowering_context(mode="qdq"):
+        model = to_onnx(
+            jax.tree_util.Partial(apply, kernel),
+            [x],
+            state=[StateInput(kernel.values, name="kernel", overridable=False)],
+            input_names=["x"],
+        )
+
+    onnx.checker.check_model(model, full_check=True)
+    for level in (_ORT_LEVEL.ORT_DISABLE_ALL, _ORT_LEVEL.ORT_ENABLE_ALL):
+        np.testing.assert_allclose(
+            _run(model, x, level), apply(kernel, x), rtol=1e-5, atol=1e-5
+        )
+
+
+@pytest.mark.parametrize("layout", [False, True], ids=["fixed", "layout change"])
+def test_four_bit_kernel_dequantized_in_a_mapped_body_loads(layout: bool) -> None:
+    kernel = lignax.quantize(_random((8, 32)), _W4_PER_CHANNEL)
+
+    def apply(kernel: Any, x: jax.Array) -> jax.Array:
+        return jax.lax.map(lambda rows: rows @ kernel.dequantize().T, x)
+
+    x = _random((3, 5, 32), seed=1)
+    with export_ops.lowering_context(mode="qdq"):
+        model = to_onnx(
+            jax.tree_util.Partial(apply, kernel),
+            [x],
+            state=[
+                StateInput(
+                    kernel.values,
+                    name="kernel",
+                    overridable=False,
+                    allow_layout_change=layout,
+                )
+            ],
+            input_names=["x"],
+            opset=21,
+        )
+
+    onnx.checker.check_model(model, full_check=True)
+    (stored,) = [t for t in model.graph.initializer if t.name == "kernel"]
+    assert stored.data_type == onnx.TensorProto.INT4
+    # ONNX Runtime has no Loop kernel for INT4 state; the loop carries bytes.
+    config = {"session.qdq_matmulnbits_accuracy_level": "0"}
+    for level in (_ORT_LEVEL.ORT_DISABLE_ALL, _ORT_LEVEL.ORT_ENABLE_ALL):
+        np.testing.assert_allclose(
+            _run(model, x, level, session_config=config),
+            apply(kernel, x),
+            rtol=1e-5,
+            atol=1e-5,
+        )
+
+
+@pytest.mark.parametrize("features", [16, 8], ids=["square", "not square"])
+@pytest.mark.parametrize("batch", [(4,), (2, 3)], ids=["matrix", "sequence"])
+def test_flax_kernel_quantized_per_input_row_matches_jax_in_a_default_session(
+    features: int, batch: tuple[int, ...]
+) -> None:
+    nnx: Any = pytest.importorskip("flax.nnx")
+    graphdef, state = nnx.split(nnx.Linear(16, features, rngs=nnx.Rngs(0)))
+    # Quantized as stored, (in, out): one scale per contracted row.
+    kernel = lignax.quantize(state["kernel"][...], presets.w8_per_channel)
+    quantizer = _activation(-3.0, 3.0)
+
+    def apply(kernel: Any, x: jax.Array) -> jax.Array:
+        layer = nnx.merge(graphdef, state)
+        layer.kernel = nnx.Param(kernel.dequantize())
+        return layer(quantizer(x))
+
+    x = _random((*batch, 16), seed=1)
+    with export_ops.lowering_context(mode="qdq"):
+        model = to_onnx(
+            jax.tree_util.Partial(apply, kernel),
+            [x],
+            state=[StateInput(kernel.values, name="kernel", overridable=False)],
+            input_names=["x"],
+        )
+
+    onnx.checker.check_model(model, full_check=True)
+    # ONNX Runtime 1.32 fused such a kernel with per-column scales: wrong values
+    # for a square kernel, a failure at run time for the others.
+    for level in (_ORT_LEVEL.ORT_DISABLE_ALL, _ORT_LEVEL.ORT_ENABLE_ALL):
+        np.testing.assert_allclose(
+            _run(model, x, level), apply(kernel, x), rtol=1e-5, atol=1e-5
+        )
+
+
 def test_a_mapped_body_also_reads_the_dequantized_kernel_through_a_copy(
     tmp_path: Path,
 ) -> None:

@@ -88,7 +88,9 @@ class _Graph:
         return value
 
     def constant(self, name: str, array: Any) -> ir.Value:
-        return self.builder.add_initializer_from_array(name, np.asarray(array))
+        return self.builder.add_initializer_from_array(
+            name=name, array=np.asarray(array)
+        )
 
     def dequantized(
         self,
@@ -1011,3 +1013,167 @@ def test_leaves_loop_state_that_it_cannot_dequantize_in_the_body(
     assert not {"QuantizeLinear", "DequantizeLinear"} & set(
         _op_types(_loop_body(model.graph))
     )
+
+
+def _weight_product(
+    graph: _Graph, op_type: str, weight: ir.Value, *, trans_b: int = 0
+) -> tuple[ir.Value, np.ndarray]:
+    """Multiply a quantized activation by ``weight``; return the product and the input."""
+    assert weight.shape is not None
+    rows, columns = weight.shape.numpy()
+    contracted, columns = (columns, rows) if trans_b else (rows, columns)
+    activation = graph.dequantized(
+        graph.input("a", _FLOAT, (5, contracted)), _SCALE, _ZERO_POINT
+    )
+    attributes = {"transB": ir.AttrInt64("transB", trans_b)} if trans_b else {}
+    product = graph.builder.op(
+        op_type,
+        [activation, weight],
+        attributes,
+        output=ir.val("product", dtype=_FLOAT, shape=(5, columns)),
+    )
+    return product, _values(5, (5, contracted))
+
+
+def _scaled(
+    codes: np.ndarray, zero_point: int, scales: np.ndarray, axis: int
+) -> np.ndarray:
+    offsets = codes.astype(np.int32) - np.int32(zero_point)
+    return (offsets * np.expand_dims(scales, 1 - axis)).astype(np.float32)
+
+
+def _dequantized_operands(graph: ir.Graph) -> list[tuple[str, int]]:
+    """Return the products and positions that read DequantizeLinear with several scales."""
+    found = []
+    for node in graph:
+        for index, value in enumerate(node.inputs[:2]):
+            producer = None if value is None else value.producer()
+            if (
+                node.op_type in ("MatMul", "Gemm")
+                and producer is not None
+                and producer.op_type == "DequantizeLinear"
+                and producer.inputs[1] is not None
+                and producer.inputs[1].shape != ir.Shape([])
+            ):
+                found.append((node.outputs[0].name, index))
+    return found
+
+
+@pytest.mark.parametrize(
+    ("op_type", "trans_b", "shape"),
+    [
+        ("MatMul", 0, (4, 4)),
+        ("MatMul", 0, (4, 3)),
+        ("Gemm", 0, (4, 4)),
+        ("Gemm", 1, (4, 4)),
+    ],
+    ids=["MatMul", "MatMul, not square", "Gemm", "Gemm, transposed"],
+)
+def test_scale_per_contracted_row_keeps_the_product_in_floating_point(
+    op_type: str, trans_b: int, shape: tuple[int, int], tmp_path: Path
+) -> None:
+    # A Flax kernel quantized with one scale per row has this form.
+    axis = 1 if trans_b else 0
+    graph = _Graph()
+    codes = np.random.default_rng(7).integers(-64, 65, shape).astype(np.int8)
+    scales = np.linspace(0.05, 0.4, shape[axis]).astype(np.float32)
+    weight = graph.dequantized(
+        graph.constant("codes", codes),
+        scales,
+        np.zeros(shape[axis], np.int8),
+        axis=axis,
+    )
+    product, a = _weight_product(graph, op_type, weight, trans_b=trans_b)
+    model = graph.model(product)
+
+    optimize_graph(model)
+
+    assert _dequantized_operands(model.graph) == []
+    kernel = _scaled(codes, 0, scales, axis)
+    activation = _dequantize(_quantize(a, _SCALE, _ZERO_POINT), _SCALE, _ZERO_POINT)
+    expected = activation @ (kernel.T if trans_b else kernel)
+    np.testing.assert_allclose(_run(model, {"a": a})[0], expected, rtol=1e-6)
+    # ONNX Runtime 1.32 fused the original into QGemm or MatMulIntegerToFloat
+    # with the scales taken per column: wrong values, or a failure at run time.
+    np.testing.assert_allclose(
+        _run(model, {"a": a}, optimized_path=tmp_path / "optimized.onnx")[0],
+        expected,
+        rtol=1e-6,
+    )
+
+
+def test_scale_per_output_column_still_reaches_an_integer_kernel(
+    tmp_path: Path,
+) -> None:
+    graph = _Graph()
+    codes = np.random.default_rng(7).integers(-64, 65, (4, 3)).astype(np.int8)
+    scales = np.float32([0.25, 0.5, 1.0])
+    weight = graph.dequantized(
+        graph.constant("codes", codes), scales, np.zeros(3, np.int8), axis=1
+    )
+    product, a = _weight_product(graph, "MatMul", weight)
+    model = graph.model(product)
+
+    optimize_graph(model)
+
+    assert _dequantized_operands(model.graph) == [("product", 1)]
+    optimized = tmp_path / "optimized.onnx"
+    activation = _dequantize(_quantize(a, _SCALE, _ZERO_POINT), _SCALE, _ZERO_POINT)
+    np.testing.assert_allclose(
+        _run(model, {"a": a}, optimized_path=optimized)[0],
+        activation @ _scaled(codes, 0, scales, 1),
+        rtol=1e-6,
+    )
+    assert "MatMulIntegerToFloat" in {
+        n.op_type for n in onnx.load(optimized).graph.node
+    }
+
+
+def test_block_scales_and_a_left_operand_with_row_scales_stay_in_floating_point(
+    tmp_path: Path,
+) -> None:
+    graph = _Graph()
+    codes = np.random.default_rng(7).integers(70, 190, (8, 4)).astype(np.uint8)
+    scales = np.linspace(0.05, 0.4, 16).astype(np.float32).reshape(4, 4)
+    blocked = dequantize_linear(
+        graph.ctx,
+        graph.constant("codes", codes),
+        graph.constant("codes_scale", scales),
+        graph.constant("codes_zero_point", np.full((4, 4), 128, np.uint8)),
+        axis=0,
+        block_size=2,
+        output=ir.val("blocked", dtype=_FLOAT, shape=(8, 4)),
+    )
+    left = graph.dequantized(
+        graph.constant("left", codes.T.copy()),
+        scales[0],
+        np.full(4, 128, np.uint8),
+        axis=0,
+    )
+    activation = graph.dequantized(
+        graph.input("a", _FLOAT, (5, 8)), _SCALE, _ZERO_POINT
+    )
+    first = graph.builder.op(
+        "MatMul",
+        [activation, blocked],
+        output=ir.val("first", dtype=_FLOAT, shape=(5, 4)),
+    )
+    second = graph.builder.op(
+        "MatMul", [left, blocked], output=ir.val("second", dtype=_FLOAT, shape=(4, 4))
+    )
+    model = graph.model(first, second)
+
+    optimize_graph(model)
+
+    assert _dequantized_operands(model.graph) == []
+    a = _values(5, (5, 8))
+    kernel = ((codes.astype(np.int32) - 128) * np.repeat(scales, 2, axis=0)).astype(
+        np.float32
+    )
+    expected = [
+        _dequantize(_quantize(a, _SCALE, _ZERO_POINT), _SCALE, _ZERO_POINT) @ kernel,
+        _scaled(codes.T, 128, scales[0], 0) @ kernel,
+    ]
+    for path in (None, tmp_path / "optimized.onnx"):
+        for actual, wanted in zip(_run(model, {"a": a}, optimized_path=path), expected):
+            np.testing.assert_allclose(actual, wanted, rtol=1e-5, atol=1e-3)

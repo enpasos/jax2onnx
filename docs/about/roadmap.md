@@ -61,7 +61,9 @@ inspect how it works and upgrade without surprises.
   in the file, from INT2 to FP8, with one scale per tensor, channel or block.
   ONNX Runtime can then run the matrix products in integer kernels. See
   [Quantized Models](../user_guide/quantization_qdq.md) and
-  [#324](https://github.com/enpasos/jax2onnx/discussions/324).
+  [#324](https://github.com/enpasos/jax2onnx/discussions/324). Thanks to
+  [@clementpoiret](https://github.com/clementpoiret) for
+  [#341](https://github.com/enpasos/jax2onnx/pull/341).
 * **Matrix products keep a form that ONNX Runtime can fuse.** `lax.dot_general`
   no longer adds an unused zero bias to `Gemm` from opset 11. A matrix applied
   to the last axis of a higher-rank array, such as `x @ kernel` with
@@ -98,6 +100,20 @@ inspect how it works and upgrade without surprises.
   the loop as its integer codes, so layers of a model that is mapped over its
   inputs run on integer kernels too. This also holds for a loop inside a loop
   body, such as chunked attention in a model that is mapped over its inputs.
+* **Kernels that ONNX Runtime would fuse wrongly compute in FP32.** ONNX
+  Runtime 1.24 to 1.32 fuses INT8 and UINT8 products into integer kernels that
+  expect one scale per output feature, without checking where the scales lie.
+  A kernel with one scale per input feature, such as a Flax `nnx.Linear` kernel
+  quantized as stored, would return wrong values or fail at run time, and so
+  would INT8 block scales and a left operand with several scales. Such an
+  operand is dequantized as offsets times scales, which the runtime does not
+  fuse. See [Export a Quantized Layer](../user_guide/quantization_qdq.md#export-a-quantized-layer)
+  for the integer form of a Flax kernel.
+* **Four-bit and two-bit arrays in loop bodies.** ONNX Runtime has no `Loop`
+  kernel for INT4, UINT4, INT2 or UINT2 state, so a model whose `lax.map` or
+  `lax.scan` body read such an array, such as a `jnp.int4` constant or a lignax
+  kernel that the body dequantizes, failed to load. The array now enters the
+  loop as INT8 or UINT8 and is cast back in the body.
 
 #### Keep symbolic batch sizes in loops and broadcasts
 
