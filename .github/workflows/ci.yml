@@ -173,7 +173,7 @@ jobs:
         poetry install --no-interaction
         # Lignax needs a newer JAX than the Python 3.11/3.12 stack locks, so it
         # stays out of the lockfile.
-        poetry run pip install --no-deps "lignax==0.1.2"
+        poetry run pip install --no-deps "lignax==0.3.0"
         poetry run pip check
 
     - name: Execute quantized exports
