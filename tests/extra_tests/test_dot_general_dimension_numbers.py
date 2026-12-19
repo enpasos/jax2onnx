@@ -90,3 +90,34 @@ def test_every_dimension_numbers_combination(lhs_rank, rhs_rank, distinct, dtype
         if reason is not None:
             failures.append(f"{dimension_numbers} with shapes {shapes}: {reason}")
     assert failures == []
+
+
+def test_bfloat16_batched_product_with_two_free_left_axes_matches_jax():
+    def source(a, b):
+        product = jax.lax.dot_general(
+            a.astype(jnp.bfloat16),
+            b.astype(jnp.bfloat16),
+            (((3,), (1,)), ((0,), (0,))),
+        )
+        return product.astype(jnp.float32)
+
+    # Small integers: every product and sum is exact in bfloat16.
+    rng = np.random.default_rng(0)
+    lhs = rng.integers(-3, 4, (3, 4, 5, 6)).astype(np.float32)
+    rhs = rng.integers(-3, 4, (3, 6, 7)).astype(np.float32)
+    model = to_onnx(
+        source, [jax.ShapeDtypeStruct(x.shape, x.dtype) for x in (lhs, rhs)]
+    )
+
+    onnx.checker.check_model(model, full_check=True)
+    # ONNX Runtime has no bfloat16 MatMul.
+    assert "MatMul" not in [node.op_type for node in model.graph.node]
+    session = ort.InferenceSession(
+        model.SerializeToString(), providers=["CPUExecutionProvider"]
+    )
+    (actual,) = session.run(
+        None, dict(zip((i.name for i in session.get_inputs()), (lhs, rhs)))
+    )
+    np.testing.assert_array_equal(
+        actual, np.asarray(source(jnp.asarray(lhs), jnp.asarray(rhs)))
+    )

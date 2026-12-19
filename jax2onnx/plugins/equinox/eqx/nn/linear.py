@@ -26,6 +26,10 @@ from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph
 from jax2onnx.ir_utils import const_value_to_numpy
 from jax2onnx.plugins._utils import cast_param_like
+from jax2onnx.plugins._qdq_utils import (
+    dense_on_dequantized_kernel,
+    is_dequantized,
+)
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -317,6 +321,20 @@ class LinearPlugin(PrimitiveLeafPlugin):
         in_features = int(weight_shape[1]) if len(weight_shape) > 1 else 0
         out_features = int(weight_shape[0]) if weight_shape else 0
         b_val = _inline_scalar_bias(ctx, b_val, out_features)
+
+        if is_dequantized(w_val):
+            result = dense_on_dequantized_kernel(
+                ctx,
+                x_val,
+                w_val,
+                b_val,
+                kernel_is_out_in=True,
+                output=ctx.get_value_for_var(
+                    out_var, name_hint=ctx.fresh_name("linear_out")
+                ),
+            )
+            ctx.bind_value_for_var(out_var, result)
+            return
 
         need_flatten = len(x_shape) != 2
         flat_dim_label = None

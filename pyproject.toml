@@ -158,6 +158,7 @@ follow_imports = "normal"
 
 [[tool.mypy.overrides]]
 module = [
+    "lignax",
     "onnxruntime",
     "optax",
 ]

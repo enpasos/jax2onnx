@@ -38,6 +38,10 @@ from .optimizer_graph_utils import (
     _v_name,
 )
 from .conv_transpose_bias_folding import fold_conv_transpose_constant_bias
+from .dequantize_placement import (
+    move_dequantize_below_layout_ops,
+    dequantize_in_loop_bodies,
+)
 
 # ---------------- Config ----------------
 
@@ -2416,6 +2420,40 @@ def inline_dropout_training_mode_constants_ir(graph: ir.Graph) -> None:
 # ---------------- DCE ----------------
 
 
+def _remove_unused_nested_initializers(graph: ir.Graph | ir.Function) -> set[str]:
+    """Remove the initializers that nothing reads from the graphs nested in ``graph``.
+
+    ``RemoveUnusedNodesPass`` removes dead nodes at every depth, but unused
+    initializers only from the top graph. ONNX Runtime logs a warning for each
+    one that a body still holds when it loads the model.
+
+    Returns the names that ``graph`` and its nested graphs read, because a
+    nested graph can read a value of an enclosing graph by name.
+    """
+    read = {value.name for value in graph.outputs if value.name}
+    for node in graph:
+        read.update(v.name for v in node.inputs if v is not None and v.name)
+        for attr in node.attributes.values():
+            if attr.type is IRAttrType.GRAPH:
+                nested_graphs = [attr.as_graph()]
+            elif attr.type is IRAttrType.GRAPHS:
+                nested_graphs = list(attr.as_graphs())
+            else:
+                continue
+            for nested in nested_graphs:
+                nested_read = _remove_unused_nested_initializers(nested)
+                nested_inputs = frozenset(nested.inputs)
+                for name, initializer in list(nested.initializers.items()):
+                    if not (
+                        initializer.uses()
+                        or name in nested_read
+                        or initializer in nested_inputs
+                    ):
+                        del nested.initializers[name]
+                read |= nested_read
+    return read
+
+
 def remove_dead_nodes_ir(model: ir.Model) -> None:
     debug_metadata_flag = os.getenv("JAX2ONNX_ENABLE_STACKTRACE_METADATA", "")
     if debug_metadata_flag and debug_metadata_flag.strip().lower() not in (
@@ -2427,6 +2465,9 @@ def remove_dead_nodes_ir(model: ir.Model) -> None:
         # tooling (e.g. sandbox repros) can inspect unused nodes.
         return
     common_passes.RemoveUnusedNodesPass()(model)
+    _remove_unused_nested_initializers(model.graph)
+    for function in model.functions.values():
+        _remove_unused_nested_initializers(function)
 
 
 # ---------------- Targeted cleanup: orphan Transpose nodes ----------------
@@ -2539,6 +2580,48 @@ def prune_unused_graph_inputs_ir(graph: ir.Graph) -> None:
         graph.inputs.extend(keep)
 
 
+def _values_defined_in(graph: ir.Graph) -> list[ir.Value]:
+    values = [*graph.inputs, *graph.initializers.values()]
+    for node in graph:
+        values.extend(node.outputs)
+    return values
+
+
+def _separate_nested_value_names(graph: ir.Graph, enclosing: set[str]) -> None:
+    for node in graph:
+        for attr in node.attributes.values():
+            if attr.type is IRAttrType.GRAPH:
+                nested_graphs = [attr.as_graph()]
+            elif attr.type is IRAttrType.GRAPHS:
+                nested_graphs = list(attr.as_graphs())
+            else:
+                continue
+            for nested in nested_graphs:
+                defined = _values_defined_in(nested)
+                taken = enclosing | {v.name for v in defined if v.name is not None}
+                for value in defined:
+                    if value.name not in enclosing:
+                        continue
+                    suffix = 1
+                    while (renamed := f"{value.name}_{suffix}") in taken:
+                        suffix += 1
+                    value.name = renamed
+                    taken.add(renamed)
+                _separate_nested_value_names(nested, taken)
+
+
+def separate_nested_value_names_ir(graph: ir.Graph) -> None:
+    """Rename values of nested graphs that share a name with an enclosing graph.
+
+    ``NameFixPass`` separates a body value only from the names that its parent
+    defines above the node holding the body, and each graph numbers its unnamed
+    values on its own. ONNX Runtime can reject a body that reuses a name which
+    the parent defines further down, where the ONNX checker accepts the model.
+    """
+    names = {v.name for v in _values_defined_in(graph) if v.name is not None}
+    _separate_nested_value_names(graph, names)
+
+
 # ---------------------------------------------------------------------------
 # Orchestrator
 # ---------------------------------------------------------------------------
@@ -2589,6 +2672,8 @@ _OPTIMIZER_PASSES: tuple[_OptimizerPass, ...] = (
     ),
     _graph_pass("remove_redundant_reshape_pairs", remove_redundant_reshape_pairs_ir),
     _graph_pass("remove_identity_reshapes", remove_identity_reshapes_ir),
+    _graph_pass("dequantize_in_loop_bodies", dequantize_in_loop_bodies),
+    _graph_pass("move_dequantize_below_layout_ops", move_dequantize_below_layout_ops),
     _model_pass(
         "common_subexpression_elimination",
         _run_common_subexpression_elimination_pass,
@@ -2613,6 +2698,8 @@ _OPTIMIZER_PASSES: tuple[_OptimizerPass, ...] = (
         prune_unused_graph_inputs_ir,
         function_bodies=False,
     ),
+    # Last, so that it also covers the values that the passes above create.
+    _graph_pass("separate_nested_value_names", separate_nested_value_names_ir),
 )
 
 

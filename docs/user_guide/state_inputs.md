@@ -42,7 +42,7 @@ onnx_model = to_onnx(
 )
 ```
 
-`StateInput(array, name, metadata={}, overridable=True)` names one array of
+`StateInput(array, name, metadata={}, overridable=True, allow_layout_change=False)` names one array of
 the model. jax2onnx does not discover parameters and does not interpret the
 metadata: you decide which arrays are state and what the labels mean.
 
@@ -112,9 +112,10 @@ The computation is the same. Only the interface of the chosen tensors differs.
 | Labels | none | `metadata_props` on that initializer |
 | A use | `MatMul(in_0, const_0)` | `MatMul(in_0, layers_0_weight)` |
 
-Because state is an input, jax2onnx cannot fold it into other constants.
+Because state is an input during tracing, jax2onnx cannot fold it into other constants.
 Reshapes, transposes and broadcasts of a state array therefore stay in the
-graph as nodes that read the one stored tensor.
+graph as nodes that read the one stored tensor unless you explicitly permit a
+[four-bit layout change](#fixed-inference-files).
 
 ## Running and replacing state
 
@@ -157,7 +158,15 @@ fixed_model = to_onnx(
 ```
 
 Each array is then an ordinary initializer that still carries its name and
-metadata, and the file runs as fast as an ordinary export.
+metadata. By default its shape and payload stay identical to the model's.
+
+For a fixed INT4 or UINT4 dense kernel, `allow_layout_change=True` lets the
+exporter store an input-by-output matrix and remove the runtime transpose.
+Set the option on every declared tensor that would change, including blocked
+scales and zero points. If one loop body is the only reader, the initializer
+may move into that body. When inspecting such a file, search the nested
+graphs as well as the main graph. See [four-bit kernels](quantization_qdq.md#fixed-four-bit-kernels)
+for eligibility and session settings.
 
 ## Guarantees
 
@@ -172,13 +181,13 @@ enforced by a test that carries its ID.
 | --- | --- |
 | K1 Entries | `array` is a concrete, non-empty `jax.Array` of a real, integer or boolean dtype: not a NumPy array, Python scalar or tracer. Names are C90 identifiers, unique, and differ from every data input, output and `input_params` name. An array object is declared at most once. Metadata maps non-empty strings to strings, all encodable as UTF-8; keys under `pkg.jax2onnx.` are reserved. Violations raise before tracing. |
 | K2 Location | Each declared array is a pytree leaf of the exported callable, found by object identity. Every leaf position holding that object is replaced, so tied weights become one input and equal-valued but distinct arrays stay separate. An array that is not a leaf raises `StateCaptureError` naming it. |
-| K3 State is abstract | While tracing, declared arrays are tracers, so the program cannot read their values. `float(w)`, `np.asarray(w)` and value-dependent Python control flow or shapes raise JAX's error. Work under `jax.ensure_compile_time_eval()` that involves state stays in the graph. No export bakes a value derived from state. |
+| K3 State is abstract | While tracing, declared arrays are tracers, so the program cannot read their values. `float(w)`, `np.asarray(w)` and value-dependent Python control flow or shapes raise JAX's error. Work under `jax.ensure_compile_time_eval()` that involves state stays in the graph. No export embeds a computed copy of state. |
 | K4 No second route | If a declared array also reaches the trace as a captured constant (at the root, in a `cond`, `scan` or `while` scope, or in an ONNX function body), the export raises `StateCaptureError` naming it. |
 | K5 Use | Every declared array must feed the exported computation; otherwise the export raises and names the unused entries. With `allow_unused_state=True` they are left out of the file. By K3 and K4 an omitted entry has no influence on the outputs. |
 | K6 Interface | `graph.input` lists the data inputs in positional order, then the bound overridable state in declaration order. A state input has the array's dtype and static shape; tracing honours its `weak_type`. With `overridable=False` the entry is an initializer only. |
-| K7 Default | Each bound entry has exactly one initializer, named `name`, bit-identical to the array (no cast, no layout change) and attached to the value that every use reads. An array whose dtype JAX would narrow under the current settings, such as FP64 without x64, raises instead. |
+| K7 Default | Each bound entry has exactly one initializer, named `name`, which every use reads. It is bit-identical to the array. Only `overridable=False, allow_layout_change=True` permits transposing a fixed four-bit dense kernel and its blocked parameters or placing the kernel and parameters in their sole consuming loop body. The dtype and every logical element are preserved. An array whose dtype JAX would narrow under the current settings, such as FP64 without x64, raises instead. |
 | K8 Metadata | That tensor's `metadata_props` equal the declared mapping exactly; jax2onnx adds nothing. This holds for `return_mode` `proto`, `ir` and `file`, with external data and with `export_mode="web"`. |
-| K9 State independence | With the payloads of the state initializers removed, the file depends on the program, the input specifications and each entry's shape, dtype, weak type, name and metadata, and not on state values. Two exports that differ only in state values are byte-identical after clearing those payloads. This rules out derived copies and value-dependent lowering. |
+| K9 State independence | For the same program, input specifications and entry shape, dtype, weak type, name, metadata, override and layout settings, two exports that differ only in state values are byte-identical after clearing state payloads, including those in loop bodies. This rules out derived copies and value-dependent lowering. |
 | K10 Semantics | For all data `x` and all overrides `s'` of matching shape and dtype, running the file with `(x, s')` matches `g(x, s')` within the tolerances of an ordinary export. Without overrides the defaults apply. |
 | K11 Limits fail loudly | The export raises for an array that an `@onnx_function`-decorated module reads from itself, and for `inputs_as_nchw` indices that address state. State passed to a free `@onnx_function` as an argument works, and so do decorated modules whose own arrays are not declared. |
 | K12 Neutral and repeatable | `state=None` and `state=()` produce the bytes of an export without the option. Repeating an export produces identical bytes. |

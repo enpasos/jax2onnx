@@ -68,6 +68,17 @@ replace it.
 | Integer `ReduceSum` can saturate instead of wrapping | 1.24.1, 1.31.0, 1.31.1 | Integer reductions and window sums | Integer `CumSum` and index selection wrap exactly at the source width, also above `2**53`. |
 | A `CastLike` that widens a float16 constant aborts session creation with `ORT_ENABLE_ALL` | Aborts on 1.24.1, 1.27.0, 1.28.0, 1.29.0; loads on 1.30.0, 1.31.1, 1.32.0 | float16 parameters used in float32 work, such as the scale and bias of the explicit Flax NNX and Linen LayerNorm | The export never writes `CastLike`. It uses `Cast`, which the runtime folds on a constant, and a policy test rejects `CastLike`. See [below](#the-float16-initializer-optimizer-before-onnx-runtime-130). |
 | An overridable float16 initializer that is widened to float32 crashes session creation with `ORT_ENABLE_ALL` | Crashes on 1.24.1, 1.29.0; loads on 1.30.0, 1.32.0 | float16 state from `to_onnx(..., state=...)`: matrix product weights on 1.24.1, LayerNorm scale and bias on 1.24.1 and 1.29.0 | None. See [FP16 State before ONNX Runtime 1.30](../user_guide/known_limitations.md#fp16-state-before-onnx-runtime-130) for the ways to load such a file. |
+| `QuantizeLinear` or `DequantizeLinear` without a zero point: wrong results or failed loads when a `Transpose` or `Reshape` follows, and no integer fusion for `QuantizeLinear` | Weights: 1.24.1, 1.26.0, 1.27.0; correct from 1.28.0. INT8 activations through opset 20: 1.24.1 to 1.32.0 | Symmetric Q/DQ nodes | Both nodes always carry an explicit zero point. |
+| INT8 `QuantizeLinear` → `DequantizeLinear` pairs followed by `Transpose`, `Reshape`, `Squeeze`, `Unsqueeze`, `Slice` or `MaxPool` fail to load at opset 21 and later with extended optimizations (`output_dtype INT8 does not match y_zero_point type UINT8`, [microsoft/onnxruntime#34457](https://github.com/microsoft/onnxruntime/issues/34457)) | Fails on 1.27.0 to 1.32.0; loads on 1.24.1, 1.25.0, 1.26.0 | INT8 activations quantized with lignax | The optimizer pass `move_dequantize_below_layout_ops` applies the five layout operators before the pair, or on the codes of a weight. For `MaxPool`: export with `opset=20` or set `session.qdqisint8allowed` to `"1"`. Omitting the zero point would load, but gives wrong results on 1.24.1 to 1.26.0. |
+| An INT8 pair with a layout operator between `QuantizeLinear` and `DequantizeLinear` is not converted to UINT8, and a `MatMul` whose first operand it is stays in floating point in a default session | 1.24.1, 1.26.0, 1.28.0, 1.32.0 | Quantized activations that are rearranged before a product | The same pass keeps the two nodes adjacent: the layout operator moves above `QuantizeLinear`, not between the nodes. |
+| `QGemm`, `MatMulIntegerToFloat` and `QLinearConv` saturate pair sums of UINT8 × INT8 products on x86 CPUs with AVX2 or AVX-512 but without VNNI | 1.28.0, 1.32.0, reproduced on an emulated AVX2 CPU | INT8 kernels of Q/DQ products and convolutions that the runtime fuses, with basic or higher optimization | None in the export: the file is valid and exact without optimization. `session.x64quantprecision` set to `1` converts the kernels that are fixed in the file to UINT8, which is exact; a kernel that is a graph input or a `Loop` input stays INT8. UINT8 codes with a zero point of 128 are exact in every position. See [x86 CPUs without VNNI](../user_guide/quantization_qdq.md#x86-cpus-without-vnni). |
+| A `DequantizeLinear` outside a `Loop` is not fused with the operators in its body | 1.24.1, 1.28.0, 1.32.0 | Activations quantized before `lax.map` or `lax.scan`, such as chunked attention; quantized weights that the body closes over | The optimizer pass `dequantize_in_loop_bodies` dequantizes in the body what the body hands on unchanged: it repeats the pair of an activation, and it carries the codes of a weight through the loop in place of the float kernel. A body gets the constant scales and zero points of its quantizers as constants, so the same holds for a loop inside a loop body. |
+| `Gemm` on a dequantized kernel of unknown shape is not fused into `QGemm` | 1.28.0, 1.32.0; fused on 1.24.1 | Quantized `eqx.nn.Linear` and Flax `nnx.Linear` kernels in `Loop` bodies, where loop state keeps only its rank | `dequantize_in_loop_bodies` gives the codes that a body dequantizes the static shape of the value above the loop. |
+| `Gemm` with a float bias and quantized `Einsum` are not fused into integer kernels, and `MatMul` followed by a vector bias is rewritten into such a `Gemm` | Bias: 1.24.1, 1.28.0, 1.32.0; `Einsum`: 1.32.0 | Quantized `lax.dot_general`, `jnp.einsum`, `eqx.nn.Linear` and Flax `nnx.Linear` | Both layers add the bias of a dequantized kernel in a separate `Add`, with the rank of the activation. For `lax.dot_general`, `Gemm` omits its unused bias from opset 11; a product with one contracted axis uses `MatMul`, with batch axes or on the last axis of a higher-rank array, except in bfloat16 without batch axes. `jnp.einsum` uses the same `MatMul` for such equations in float32 and float64. |
+| A `MatMul` on two dequantized operands stays in floating point when a `Clip` or `Relu` reads its result and another operator reads the clamp | 1.28.0, 1.32.0 | A quantized product that is clamped before more floating-point arithmetic, such as `jnp.log(jnp.clip(p, min=eps) + c)` | None in the exporter. Written with `jnp.maximum`, the clamp exports as `Max` and the product runs as `MatMulIntegerToFloat`. |
+| `MatMulNBits` fusion can quantize the activations of weight-only Q/DQ products by default | 1.28.0 and 1.32.0. No such fusion in the checked graph on 1.24.1 | 4-bit weights quantized with lignax | [Compare session settings with JAX](../user_guide/quantization_qdq.md#compare-with-jax). |
+| A loop-carried kernel misses `MatMulNBits`. Referencing an outer initializer directly from the body's `DequantizeLinear` can fail during optimization with `Missing required weight`. | 1.28.0 CPU | Dense INT4 products inside `lax.map` or `lax.scan` | After state attachment, [eligible kernels](../user_guide/quantization_qdq.md#fixed-four-bit-kernels) and their quantization parameters move into the sole consuming body. They are stored once. Other captures keep their original representation. |
+| No `DequantizeLinear` for `FLOAT4E2M1` codes or `FLOAT8E8M0` scales | 1.24.1, 1.28.0, 1.32.0 | Microscaling formats quantized with lignax | None: the files are valid but fail to load with `NOT_IMPLEMENTED`. |
 
 Notes on the table:
 
@@ -109,6 +120,26 @@ Measured with the PyPI wheels on Linux x86-64. Both cases load with
 `ORT_ENABLE_EXTENDED`. `tests/extra_tests/test_float16_cpu_inference.py` checks
 them in the `minimum-dependencies` job, in a separate process, because a crash
 ends the process with a signal instead of a Python exception.
+
+### Names shared between a body and its enclosing graph
+
+Each graph numbers its unnamed values on its own (`val_0`, `val_1`, …), so a
+`Loop` body and its parent can end up with the same name for two different
+values. `NameFixPass` renames the body value only when the parent defines its
+value above the `Loop`; with the definition below it the ONNX checker accepts
+the model. ONNX Runtime 1.24.1, 1.28.0 and 1.32.0 still rejected such a model:
+
+```
+Graph must be in single static assignment (SSA) form, however 'val_669' has
+been used as output names multiple times.
+```
+
+Seen on a quantized model with a symbolic batch size, where a dynamic `Reshape`
+in the parent and one in a scanned layer both left an unnamed `Gather` result.
+Renaming either value made the model load. Whether two graphs collide depends
+on how many values each holds, so the same model exported with other options
+loaded. `separate_nested_value_names` therefore renames every body value whose
+name an enclosing graph defines anywhere.
 
 ## bfloat16 and the ONNX operator schemas
 

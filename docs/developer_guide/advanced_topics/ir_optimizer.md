@@ -50,18 +50,21 @@ Current order:
 5. `remove_redundant_transpose_pairs`
 6. `remove_redundant_reshape_pairs`
 7. `remove_identity_reshapes`
-8. `common_subexpression_elimination`
-9. `lift_constants_to_initializers`
-10. `fold_conv_transpose_constant_bias`
-11. `rewrite_mul_sigmoid_as_swish`
-12. `rewrite_mul_rsqrt_as_div`
-13. `inline_dropout_training_mode_constants`
-14. `propagate_elementwise_shapes`
-15. `propagate_unary_shapes`
-16. `remove_redundant_casts_after_propagation`
-17. `remove_dead_nodes`
-18. `remove_orphan_transposes`
-19. `prune_unused_graph_inputs`
+8. `dequantize_in_loop_bodies`
+9. `move_dequantize_below_layout_ops`
+10. `common_subexpression_elimination`
+11. `lift_constants_to_initializers`
+12. `fold_conv_transpose_constant_bias`
+13. `rewrite_mul_sigmoid_as_swish`
+14. `rewrite_mul_rsqrt_as_div`
+15. `inline_dropout_training_mode_constants`
+16. `propagate_elementwise_shapes`
+17. `propagate_unary_shapes`
+18. `remove_redundant_casts_after_propagation`
+19. `remove_dead_nodes`
+20. `remove_orphan_transposes`
+21. `prune_unused_graph_inputs`
+22. `separate_nested_value_names`
 
 Only graph-scoped passes with `function_bodies=True` run inside imported ONNX
 Function bodies. Model-wide passes (`name_fix`, CSE, constant lifting,
@@ -178,6 +181,8 @@ belongs to the [canonical plugin example](../plugin_system.md#primitive-plugins)
 | `remove_redundant_transpose_pairs` | graph + functions | Fold inverse transpose pairs across shape-preserving elementwise chains. |
 | `remove_redundant_reshape_pairs` | graph + functions | Fold flatten/unflatten pairs across shape-preserving elementwise chains. |
 | `remove_identity_reshapes` | graph + functions | Drop reshapes whose requested static shape exactly matches the input shape. |
+| `dequantize_in_loop_bodies` | graph + functions + nested graphs | Dequantize inside a `Loop` body what was dequantized before the loop and what the body hands on unchanged: the body receives the codes of a weight, and it repeats `QuantizeLinear` → `DequantizeLinear` for an activation. Constant scales and zero points that a body receives as loop inputs become constants of the body, so loops nested in it are covered. |
+| `move_dequantize_below_layout_ops` | graph + functions + nested graphs | Apply layout operators before a `QuantizeLinear` → `DequantizeLinear` pair, or on the codes of a weight, so that `DequantizeLinear` feeds its consumer directly. |
 | `common_subexpression_elimination` | model | Merge equivalent computations with `onnx_ir.passes.common.CommonSubexpressionEliminationPass`, preserving [signed zero attributes and independent Dropout calls](../../about/dependencies.md#why-jax2onnx-requires-onnx-ir-120). |
 | `lift_constants_to_initializers` | model | Lift eligible `Constant` nodes to graph initializers. |
 | `fold_conv_transpose_constant_bias` | graph + functions | Attach a direct immutable channel bias as an absent ConvTranspose bias input. |
@@ -187,9 +192,10 @@ belongs to the [canonical plugin example](../plugin_system.md#primitive-plugins)
 | `propagate_elementwise_shapes` | graph + functions | Propagate known shape metadata through elementwise operators. |
 | `propagate_unary_shapes` | graph + functions | Propagate known shape metadata through unary operators. |
 | `remove_redundant_casts_after_propagation` | graph + functions | Re-run cast cleanup after shape/dtype propagation may have exposed new no-op casts. |
-| `remove_dead_nodes` | model | Remove nodes that are unreachable from graph outputs. |
+| `remove_dead_nodes` | model | Remove nodes that are unreachable from graph outputs, and initializers that nothing reads, in `Loop`, `Scan` and `If` bodies too. |
 | `remove_orphan_transposes` | graph + functions | Remove layout transposes whose outputs no longer feed live consumers. |
 | `prune_unused_graph_inputs` | graph only | Remove unused top-level graph inputs while preserving ONNX Function signatures. |
+| `separate_nested_value_names` | graph + functions + nested graphs | Rename a value of a `Loop`, `Scan` or `If` body whose name an enclosing graph also defines, wherever that definition is; see [names shared with a body](../../about/dependencies.md#names-shared-between-a-body-and-its-enclosing-graph). Runs last so that it covers values the other passes create. |
 
 ---
 
@@ -263,6 +269,108 @@ Anything that crosses non-elementwise operators such as `AveragePool`, `Conv`, o
 This pass is intentionally conservative, portable across `onnx_ir` variants, and oblivious to specific operator semantics.
 
 ---
+
+## DequantizeLinear next to Its Consumer
+
+An engine runs a quantized operator on integers only when `DequantizeLinear`
+feeds it directly. A traced JAX program separates the two in two ways, and
+`converter/dequantize_placement.py` holds one pass for each. Both are exact.
+Unlike the other graph passes, they also rewrite `Loop`, `Scan` and `If`
+bodies. Values they create there get explicit names: serialization names
+unnamed values per graph, which would collide with the parent graph.
+
+### Across a Loop boundary: `dequantize_in_loop_bodies`
+
+**Pattern:** `DequantizeLinear → Loop`, where the body hands the input on
+unchanged, as it does for a scanned sequence and for an array it closes over.
+
+The body receives a float, and no engine fuses across the boundary. The pass
+dequantizes that body input in the body, with its own `Constant` scale and zero
+point, which must be constants above the loop. The codes must be INT8, UINT8,
+INT16 or UINT16.
+
+**An activation** (`x → QuantizeLinear → DequantizeLinear → Loop`) is quantized
+again: the pass inserts `QuantizeLinear → DequantizeLinear` on the body input.
+The second quantization returns the codes of the first, so the values do not
+change.
+
+- The input may reach the loop through layout operators and a `Pad` with zeros;
+  `dequantized_source(...)` follows them.
+- The scale must be one float32 value for the whole tensor. The rounding error
+  of the first dequantization then stays far below half a code.
+
+**A weight** (`codes → DequantizeLinear → Loop`) enters the body as its codes:
+the loop input, the body input and the matching outputs become integers, and
+the `DequantizeLinear` moves into the body with its attributes. Nothing is
+computed twice, and a scale per channel is supported.
+
+- `DequantizeLinear` must feed the loop directly, and the final state must not
+  be a graph output. Nodes after the loop that read the final state read the
+  value above the loop instead.
+- The body input takes the static shape of the codes. The converter relaxes
+  loop state to its rank, and ONNX Runtime runs a `Gemm` on integers only when
+  it knows the shape of the kernel.
+- A `Gemm` in the body that reads the kernel adds its bias in a separate `Add`
+  when its activation is dequantized too. A plugin lowers the body before the
+  kernel is dequantized there, so it cannot choose
+  `dense_on_dequantized_kernel(...)`; see "ONNX Runtime kernel gaps" in the
+  dependency guide for the reason.
+
+**Quantizer parameters of a body.** A quantizer that runs inside a traced body
+closes over its scale and zero point, so they reach the body as loop inputs and
+are not constants there. The rewrites above could then not apply to a loop
+inside that body, such as chunked attention under `lax.map` over the batch. The
+pass first gives each body the constant parameters it receives as `Constant`
+nodes, read by its `QuantizeLinear` and `DequantizeLinear` nodes and handed to
+the loops it contains. A loop is visited before the loops in its body, so this
+reaches any depth. Graph inputs, which a caller can override, stay loop inputs.
+
+The pass runs before the next one, which moves the `Gather` that selects the
+current element of a scanned sequence above the new pair.
+
+### Below layout operators: `move_dequantize_below_layout_ops`
+
+**Pattern:** `DequantizeLinear → Transpose | Reshape | Squeeze | Unsqueeze | Slice | Gather`.
+
+ONNX Runtime reorders such nodes itself for all but `Gather`, and that
+reordering rejects INT8 models at opset 21 and later on ONNX Runtime 1.27 to
+1.32; see the [kernel gaps](../../about/dependencies.md#onnx-runtime-kernel-gaps).
+The pass therefore does the reordering during export:
+
+- For an activation, `x → Q → DQ → layout` becomes `x → layout → Q → DQ`. The
+  two nodes stay adjacent because ONNX Runtime converts only adjacent INT8
+  pairs to the UINT8 form that its default integer kernels require.
+- For a weight, whose codes have no `QuantizeLinear` in the same graph,
+  `codes → DQ → layout` becomes `codes → layout → DQ`.
+
+Both forms are exact with one scale per tensor. A scale per channel follows its
+axis through a `Transpose` and blocks every other operator. Only INT8, UINT8,
+INT16 and UINT16 codes move, because every version of the layout operators
+accepts them. Chains of layout operators move one after the other.
+
+An activation pair that several operators read stays where it is:
+`x → Q → DQ → {layout, other}` becomes `x → Q → DQ → {layout → Q → DQ, other}`.
+Above the pair, the layout operator would read `x` next to `QuantizeLinear`.
+ONNX Runtime selects `QLinearConv` for the convolution that produced `x` only
+while `QuantizeLinear` is the single reader of `x`, so a normalization layer
+that reshapes the quantized result and also reads its shape or its mean would
+turn the convolution back into a float one. Quantizing the dequantized values
+again returns the same codes under the conditions of the loop rewrite above
+(one float32 scale for the whole tensor); other pairs with several readers move
+as before, and a weight's `DequantizeLinear` stays for its other consumers.
+
+The pair that quantizes a convolution result stays too, even with one reader,
+and a result that reaches its `QuantizeLinear` through layout operators gets
+such a pair first: `Conv → Transpose → Reshape → Q → DQ` becomes
+`Conv → Q → DQ → Transpose → Reshape → Q → DQ`. JAX emits the first form when it
+maps a convolution over a batch axis and restores the axis order before the
+result is quantized. The rewrite needs the same one-scale-per-tensor condition,
+and every operator between the convolution and `QuantizeLinear` must be a layout
+operator with no other reader.
+
+Layer plugins rely on this pass. `is_dequantized(...)` in
+`plugins/_qdq_utils.py` looks through the same operators when it decides
+whether a kernel is quantized.
 
 ## Identity Reshape Removal
 

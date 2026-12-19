@@ -46,6 +46,17 @@ size under these conditions:
 In the other cases the export raises `NotImplementedError` and names the
 reason.
 
+### Convolution kernels that differ per example
+
+`jax.vmap` over `lax.conv_general_dilated` with a mapped kernel folds the batch
+into the group count, and ONNX `Conv` fixes `group` in an attribute. With a
+static batch size the export is a grouped `Conv`. With a symbolic batch size
+it supports a depthwise convolution: one input and one output channel per
+group, explicit padding, no input dilation and static spatial sizes. The
+export then adds one strided `Slice` of the padded input per kernel position
+and sums their products with the kernel entries. Kernels with several channels
+per group raise `NotImplementedError` and need a static batch size.
+
 ## Inference Behavior
 
 The exported ONNX model represents the traced callable behavior.
@@ -221,6 +232,56 @@ scheme as well as its integer contractions. The
 [trained W8A8 example](quantized_mnist.md) uses calibrated power-of-two
 activation scales and validates its complete held-out set; it does not
 establish support for arbitrary Qwix recipes.
+
+### Q/DQ Graphs
+
+[Models quantized with lignax](quantization_qdq.md) export as `QuantizeLinear`
+and `DequantizeLinear` nodes. These limits were checked on CPU ONNX Runtime
+only; no other engine has been tested.
+
+* **INT8 activations before `MaxPool` from opset 21.** ONNX Runtime 1.27 to 1.32
+  fails to load such a model. `Transpose`, `Reshape`, `Squeeze`, `Unsqueeze` and
+  `Slice` would fail the same way, so the export applies them before the
+  quantization instead. See [If the model does not load](quantization_qdq.md#if-the-model-does-not-load).
+* **INT8 weights on x86 CPUs without VNNI.** The integer kernels of ONNX
+  Runtime saturate there, so an optimized session returns other values than
+  JAX. See [x86 CPUs without VNNI](quantization_qdq.md#x86-cpus-without-vnni).
+* **Four-bit weights with default optimizations.** When ONNX Runtime fuses a
+  weight-only product into `MatMulNBits`, it can also quantize its inputs.
+  Compare the default session with optimizations disabled and with explicit
+  `session.qdq_matmulnbits_accuracy_level` settings `"0"` and `"1"`.
+  [Fixed four-bit kernels](quantization_qdq.md#fixed-four-bit-kernels) can
+  enable this fusion for additional layouts. A loop needs the initializers
+  in the body itself on CPU ONNX Runtime 1.28.
+* **A float convolution kernel between quantized activations.** With basic or
+  higher optimization, ONNX Runtime 1.32 quantizes such a kernel itself, to INT8
+  with one scale for the whole tensor, and results move away from JAX. Quantize
+  the kernel in the model to choose its scales.
+* **Not every product becomes an integer kernel.** `x @ kernel`,
+  `jnp.tensordot`, `eqx.nn.Linear` and Flax `nnx.Linear` do, with or without a
+  bias, and so does a `jnp.einsum` that is a matrix product, alone or under
+  `jax.vmap`: one contracted axis, and one axis that only the second operand
+  has, as in `"bhqd,bhkd->bhqk"`. Other equations export correct Q/DQ graphs that
+  ONNX Runtime computes in FP32: several contracted axes, repeated labels, or a
+  size-1 axis that broadcasts.
+* **Loops compute on integers only what they receive unchanged.** An activation
+  that is quantized before `lax.map` or `lax.scan` is quantized again inside
+  the loop body, which returns the same values and lets the body use integer
+  kernels. This needs one float32 scale for the whole tensor and a body that
+  does not modify the array. An INT8 weight that a body closes over enters
+  the loop as its integer codes and is dequantized in the body. This needs a
+  `DequantizeLinear` that feeds the loop directly: a weight that is rearranged
+  between its dequantization and the loop stays in FP32, and so do its
+  products.
+* **Types without a CPU kernel.** `FLOAT4E2M1` codes and `FLOAT8E8M0` scales
+  produce valid ONNX files that CPU ONNX Runtime cannot load. A BF16 result is
+  dequantized in FP32 and then cast; the BF16 operators that use it are subject
+  to [BF16 Operators by Opset](#bf16-operators-by-opset).
+* **Narrowed activation ranges are rejected.** `QuantizeLinear` saturates to the
+  full range of its code type. A range such as INT8 `[-127, 127]` raises
+  `ValueError`, because an extra `Clip` would prevent integer kernels.
+* **Infinities in `FLOAT8E5M2` activations.** ONNX saturates them to ±57344;
+  lignax keeps them infinite.
 
 ### Execution Targets
 

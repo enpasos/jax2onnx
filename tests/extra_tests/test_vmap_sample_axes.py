@@ -303,3 +303,37 @@ def test_vmap_select_n_preserves_boolean_values(integer_selector):
     assert selections
     assert all(types[n.output[0]] == onnx.TensorProto.INT32 for n in selections)
     assert model.graph.output[0].type.tensor_type.elem_type == onnx.TensorProto.BOOL
+
+
+@pytest.mark.parametrize("batch", [1, 5])
+def test_vmap_depthwise_kernel_per_example_follows_a_symbolic_batch(batch):
+    source = jax.vmap(
+        lambda image, kernel: jax.lax.conv_general_dilated(
+            image[None],
+            kernel,
+            window_strides=(1, 2),
+            padding=((1, 1), (0, 2)),
+            feature_group_count=3,
+        )[0]
+    )
+    rng = np.random.default_rng(batch)
+    image = rng.normal(size=(batch, 3, 5, 8)).astype(_FLOAT)
+    kernel = rng.normal(size=(batch, 3, 1, 3, 2)).astype(_FLOAT)
+    model = to_onnx(source, [("B", 3, 5, 8), ("B", 3, 1, 3, 2)])
+    onnx.checker.check_model(model, full_check=True)
+    session = ort.InferenceSession(
+        model.SerializeToString(), providers=["CPUExecutionProvider"]
+    )
+    names = [value.name for value in session.get_inputs()]
+    (actual,) = session.run(None, dict(zip(names, (image, kernel))))
+    np.testing.assert_allclose(actual, source(image, kernel), rtol=1e-5, atol=1e-5)
+
+
+def test_vmap_kernel_per_example_with_several_channels_per_group_is_rejected():
+    source = jax.vmap(
+        lambda image, kernel: jax.lax.conv_general_dilated(
+            image[None], kernel, window_strides=(1, 1), padding="VALID"
+        )[0]
+    )
+    with pytest.raises(NotImplementedError, match="one real input and output channel"):
+        to_onnx(source, [("B", 4, 6, 6), ("B", 2, 4, 3, 3)])

@@ -79,7 +79,7 @@ def _check_reduce_max_axes_input(model: Any) -> bool:
             ),
             "input_shapes": [(3, 4)],
             "post_check_onnx_graph": EG(
-                ["ReduceMax:3 -> Reshape:3x1 -> Expand:3x1"],
+                ["ReduceMax:3 -> Reshape:3x1"],
                 no_unused_inputs=True,
             ),
         },

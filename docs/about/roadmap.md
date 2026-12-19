@@ -47,6 +47,58 @@ inspect how it works and upgrade without surprises.
 
 ### **jax2onnx 0.20.1**
 
+#### Quantized models as Q/DQ graphs
+
+* **Fixed four-bit dense products.** From opset 21, the exporter can store
+  INT4 and UINT4 dense weights in input-by-output order, with blocked scales
+  and zero points in the matching layout. It can place a single-use weight
+  inside its consuming loop body. For named state, opt in with
+  [`StateInput(..., overridable=False, allow_layout_change=True)`](../user_guide/state_inputs.md#fixed-inference-files).
+  Check [session accuracy](../user_guide/quantization_qdq.md#compare-with-jax)
+  when the target runtime selects `MatMulNBits`.
+* **Models quantized with lignax export as `QuantizeLinear` and
+  `DequantizeLinear`.** Weights keep their integer or low-precision float type
+  in the file, from INT2 to FP8, with one scale per tensor, channel or block.
+  ONNX Runtime can then run the matrix products in integer kernels. See
+  [Quantized Models](../user_guide/quantization_qdq.md) and
+  [#324](https://github.com/enpasos/jax2onnx/discussions/324).
+* **Matrix products keep a form that ONNX Runtime can fuse.** `lax.dot_general`
+  no longer adds an unused zero bias to `Gemm` from opset 11. A matrix applied
+  to the last axis of a higher-rank array, such as `x @ kernel` with
+  `(batch, time, features)` inputs, exports as `MatMul` instead of `Einsum`,
+  and so do batched products with several free axes and every `jnp.einsum`
+  that is a matrix product, such as the attention products
+  `"bhqd,bhkd->bhqk"` and `"bhqk,bhkd->bhqd"`. Under `jax.vmap`, an operand
+  without the mapped axis is no longer expanded to the batch size, so a
+  product with a shared table, such as relative position logits
+  `"hncd,phd->hncp"`, is a `MatMul` too, whichever operand carries the mapped
+  axes. `eqx.nn.Linear` and Flax
+  `nnx.Linear` add their bias separately when their kernel is quantized.
+* **`jnp.einsum` computes in its `preferred_element_type`.** Outside
+  `jax.vmap`, the export ignored the argument and returned the type of the
+  operands. An einsum that requests another type is now decomposed as in JAX,
+  so its products reach `lax.dot_general` with that type: INT8 operands
+  accumulate in INT32 through `MatMulInteger`, and FP16 operands are widened
+  before an FP32 product.
+* **Quantized activations stay next to the operator that uses them.** A new
+  optimizer pass applies `Transpose`, `Reshape`, `Squeeze`, `Unsqueeze`,
+  `Slice` and `Gather` before a `QuantizeLinear` → `DequantizeLinear` pair
+  instead of after it, in `Loop` bodies too. ONNX Runtime then finds its
+  integer kernels in a default session, and INT8 models no longer hit the load
+  failure of ONNX Runtime 1.27 to 1.32 at opset 21 and later. A pair that
+  several operators read stays in place and the layout result is quantized
+  again, so the convolution that produced the values keeps `QLinearConv`.
+  A convolution result that reaches its `QuantizeLinear` through layout
+  operators, as under `jax.vmap`, is quantized before them for the same
+  reason.
+* **Loop bodies compute on integers.** An activation that is quantized before
+  `lax.map` or `lax.scan` is quantized again inside the body, which returns the
+  same values. Chunked attention with quantized queries, keys and values then
+  runs on integer kernels. A quantized weight that the body closes over enters
+  the loop as its integer codes, so layers of a model that is mapped over its
+  inputs run on integer kernels too. This also holds for a loop inside a loop
+  body, such as chunked attention in a model that is mapped over its inputs.
+
 #### Keep symbolic batch sizes in loops and broadcasts
 
 * **Batch size and loop length are independent.** When `jax.vmap` wraps a
@@ -56,6 +108,12 @@ inspect how it works and upgrade without surprises.
   `lax.clamp` also export with a symbolic batch size. Thanks to
   [@clementpoiret](https://github.com/clementpoiret) for
   [#335](https://github.com/enpasos/jax2onnx/pull/335).
+* **Depthwise kernels that differ per example keep a symbolic batch size.**
+  `jax.vmap` over `lax.conv_general_dilated` with a mapped kernel folds the
+  batch into the group count, which ONNX `Conv` fixes in an attribute. The
+  export failed on a symbolic batch size; it now adds one `Slice` of the padded
+  input per kernel position. See
+  [Known limitations](../user_guide/known_limitations.md#convolution-kernels-that-differ-per-example).
 * **Each scan names its own length.** The stacked outputs of two scans no
   longer share one dimension name, which declared their lengths equal. A
   scan over an axis of symbolic size keeps that symbol, such as `B`, in its
@@ -68,6 +126,15 @@ inspect how it works and upgrade without surprises.
 * **Broadcast to a size computed from a symbol.** Targets such as
   `jnp.zeros((2 * x.shape[0], 3))` or `x.shape[0] + 1` now export, including
   inside loop bodies and `@onnx_function`.
+* **Loop bodies and their parent no longer share value names.** Each graph
+  numbered its unnamed values on its own, so a dynamic `Reshape` in a scanned
+  layer and one in the surrounding model could both produce a `val_<n>` with
+  the same number. ONNX Runtime rejected such a model as not being in SSA
+  form. Body values are now renamed when an enclosing graph uses their name.
+* **Loop bodies no longer keep unused constants.** Lowerings left scalar
+  initializers that nothing reads in `Loop` and `If` bodies, and ONNX Runtime
+  logged a warning for each one when it loaded the model. They are now
+  removed, as they already were from the main graph.
 
 #### Export gradients through loops
 

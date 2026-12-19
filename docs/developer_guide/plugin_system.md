@@ -286,6 +286,30 @@ For optimizer work, use the
 [graph rewrite reference](advanced_topics/ir_optimizer.md#graph-rewrite-reference)
 to preserve graph outputs, metadata, and ownership through public IR mutation APIs.
 
+### Primitives Owned by Another Library
+
+A library can define its own JAX primitive, including abstract evaluation and
+batching, and leave only the ONNX lowering to jax2onnx. Register such a plugin
+under the primitive's name. It needs no binding specs and no tracing-time patch,
+and the lowering must not import the library: registration happens by name, so
+the plugin loads whether or not the library is installed. Only testcases need
+the library; leave them empty when its import fails. `plugins/lignax` is the
+reference implementation.
+
+For quantization, emit nodes through `plugins/_qdq_utils.py`. Its functions take
+IR values and ONNX parameters, check the target opset and know nothing about the
+library. A new binding only translates its operands:
+
+- `quantize_linear(...)` and `dequantize_linear(...)` emit the two nodes;
+- `zero_point_like(...)` builds the explicit zero point of a symmetric
+  quantization. It is required; see the
+  [kernel gaps](../about/dependencies.md#onnx-runtime-kernel-gaps).
+
+A layer plugin does not need to know the library either. When
+`is_dequantized(kernel)` holds, it lowers through
+`dense_on_dequantized_kernel(...)`, the dense form that ONNX Runtime turns into
+`QGemm` or `MatMulIntegerToFloat`. `eqx.nn.Linear` and Flax `nnx.Linear` do so.
+
 ## Function Plugins and `@onnx_function`
 
 `@onnx_function` registers a `FunctionPlugin` under the primitive name

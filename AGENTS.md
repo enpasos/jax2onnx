@@ -95,6 +95,21 @@ Read the relevant guide before editing a subsystem:
   a policy test rejects `CastLike`, which ONNX Runtime before 1.30 cannot load
   on a float16 constant. Preserve integer arithmetic and overflow semantics.
   Check low-precision changes with caller-owned x64 both disabled and enabled.
+- **Emit Q/DQ nodes through `plugins/_qdq_utils.py`.** Keep the explicit zero
+  point on both nodes and dequantize in the scale's precision before casting;
+  the dependency guide records the runtime failures behind the first rule.
+  Lower a dequantized kernel with `dense_on_dequantized_kernel(...)`, and keep
+  `QuantizeLinear` adjacent to its `DequantizeLinear` in graph rewrites.
+  Quantized tests must also pass on x86 CPUs without VNNI, where ONNX Runtime's
+  UINT8 × INT8 kernels saturate: keep an INT8 kernel that reaches its product
+  as a graph or loop input within ±64, and set `session.x64quantprecision` for
+  kernels that are fixed in the file.
+- Four-bit layout changes run after state attachment. Keep fixed state
+  byte-identical unless it opts in. For Loop fusion, test a body-local
+  initializer on ORT 1.28. Referencing an outer initializer there can fail at
+  session creation (see the [kernel gaps](docs/about/dependencies.md)).
+  ONNX IR 1.2.0 can generate a name already taken by a late initializer.
+  Reuse a freed local value name when splitting a Loop body Gemm.
 - **Construct fixtures deterministically.** Use constructor arguments such as
   `construct_and_call(MyModule, dtype=with_requested_dtype(), rngs=with_rng_seed(0))`.
   Each dtype variant must configure the callable. Keep fixed

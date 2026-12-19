@@ -25,7 +25,11 @@ def test_symbolic_nested_group_norm_shape_helpers_serialize_as_int64(
     caplog,
 ) -> None:
     norm = eqx.nn.GroupNorm(groups=2, channels=4)
-    fn = jax.vmap(jax.vmap(norm))
+
+    def fn(x: jax.Array) -> jax.Array:
+        normalized = jax.vmap(jax.vmap(norm))(x)
+        return jnp.broadcast_to(normalized[:, :1], x.shape)
+
     symbolic_input = jax.ShapeDtypeStruct(
         jax.export.symbolic_shape("B1,B2,4,2,2"),
         jnp.float32,
@@ -50,6 +54,7 @@ def test_symbolic_nested_group_norm_shape_helpers_serialize_as_int64(
     for required_prefix in (
         "bcast_src_shape",
         "bcast_dim_dyn",
+        "bcast_reshape_sym_shape",
         "bcast_reshape_sym_dim",
     ):
         assert any(name.startswith(required_prefix) for name in helper_names)

@@ -39,6 +39,102 @@ def _value_ir_dtype(value: ir.Value) -> ir.DataType | None:
     )
 
 
+def lower_batched_matmul(
+    ctx: LoweringContextProtocol,
+    lhs_val: ir.Value,
+    rhs_val: ir.Value,
+    lhs_shape: tuple[Any, ...],
+    rhs_shape: tuple[Any, ...],
+    out_shape: tuple[Any, ...],
+    *,
+    lhs_batch: tuple[int, ...],
+    rhs_batch: tuple[int, ...],
+    lhs_contract_axis: int,
+    rhs_contract_axis: int,
+    dtype: ir.DataType,
+    output_name: str,
+) -> ir.Value | None:
+    """Contract one axis of each operand with ``MatMul``.
+
+    The result has the axis order of ``dot_general``: batch axes, free lhs axes,
+    then the free rhs axis. Returns None when the rhs does not have exactly one
+    free axis or the lhs has none, and when several free lhs axes cannot be
+    lowered: in bfloat16, and beside batch axes below opset 13.
+    """
+    lhs_free_axes = [
+        axis
+        for axis in range(len(lhs_shape))
+        if axis not in lhs_batch and axis != lhs_contract_axis
+    ]
+    rhs_free_axes = [
+        axis
+        for axis in range(len(rhs_shape))
+        if axis not in rhs_batch and axis != rhs_contract_axis
+    ]
+    if not lhs_free_axes or len(rhs_free_axes) != 1:
+        return None
+    # ONNX Runtime has no bfloat16 MatMul, and the Unsqueeze that aligns the
+    # batch axes takes its axes as an input from opset 13 only. Einsum covers both.
+    if len(lhs_free_axes) > 1 and (
+        dtype == ir.DataType.BFLOAT16 or (lhs_batch and ctx.builder.opset < 13)
+    ):
+        return None
+
+    def _transpose_if_needed(
+        value: ir.Value,
+        perm: list[int],
+        original_shape: tuple[Any, ...],
+        name_hint: str,
+    ) -> tuple[ir.Value, tuple[Any, ...]]:
+        if perm == list(range(len(original_shape))):
+            return value, original_shape
+        permuted = ctx.builder.Transpose(
+            value,
+            _outputs=[ctx.fresh_name(name_hint)],
+            perm=perm,
+        )
+        val_dtype = getattr(getattr(value, "type", None), "dtype", None)
+        if val_dtype is not None:
+            permuted.type = ir.TensorType(val_dtype)
+        perm_shape = tuple(original_shape[i] for i in perm)
+        _stamp_type_and_shape(permuted, perm_shape)
+        _ensure_value_metadata(ctx, permuted)
+        return permuted, perm_shape
+
+    lhs_prepped, _ = _transpose_if_needed(
+        lhs_val,
+        list(lhs_batch) + lhs_free_axes + [lhs_contract_axis],
+        lhs_shape,
+        "dot_lhs_perm",
+    )
+    rhs_prepped, rhs_prepped_shape = _transpose_if_needed(
+        rhs_val,
+        list(rhs_batch) + [rhs_contract_axis] + rhs_free_axes,
+        rhs_shape,
+        "dot_rhs_perm",
+    )
+    # MatMul aligns batch axes from the right: unit axes keep the extra free
+    # lhs axes from meeting the batch axes of the rhs.
+    if lhs_batch:
+        rhs_prepped, _ = DotGeneralPlugin._unsqueeze_value(
+            ctx,
+            rhs_prepped,
+            rhs_prepped_shape,
+            tuple(range(len(rhs_batch), len(rhs_batch) + len(lhs_free_axes) - 1)),
+            "dot_rhs_align",
+        )
+
+    result: ir.Value = ctx.builder.MatMul(
+        lhs_prepped,
+        rhs_prepped,
+        _outputs=[output_name],
+    )
+    result.type = ir.TensorType(dtype)
+    _stamp_type_and_shape(result, out_shape)
+    _ensure_value_metadata(ctx, result)
+    return result
+
+
 @register_native_primitive(
     jaxpr_primitive=jax.lax.dot_general_p.name,
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.lax.dot_general.html",
@@ -68,6 +164,20 @@ def _value_ir_dtype(value: ir.Value) -> ir.DataType | None:
             "input_shapes": [(3, 4), (4, 2)],
             "post_check_onnx_graph": EG(
                 [
+                    {"path": "Gemm:3x2", "inputs": {2: {"absent": True}}},
+                ],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "dot_contract_nm_opset10",
+            "callable": lambda x, y: jax.lax.dot_general(
+                x, y, (((1,), (0,)), ((), ()))
+            ),
+            "input_shapes": [(3, 4), (4, 2)],
+            "opset_version": 10,
+            "post_check_onnx_graph": EG(
+                [
                     {"path": "Gemm:3x2", "inputs": {2: {"const": 0.0}}},
                 ],
                 no_unused_inputs=True,
@@ -81,7 +191,7 @@ def _value_ir_dtype(value: ir.Value) -> ir.DataType | None:
             "input_shapes": [(3, 4), (2, 4)],
             "post_check_onnx_graph": EG(
                 [
-                    {"path": "Gemm:3x2", "inputs": {2: {"const": 0.0}}},
+                    {"path": "Gemm:3x2", "inputs": {2: {"absent": True}}},
                 ],
                 no_unused_inputs=True,
             ),
@@ -94,7 +204,7 @@ def _value_ir_dtype(value: ir.Value) -> ir.DataType | None:
             "input_shapes": [(3, 3), (3, 3)],
             "post_check_onnx_graph": EG(
                 [
-                    {"path": "Gemm:3x3", "inputs": {2: {"const": 0.0}}},
+                    {"path": "Gemm:3x3", "inputs": {2: {"absent": True}}},
                 ],
                 no_unused_inputs=True,
             ),
@@ -107,7 +217,7 @@ def _value_ir_dtype(value: ir.Value) -> ir.DataType | None:
             "input_shapes": [(3, 3), (3, 3)],
             "post_check_onnx_graph": EG(
                 [
-                    {"path": "Gemm:3x3", "inputs": {2: {"const": 0.0}}},
+                    {"path": "Gemm:3x3", "inputs": {2: {"absent": True}}},
                 ],
                 no_unused_inputs=True,
             ),
@@ -153,6 +263,46 @@ def _value_ir_dtype(value: ir.Value) -> ir.DataType | None:
             "input_shapes": [(3, 4, 5), (4, 5, 6)],
             "post_check_onnx_graph": EG(
                 ["Einsum"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "dot_matrix_on_last_axis",
+            "callable": lambda x, y: jax.lax.dot_general(
+                x, y, (((2,), (1,)), ((), ()))
+            ),
+            "input_shapes": [("B", 3, 4), (5, 4)],
+            "post_check_onnx_graph": EG(
+                ["MatMul:Bx3x5"],
+                symbols={"B": None},
+                must_absent=["Einsum"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "dot_batched_matrices_on_last_axis",
+            "callable": lambda x, y: jax.lax.dot_general(
+                x, y, (((3,), (2,)), ((0,), (0,)))
+            ),
+            "input_shapes": [("B", 3, 4, 5), ("B", 6, 5)],
+            "post_check_onnx_graph": EG(
+                ["Transpose:Bx5x6 -> Unsqueeze:Bx1x5x6 -> MatMul:Bx3x4x6"],
+                symbols={"B": None},
+                must_absent=["Einsum"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "dot_batched_matrices_on_last_axis_opset12",
+            "callable": lambda x, y: jax.lax.dot_general(
+                x, y, (((3,), (2,)), ((0,), (0,)))
+            ),
+            "input_shapes": [("B", 3, 4, 5), ("B", 6, 5)],
+            "opset_version": 12,
+            "post_check_onnx_graph": EG(
+                ["Einsum:Bx3x4x6"],
+                symbols={"B": None},
+                must_absent=["Unsqueeze"],
                 no_unused_inputs=True,
             ),
         },
@@ -902,69 +1052,16 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         # ONNX Runtime implements Gemm for floating-point types only, so an
         # integer matrix product takes the MatMul form of the batched case.
         integer = lhs_val.dtype is not None and lhs_val.dtype.is_integer()
-        if lhs_batch or rhs_batch or integer:
+        # So does a matrix applied to the last axis of a higher-rank array, because
+        # ONNX Runtime fuses quantized MatMul nodes but not Einsum. Bfloat16 keeps
+        # Einsum, which is computed in float32 below opset 28: ONNX Runtime has no
+        # bfloat16 MatMul.
+        applied_matrix = len(lhs_shape) > 2 and lhs_val.dtype != ir.DataType.BFLOAT16
+        if lhs_batch or rhs_batch or integer or applied_matrix:
             if tuple(lhs_batch) != tuple(rhs_batch):
                 return None
             if len(lhs_contract) != 1 or len(rhs_contract) != 1:
                 return None
-
-            lhs_contract_axis = lhs_contract[0]
-            rhs_contract_axis = rhs_contract[0]
-
-            lhs_rank = len(lhs_shape)
-            rhs_rank = len(rhs_shape)
-
-            lhs_free_axes = [
-                axis
-                for axis in range(lhs_rank)
-                if axis not in lhs_batch and axis != lhs_contract_axis
-            ]
-            rhs_free_axes = [
-                axis
-                for axis in range(rhs_rank)
-                if axis not in rhs_batch and axis != rhs_contract_axis
-            ]
-
-            if len(lhs_free_axes) != 1 or len(rhs_free_axes) != 1:
-                return None
-
-            lhs_perm = list(lhs_batch) + lhs_free_axes + [lhs_contract_axis]
-            rhs_perm = list(rhs_batch) + [rhs_contract_axis] + rhs_free_axes
-
-            def _transpose_if_needed(
-                value: ir.Value,
-                perm: list[int],
-                original_shape: tuple[Any, ...],
-                name_hint: str,
-            ) -> tuple[ir.Value, tuple[Any, ...]]:
-                if perm == list(range(len(original_shape))):
-                    return value, original_shape
-                permuted = ctx.builder.Transpose(
-                    value,
-                    _outputs=[ctx.fresh_name(name_hint)],
-                    perm=perm,
-                )
-                val_dtype = getattr(getattr(value, "type", None), "dtype", None)
-                if val_dtype is not None:
-                    permuted.type = ir.TensorType(val_dtype)
-                perm_shape = tuple(original_shape[i] for i in perm)
-                _stamp_type_and_shape(permuted, perm_shape)
-                _ensure_value_metadata(ctx, permuted)
-                return permuted, perm_shape
-
-            lhs_prepped, _ = _transpose_if_needed(
-                lhs_val, lhs_perm, lhs_shape, "dot_lhs_perm"
-            )
-            rhs_prepped, _ = _transpose_if_needed(
-                rhs_val, rhs_perm, rhs_shape, "dot_rhs_perm"
-            )
-
-            desired_name = getattr(out_spec, "name", None) or ctx.fresh_name("MatMul")
-            result: ir.Value = ctx.builder.MatMul(
-                lhs_prepped,
-                rhs_prepped,
-                _outputs=[desired_name],
-            )
             out_dtype: np.dtype[Any] = np.dtype(
                 getattr(
                     out_var.aval,
@@ -972,15 +1069,22 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
                     getattr(lhs_var.aval, "dtype", np.float32),
                 )
             )
-            result_dtype = (
-                _value_ir_dtype(lhs_prepped)
-                or _value_ir_dtype(rhs_prepped)
-                or numpy_dtype_to_ir(out_dtype)
+            return lower_batched_matmul(
+                ctx,
+                lhs_val,
+                rhs_val,
+                lhs_shape,
+                rhs_shape,
+                out_shape,
+                lhs_batch=lhs_batch,
+                rhs_batch=rhs_batch,
+                lhs_contract_axis=lhs_contract[0],
+                rhs_contract_axis=rhs_contract[0],
+                dtype=_value_ir_dtype(lhs_val)
+                or _value_ir_dtype(rhs_val)
+                or numpy_dtype_to_ir(out_dtype),
+                output_name=getattr(out_spec, "name", None) or ctx.fresh_name("MatMul"),
             )
-            result.type = ir.TensorType(result_dtype)
-            _stamp_type_and_shape(result, out_shape)
-            _ensure_value_metadata(ctx, result)
-            return result
 
         if len(lhs_contract) != 1 or len(rhs_contract) != 1:
             return None
@@ -1014,16 +1118,20 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         bias_dtype = ir_dtype_to_numpy(lhs_val.dtype, default=None)
         if bias_dtype is None:
             raise TypeError("dot_general contraction is missing its work dtype")
-        bias_val = ctx.builder.add_initializer_from_scalar(
-            name=ctx.fresh_name("dot_bias"),
-            value=np.array(0, dtype=bias_dtype),
-        )
+        gemm_inputs = [lhs_val, rhs_input]
+        # The bias is optional from opset 11. A zero bias would keep ONNX Runtime
+        # from fusing a quantized product into QGemm.
+        if ctx.builder.opset < 11:
+            gemm_inputs.append(
+                ctx.builder.add_initializer_from_scalar(
+                    name=ctx.fresh_name("dot_bias"),
+                    value=np.array(0, dtype=bias_dtype),
+                )
+            )
 
         desired_name = getattr(out_spec, "name", None) or ctx.fresh_name("Gemm")
-        result = ctx.builder.Gemm(
-            lhs_val,
-            rhs_input,
-            bias_val,
+        result: ir.Value = ctx.builder.Gemm(
+            *gemm_inputs,
             alpha=1.0,
             beta=0.0,
             transA=int(lhs_contract[0] == 0),

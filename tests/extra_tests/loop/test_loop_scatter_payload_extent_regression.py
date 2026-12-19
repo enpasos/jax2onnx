@@ -55,7 +55,7 @@ def test_scatter_payload_propagates_loop_extent():
     )
     reshape_out = _find_value(
         ir_model,
-        "bcast_reshape_out_",
+        "bcast_out_",
         predicate=lambda v: _value_dims(v)[:2] == (1, STACK_WIDTH),
     )
     scatter_out = _find_value(

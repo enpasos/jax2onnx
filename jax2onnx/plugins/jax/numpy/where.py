@@ -312,7 +312,7 @@ def _where_literal_fixture(*, dtype: Any) -> Callable[[], jax.Array]:
             "callable": lambda c, x, y: jnp.where(c[:, None], x, y),
             "input_shapes": [(4,), (4, 5), (4, 5)],
             "post_check_onnx_graph": EG(
-                ["Reshape:4x1 -> Expand:4x1 -> Cast:4x1 -> Where:4x5"],
+                ["Reshape:4x1 -> Cast:4x1 -> Where:4x5"],
                 no_unused_inputs=True,
             ),
         },
