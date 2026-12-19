@@ -160,7 +160,7 @@ register_example(
         "jax.grad in a fori_loop leapfrog, lax.cond accept, lax.scan chain, "
         'keys reproduced with prng_mode="threefry".'
     ),
-    since="0.20.1",
+    since="0.21.0",
     context="examples.mcmc",
     children=["jax.random.split", "jax.random.normal", "jax.random.uniform"],
     testcases=[
@@ -236,7 +236,7 @@ register_example(
         "Hamiltonian Monte Carlo for an AR(1) model whose likelihood is a "
         "lax.scan, so the leapfrog gradient exports a reverse scan."
     ),
-    since="0.20.1",
+    since="0.21.0",
     context="examples.mcmc",
     children=["jax.lax.scan", "jax.random.normal", "jax.random.uniform"],
     testcases=[

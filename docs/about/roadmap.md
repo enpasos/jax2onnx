@@ -43,9 +43,9 @@ inspect how it works and upgrade without surprises.
   arguments. Use [precise types](../developer_guide/advanced_topics/onnx_ir_typing_how_to.md)
   in the converter and plugins and document where `Any` is necessary.
 
-## Upcoming Version
+## Current Version
 
-### **jax2onnx 0.20.1**
+### **jax2onnx 0.21.0**
 
 #### Quantized models as Q/DQ graphs
 
@@ -220,102 +220,6 @@ inspect how it works and upgrade without surprises.
   `fori_loop`, which relies on the loop gradients above. Thanks to
   [@yutomi7a](https://github.com/yutomi7a) for
   [#342](https://github.com/enpasos/jax2onnx/pull/342).
-
-## Current Version
-
-### **jax2onnx 0.20.0**
-
-#### Preserve signed zeros and external tensor metadata
-
-* **`onnx-ir>=1.2.0` is now required.** The optimizer keeps operations
-  with `+0.0` and `-0.0` attributes distinct. Saving an IR model with
-  `onnx_ir.save` also preserves [state metadata in external tensors](../user_guide/state_inputs.md#saving-an-ir-model).
-  See [why the minimum changed](dependencies.md#why-jax2onnx-requires-onnx-ir-120).
-* When a model takes the reciprocals of two `jax.nn.leaky_relu` outputs
-  with slopes of `+0.0` and `-0.0`, ONNX Runtime now returns `-inf` and
-  `+inf` for finite negative inputs, matching JAX.
-
-#### Reproduce JAX random draws from a key
-
-Use `to_onnx(..., prng_mode="threefry")` when an exported model should
-produce the same random bits as JAX for a given key. The default remains
-`"onnx"`, whose `Random*` operators ignore the key. Thanks to
-[@yutomi7a](https://github.com/yutomi7a) for
-[#331](https://github.com/enpasos/jax2onnx/pull/331), which addressed
-[issue #11](https://github.com/enpasos/jax2onnx/issues/11). The follow-up
-[#332](https://github.com/enpasos/jax2onnx/pull/332) extended key handling
-and reduced model size for large draws.
-
-* **At opset 18 or later**, Threefry reproduces `jax.random.bits`, `split`
-  and `fold_in` bit for bit. The new `split` support uses Threefry in both
-  modes. It requires JAX's partitionable Threefry-2x32 generator.
-* **At opset 26 or later**, samplers such as `uniform`, `normal`,
-  `truncated_normal`, `bernoulli` and `categorical` can use `BitCast` to
-  build floats from random bits. The default opset is 23. Floating-point
-  rounding can change the final samples. The truncated normal sampler and
-  initializer now follow the key in Threefry mode.
-* Threefry handles typed keys captured from closures or model state,
-  `jax.random.clone`, and keys carried through `scan` and `cond`. Large draws
-  generate their counters at runtime. In both modes, `jax.vmap(jax.random.key)`
-  now keeps the two key words on the last axis for a batch of seeds.
-* In Threefry mode, `jax.random.normal` uses JAX's default dtype when the
-  caller omits it, including float64 with x64 enabled. For float16 and
-  bfloat16, `lax.erf_inv` computes in float32 and rounds the result back to
-  the input dtype. Float16 samples also work on CPU ONNX Runtime 1.31.0,
-  which lacks a `uint16` kernel for logical right shifts. Truncated normal
-  samples in bfloat16 now export with older versions of `ml_dtypes`.
-  See the [API example](../user_guide/api.md#random-numbers)
-  and [runtime limitations](../user_guide/known_limitations.md#key-faithful-random-numbers).
-
-#### Resize images with fixed or symbolic dimensions
-
-* **Keep or compute sizes at runtime.** Every `jax.image.resize` method can
-  preserve an unknown batch size. With `nearest`, `linear`, `cubic` and
-  `cubic-pytorch`, resized axes can also have unknown sizes. For example,
-  the target height can be `2 * x.shape[1]`. A target with a known zero
-  dimension produces an empty result without a `Resize` node. See
-  [which shapes and opsets work](../user_guide/known_limitations.md#resizing-an-axis-of-unknown-size)
-  and [#330](https://github.com/enpasos/jax2onnx/pull/330).
-* **Use cubic interpolation and antialiasing.** Linear and cubic resizes now
-  use layouts ONNX Runtime accepts, including for a single channels-last
-  image. Cubic interpolation handles image borders as JAX does. Explicit
-  `precision` settings no longer prevent use of `Resize`. When the resized
-  axes have fixed sizes, the exporter can also apply JAX's weights with a
-  matrix product per axis. This adds `lanczos3` and `lanczos5`, removes size
-  restrictions on `area` and `cubic-pytorch`, and supports float64 results.
-* **Match JAX's pixels and result types.** Nearest-neighbor resizing now
-  selects the same pixels as JAX, including ties such as a resize from
-  `(4, 4)` to `(6, 6)`. It preserves integer and boolean inputs. Other
-  methods promote them to float32, or to float64 for 64-bit integers with
-  x64 enabled. Resizing also works under `jax.ensure_compile_time_eval()`.
-  See [#328](https://github.com/enpasos/jax2onnx/pull/328).
-* **Use symbolic sizes at opsets 11–14.** Expressions such as
-  `2 * x.shape[0]` now use `Shape` and `Gather` to read a dimension. The
-  `start` and `end` attributes of `Shape` require opset 15.
-
-#### Preserve integer `jnp.arange` lengths and values
-
-* For `int8`, `uint8`, `uint16`, `uint32` and `uint64`, the exporter now
-  computes the sequence with an `int64` range and casts the result. For
-  example, a `uint8` range with a stop of 258 ends in `254, 255, 0, 1`.
-  Thanks to [@yutomi7a](https://github.com/yutomi7a) for
-  [#326](https://github.com/enpasos/jax2onnx/pull/326).
-* The original bounds determine the length, even when a bound is fractional
-  or outside the output dtype. For example, `jnp.arange(3.5, dtype=jnp.int32)`
-  returns four elements and `jnp.arange(40000, dtype=jnp.int16)` returns
-  40,000. Integer start and step values wrap, while floating-point values
-  saturate and truncate toward zero. See
-  [#327](https://github.com/enpasos/jax2onnx/pull/327) and
-  [differences on JAX 0.8.1](../user_guide/known_limitations.md#integer-arange-on-jax-081).
-
-#### Run batched conditionals in ONNX Runtime
-
-* `jax.vmap` over nested `lax.cond` calls now works when each sample has
-  its own boolean predicate. For boolean choices, `lax.select_n` selects
-  between integer zeros and ones and converts the result back to boolean.
-* A `lax.cond` branch that calls `lax.scatter_add` can now use arrays
-  batched along their last axis. The optimizer keeps transposes that only
-  a branch of the ONNX `If` uses.
 
 ## Past Versions
 

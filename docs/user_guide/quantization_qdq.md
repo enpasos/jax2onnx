@@ -12,6 +12,8 @@ Lignax is optional and needs Python 3.12 and JAX 0.11.1 or newer:
 pip install jax2onnx lignax
 ```
 
+The export is tested with lignax 0.3.0.
+
 ## Export a Quantized Layer
 
 ```python
