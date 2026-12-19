@@ -21,6 +21,7 @@ from jax2onnx.plugins._ir_shapes import (
     _ensure_value_metadata,
     _is_static_int,
     _stamp_type_and_shape,
+    is_shape_all_unknown,
 )
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph
@@ -323,6 +324,12 @@ class LinearPlugin(PrimitiveLeafPlugin):
         b_val = _inline_scalar_bias(ctx, b_val, out_features)
 
         if is_dequantized(w_val):
+            # A loop body reads its slice of a sequence without a recorded
+            # shape. The kernel needs the rank of the activation.
+            if is_shape_all_unknown(x_val.shape) and any(
+                d is not None for d in x_shape
+            ):
+                _stamp_type_and_shape(x_val, x_shape)
             result = dense_on_dequantized_kernel(
                 ctx,
                 x_val,

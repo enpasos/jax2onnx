@@ -264,6 +264,14 @@ only; no other engine has been tested.
   has, as in `"bhqd,bhkd->bhqk"`. Other equations export correct Q/DQ graphs that
   ONNX Runtime computes in FP32: several contracted axes, repeated labels, or a
   size-1 axis that broadcasts.
+* **A kernel with one scale per input feature computes in FP32.** ONNX Runtime
+  1.24 to 1.32 fuses INT8 products into integer kernels that expect one scale
+  per output feature, without checking the axis, and then returns wrong values.
+  The export therefore keeps such a kernel out of that fusion. A Flax
+  `nnx.Linear` kernel quantized with `per_channel_linear()` as stored is such a
+  kernel; see [Export a Quantized Layer](quantization_qdq.md#export-a-quantized-layer)
+  for its integer form. INT8 block scales and a left operand with several
+  scales also compute in FP32.
 * **Loops compute on integers only what they receive unchanged.** An activation
   that is quantized before `lax.map` or `lax.scan` is quantized again inside
   the loop body, which returns the same values and lets the body use integer
@@ -272,7 +280,11 @@ only; no other engine has been tested.
   the loop as its integer codes and is dequantized in the body. This needs a
   `DequantizeLinear` that feeds the loop directly: a weight that is rearranged
   between its dequantization and the loop stays in FP32, and so do its
-  products.
+  products. ONNX Runtime has no `Loop` kernel for four-bit and two-bit state,
+  so such codes enter the loop as INT8 or UINT8 and are cast back in the body.
+  A four-bit kernel that the body dequantizes then computes in FP32; see
+  [Fixed four-bit kernels](quantization_qdq.md#fixed-four-bit-kernels) for
+  `MatMulNBits` in a loop.
 * **Types without a CPU kernel.** `FLOAT4E2M1` codes and `FLOAT8E8M0` scales
   produce valid ONNX files that CPU ONNX Runtime cannot load. A BF16 result is
   dequantized in FP32 and then cast; the BF16 operators that use it are subject
