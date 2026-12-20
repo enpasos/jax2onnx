@@ -47,8 +47,20 @@ inspect how it works and upgrade without surprises.
 
 ### **jax2onnx 0.21.0**
 
+Special thanks to **[@clementpoiret](https://github.com/clementpoiret)** and
+**[@yutomi7a](https://github.com/yutomi7a)** for shaping this release.
+
 #### Quantized models as Q/DQ graphs
 
+[@clementpoiret](https://github.com/clementpoiret) added Q/DQ export for
+models quantized with lignax ([#341](https://github.com/enpasos/jax2onnx/pull/341)).
+The exported graph uses `QuantizeLinear` and `DequantizeLinear` nodes so
+ONNX Runtime can run eligible matrix products on integer kernels.
+
+* **Weight formats and scales.** Weights keep their integer or low-precision
+  float type in the file, from INT2 to FP8, with one scale per tensor,
+  channel or block. See [Quantized Models](../user_guide/quantization_qdq.md)
+  and [discussion #324](https://github.com/enpasos/jax2onnx/discussions/324).
 * **Fixed four-bit dense products.** From opset 21, the exporter can store
   INT4 and UINT4 dense weights in input-by-output order, with blocked scales
   and zero points in the matching layout. It can place a single-use weight
@@ -56,14 +68,6 @@ inspect how it works and upgrade without surprises.
   [`StateInput(..., overridable=False, allow_layout_change=True)`](../user_guide/state_inputs.md#fixed-inference-files).
   Check [session accuracy](../user_guide/quantization_qdq.md#compare-with-jax)
   when the target runtime selects `MatMulNBits`.
-* **Models quantized with lignax export as `QuantizeLinear` and
-  `DequantizeLinear`.** Weights keep their integer or low-precision float type
-  in the file, from INT2 to FP8, with one scale per tensor, channel or block.
-  ONNX Runtime can then run the matrix products in integer kernels. See
-  [Quantized Models](../user_guide/quantization_qdq.md) and
-  [#324](https://github.com/enpasos/jax2onnx/discussions/324). Thanks to
-  [@clementpoiret](https://github.com/clementpoiret) for
-  [#341](https://github.com/enpasos/jax2onnx/pull/341).
 * **Matrix products keep a form that ONNX Runtime can fuse.** `lax.dot_general`
   no longer adds an unused zero bias to `Gemm` from opset 11. A matrix applied
   to the last axis of a higher-rank array, such as `x @ kernel` with
@@ -117,13 +121,15 @@ inspect how it works and upgrade without surprises.
 
 #### Keep symbolic batch sizes in loops and broadcasts
 
+[@clementpoiret](https://github.com/clementpoiret) fixed how the exporter
+tracks symbolic batch sizes across broadcasts and scans
+([#335](https://github.com/enpasos/jax2onnx/pull/335)).
+
 * **Batch size and loop length are independent.** When `jax.vmap` wraps a
-  `lax.scan` or `lax.map` whose body scatters into an array, a symbolic
-  batch size is now kept. The export had replaced it with the scan length,
-  so ONNX Runtime failed when the two differed. `lax.pad`, `lax.rem` and
-  `lax.clamp` also export with a symbolic batch size. Thanks to
-  [@clementpoiret](https://github.com/clementpoiret) for
-  [#335](https://github.com/enpasos/jax2onnx/pull/335).
+  `lax.scan` or `lax.map` whose body scatters into an array, the exporter
+  now preserves the symbolic batch size. It used to substitute the scan
+  length, so ONNX Runtime failed when the two differed. `lax.pad`, `lax.rem`
+  and `lax.clamp` also export with a symbolic batch size.
 * **Depthwise kernels that differ per example keep a symbolic batch size.**
   `jax.vmap` over `lax.conv_general_dilated` with a mapped kernel folds the
   batch into the group count, which ONNX `Conv` fixes in an attribute. The
@@ -154,6 +160,10 @@ inspect how it works and upgrade without surprises.
 
 #### Export gradients through loops
 
+[@yutomi7a](https://github.com/yutomi7a) made it possible to export
+gradients through both `lax.scan` and `lax.fori_loop`
+([#339](https://github.com/enpasos/jax2onnx/pull/339)).
+
 * **`lax.scan(..., reverse=True)` exports.** It becomes a forward ONNX
   `Loop` whose step `k` reads `xs[T - 1 - k]`. The stacked outputs are then
   reversed, so a symbolic scan length such as `B` is kept. The export had
@@ -167,21 +177,21 @@ inspect how it works and upgrade without surprises.
   stacks each step's residuals. The second runs backwards through them and
   accumulates the gradients of values the loop body closes over. The body
   can use integer and boolean arrays, such as masks, index arrays and
-  counters. A loop that is not differentiated exports as before. Thanks to
-  [@yutomi7a](https://github.com/yutomi7a) for
-  [#339](https://github.com/enpasos/jax2onnx/pull/339).
+  counters. A loop that is not differentiated exports as before.
 
 #### Key-faithful samplers at the default opset
+
+[@yutomi7a](https://github.com/yutomi7a) made it possible to export
+Threefry samplers such as `uniform` and `normal` from opset 18,
+including the default opset 23
+([#336](https://github.com/enpasos/jax2onnx/pull/336)).
 
 * **Threefry samplers no longer need opset 26.** With
   `prng_mode="threefry"`, samplers that build floats from random bits, such
   as `uniform`, `normal`, `truncated_normal`, `bernoulli` and `categorical`,
-  now export from opset 18. That includes the default opset 23 and the
-  minimum supported ONNX and ONNX Runtime versions, which cannot use opset
-  26. The samples are the same as with `BitCast` at opset 26. In the default
-  mode, `jax.random.uniform` exports from opset 18 as well. Thanks to
-  [@yutomi7a](https://github.com/yutomi7a) for
-  [#336](https://github.com/enpasos/jax2onnx/pull/336).
+  now run on the minimum supported ONNX and ONNX Runtime versions.
+  The samples are the same as with `BitCast` at opset 26. In the default
+  mode, `jax.random.uniform` exports from opset 18 as well.
 * **Integer-to-float `lax.bitcast_convert_type` below opset 26.** A 16-, 32-
   or 64-bit integer is reinterpreted as a float of the same width without
   `BitCast`. Finite values, subnormals, signed zeros and infinities are
@@ -191,6 +201,12 @@ inspect how it works and upgrade without surprises.
   [Bit Reinterpretation below Opset 26](../user_guide/known_limitations.md#bit-reinterpretation-below-opset-26).
 
 #### Typed keys in both PRNG modes
+
+[@yutomi7a](https://github.com/yutomi7a) introduced the `uint32`
+representation of typed keys for Threefry in
+[#331](https://github.com/enpasos/jax2onnx/pull/331). This release extends
+that approach to the default `onnx` mode and to `@onnx_function`
+([#344](https://github.com/enpasos/jax2onnx/pull/344)).
 
 * **Split keys export in the default mode.** With the default
   `prng_mode="onnx"`, a function that unpacked or indexed the keys from
@@ -207,19 +223,19 @@ inspect how it works and upgrade without surprises.
 
 #### Example: Hamiltonian Monte Carlo
 
-* **A sampler that follows the key.** The new `examples.mcmc` example runs
-  Hamiltonian Monte Carlo for a Bayesian logistic regression in plain JAX:
-  `jax.grad` inside a `lax.fori_loop` leapfrog integrator, a `lax.cond`
-  accept step and a `lax.scan` over the chain. With
+[@yutomi7a](https://github.com/yutomi7a) contributed two Hamiltonian Monte
+Carlo samplers written in plain JAX to `examples.mcmc`
+([#342](https://github.com/enpasos/jax2onnx/pull/342)).
+
+* **Bayesian logistic regression.** The sampler uses `jax.grad` inside a
+  `lax.fori_loop` leapfrog integrator, a `lax.cond` accept step and a
+  `lax.scan` over the chain. With
   `prng_mode="threefry"` at the default opset 23, ONNX Runtime makes the
   same accept decisions as JAX from the same key, and the samples agree up
   to float32 rounding.
-* **A likelihood written as a loop.** A second model in the example, an
-  AR(1) time series, accumulates its likelihood with `lax.scan`. Its
-  leapfrog gradient therefore exports a reverse scan inside the
-  `fori_loop`, which relies on the loop gradients above. Thanks to
-  [@yutomi7a](https://github.com/yutomi7a) for
-  [#342](https://github.com/enpasos/jax2onnx/pull/342).
+* **AR(1) time series.** This model accumulates its likelihood with
+  `lax.scan`. Its leapfrog gradient therefore exports a reverse scan
+  inside the `fori_loop`.
 
 ## Past Versions
 
