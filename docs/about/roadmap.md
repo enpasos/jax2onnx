@@ -43,6 +43,21 @@ inspect how it works and upgrade without surprises.
   arguments. Use [precise types](../developer_guide/advanced_topics/onnx_ir_typing_how_to.md)
   in the converter and plugins and document where `Any` is necessary.
 
+## Upcoming Version
+
+### **jax2onnx 0.21.1**
+
+#### Signed integer shifts
+
+* **`lax.shift_left` and `lax.shift_right_logical` on signed integers.**
+  The export had emitted `BitShift` on signed types, which ONNX allows only
+  for unsigned types, so ONNX Runtime refused to load the model with
+  `INVALID_GRAPH`. The operands are now reinterpreted as the unsigned type
+  of the same width and the result is cast back. Negative shift amounts and
+  amounts of at least the bit width give zero, as in JAX. 16-bit shifts in
+  both directions, including `lax.shift_left` on uint16, use uint32 so that
+  they load on ONNX Runtime 1.31.
+
 ## Current Version
 
 ### **jax2onnx 0.21.0**
