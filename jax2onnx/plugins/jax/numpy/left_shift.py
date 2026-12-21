@@ -13,14 +13,12 @@ from jax2onnx._compat.jax import (
 )
 import jax.numpy as jnp
 import numpy as np
-import onnx_ir as ir
 
-from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.ir_utils import numpy_dtype_to_ir
-from jax2onnx.plugins._ir_shapes import _ensure_value_metadata
+from jax2onnx.converter.typing_support import NativeLoweringContext
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax._batching_utils import broadcast_batcher_compat
+from jax2onnx.plugins.jax.lax._shift_utils import lower_shift
 from jax2onnx.plugins.jax.numpy._common import (
     get_orig_impl,
     jnp_binding_specs,
@@ -33,13 +31,6 @@ from jax2onnx.plugins.plugin_system import (
 
 
 _LEFT_SHIFT_PRIM: Final = make_jnp_primitive("jax.numpy.left_shift")
-
-_NP_SIGNED_TO_UNSIGNED: dict[np.dtype[Any], np.dtype[Any]] = {
-    np.dtype(np.int8): np.dtype(np.uint8),
-    np.dtype(np.int16): np.dtype(np.uint16),
-    np.dtype(np.int32): np.dtype(np.uint32),
-    np.dtype(np.int64): np.dtype(np.uint64),
-}
 
 
 def abstract_eval_via_orig_binary(
@@ -61,103 +52,10 @@ def abstract_eval_via_orig_binary(
     return ShapedArray(out_shape, out_dtype)
 
 
-def cast_to_dtype(
-    ctx: LoweringContextProtocol,
-    val: ir.Value,
-    *,
-    np_dtype: np.dtype[Any],
-    name_hint: str,
-) -> ir.Value:
-    dtype_enum = numpy_dtype_to_ir(np_dtype)
-    if getattr(getattr(val, "type", None), "dtype", None) == dtype_enum:
-        return val
-    cast_val = cast(
-        ir.Value,
-        ctx.builder.Cast(
-            val,
-            to=int(dtype_enum.value),
-            _outputs=[ctx.fresh_name(name_hint)],
-        ),
-    )
-    cast_val.type = ir.TensorType(dtype_enum)
-    cast_val.shape = getattr(val, "shape", None)
-    _ensure_value_metadata(ctx, cast_val)
-    return cast_val
-
-
 def lower_left_shift_core(
-    ctx: LoweringContextProtocol,
-    eqn: JaxprEqn,
-    *,
-    input_x_hint: str,
-    input_y_hint: str,
-    output_hint: str,
-    cast_x_hint: str,
-    cast_y_hint: str,
+    ctx: NativeLoweringContext, eqn: JaxprEqn, *, prefix: str
 ) -> None:
-    x_var, y_var = eqn.invars
-    (out_var,) = eqn.outvars
-
-    x_val = ctx.get_value_for_var(x_var, name_hint=ctx.fresh_name(input_x_hint))
-    y_val = ctx.get_value_for_var(
-        y_var,
-        name_hint=ctx.fresh_name(input_y_hint),
-    )
-    out_spec = ctx.get_value_for_var(out_var, name_hint=ctx.fresh_name(output_hint))
-
-    out_dtype: np.dtype[Any] = np.dtype(
-        getattr(getattr(out_var, "aval", None), "dtype", np.int32)
-    )
-
-    desired_name = getattr(out_spec, "name", None) or ctx.fresh_name(output_hint)
-    producer = getattr(out_spec, "producer", None)
-    if callable(producer) and producer() is not None:
-        desired_name = ctx.fresh_name(output_hint)
-
-    if np.issubdtype(out_dtype, np.unsignedinteger):
-        x_ready = cast_to_dtype(ctx, x_val, np_dtype=out_dtype, name_hint=cast_x_hint)
-        y_ready = cast_to_dtype(ctx, y_val, np_dtype=out_dtype, name_hint=cast_y_hint)
-        result = ctx.builder.BitShift(
-            x_ready,
-            y_ready,
-            direction="LEFT",
-            _outputs=[desired_name],
-        )
-        if getattr(out_spec, "type", None) is not None:
-            result.type = out_spec.type
-        if getattr(out_spec, "shape", None) is not None:
-            result.shape = out_spec.shape
-        ctx.bind_value_for_var(out_var, result)
-        return
-
-    unsigned_dtype = _NP_SIGNED_TO_UNSIGNED.get(out_dtype)
-    if unsigned_dtype is None:
-        raise NotImplementedError(f"left_shift unsupported dtype '{out_dtype}'")
-    x_unsigned = cast_to_dtype(
-        ctx, x_val, np_dtype=unsigned_dtype, name_hint=f"{cast_x_hint}_u"
-    )
-    y_unsigned = cast_to_dtype(
-        ctx, y_val, np_dtype=unsigned_dtype, name_hint=f"{cast_y_hint}_u"
-    )
-    shifted = ctx.builder.BitShift(
-        x_unsigned,
-        y_unsigned,
-        direction="LEFT",
-        _outputs=[ctx.fresh_name(f"{output_hint}_shifted_u")],
-    )
-    shifted.type = x_unsigned.type
-    shifted.shape = out_spec.shape
-    signed_ir = numpy_dtype_to_ir(out_dtype)
-    result = ctx.builder.Cast(
-        shifted,
-        to=int(signed_ir.value),
-        _outputs=[desired_name],
-    )
-    if getattr(out_spec, "type", None) is not None:
-        result.type = out_spec.type
-    if getattr(out_spec, "shape", None) is not None:
-        result.shape = out_spec.shape
-    ctx.bind_value_for_var(out_var, result)
+    lower_shift(ctx, eqn, direction="LEFT", prefix=prefix)
 
 
 @register_native_primitive(
@@ -196,6 +94,34 @@ def lower_left_shift_core(
             "expected_output_dtypes": [np.uint32],
             "post_check_onnx_graph": EG(
                 ["BitShift:3"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "jnp_left_shift_int16",
+            "callable": lambda x, s: jnp.left_shift(x, s),
+            "input_values": [
+                np.array([-3, 5, 32767, -32768], dtype=np.int16),
+                np.array([1, 4, 1, 15], dtype=np.int16),
+            ],
+            "expected_output_shapes": [(4,)],
+            "expected_output_dtypes": [np.int16],
+            "post_check_onnx_graph": EG(
+                ["Cast:4 -> Cast:4 -> BitShift:4 -> Cast:4 -> Cast:4"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "jnp_left_shift_uint16",
+            "callable": lambda x, s: jnp.left_shift(x, s),
+            "input_values": [
+                np.array([3, 5, 65535, 1], dtype=np.uint16),
+                np.array([1, 4, 1, 15], dtype=np.uint16),
+            ],
+            "expected_output_shapes": [(4,)],
+            "expected_output_dtypes": [np.uint16],
+            "post_check_onnx_graph": EG(
+                ["Cast:4 -> BitShift:4 -> Cast:4"],
                 no_unused_inputs=True,
             ),
         },
@@ -247,16 +173,8 @@ class JnpLeftShiftPlugin(PrimitiveLeafPlugin):
             y,
         )
 
-    def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
-        lower_left_shift_core(
-            ctx,
-            eqn,
-            input_x_hint="jnp_left_shift_x",
-            input_y_hint="jnp_left_shift_s",
-            output_hint="jnp_left_shift_out",
-            cast_x_hint="jnp_left_shift_x_cast",
-            cast_y_hint="jnp_left_shift_s_cast",
-        )
+    def lower(self, ctx: NativeLoweringContext, eqn: JaxprEqn) -> None:
+        lower_left_shift_core(ctx, eqn, prefix="jnp_left_shift")
 
     @classmethod
     def binding_specs(cls) -> list[AssignSpec | MonkeyPatchSpec]:

@@ -1,6 +1,6 @@
 # tests/extra_tests/test_shift_operand_shapes.py
 
-"""Right shifts preserve the source shape, dtype and bit pattern."""
+"""Shifts preserve the source shape, dtype and bit pattern."""
 
 from __future__ import annotations
 
@@ -66,6 +66,85 @@ def test_logical_uint16_shift_uses_a_uint32_kernel() -> None:
     (shift,) = (node for node in model.graph.node if node.op_type == "BitShift")
     (intermediate,) = (v for v in model.graph.value_info if v.name == shift.output[0])
     assert intermediate.type.tensor_type.elem_type == onnx.TensorProto.UINT32
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        np.int8,
+        np.int16,
+        np.int32,
+        np.int64,
+        np.uint8,
+        np.uint16,
+        np.uint32,
+        np.uint64,
+    ],
+)
+@pytest.mark.parametrize(
+    "shift",
+    [
+        lambda x, s: jax.lax.shift_left(x, s),
+        lambda x, s: jax.lax.shift_right_logical(x, s),
+        lambda x, s: jax.lax.shift_right_arithmetic(x, s),
+        lambda x, s: jnp.left_shift(x, s),
+        lambda x, s: jnp.right_shift(x, s),
+    ],
+    ids=["shl", "srl", "sra", "jnp-left", "jnp-right"],
+)
+def test_shifts_match_jax_for_every_integer_type_and_amount(
+    shift: Callable[[jax.Array, jax.Array], jax.Array], dtype: type[np.integer]
+) -> None:
+    info = np.iinfo(dtype)
+    top_bit_set = info.min if info.min else info.max // 2 + 1
+    values = np.array(
+        [info.min, info.max, top_bit_set, info.max // 3, 0, 1, 5], dtype=dtype
+    )[:, None]
+    # Zero, in range, at least the bit width, and the extremes of the type.
+    # Negative amounts exist for signed types only.
+    amounts = [0, 1, info.bits // 2, info.bits - 1, info.bits, info.bits + 1, info.max]
+    if info.min:
+        amounts += [-1, -info.bits, info.min]
+    value, amount = (
+        grid.copy()
+        for grid in np.broadcast_arrays(values, np.array(amounts, dtype=dtype))
+    )
+
+    with jax.enable_x64(True):
+        model = to_onnx(shift, [value, amount])
+        expected = np.asarray(shift(jnp.asarray(value), jnp.asarray(amount)))
+    (actual,) = _run(model, value, amount)
+
+    assert actual.dtype == expected.dtype == dtype
+    np.testing.assert_array_equal(actual, expected)
+
+    # ONNX Runtime 1.31 has no 16-bit BitShift, and no version up to 1.32 has a
+    # 16-bit Min or Max.
+    types = {v.name: v.type.tensor_type.elem_type for v in model.graph.value_info}
+    types |= {v.name: v.type.tensor_type.elem_type for v in model.graph.input}
+    for node in model.graph.node:
+        if node.op_type in {"BitShift", "Min", "Max"}:
+            assert types[node.input[0]] not in {
+                onnx.TensorProto.INT16,
+                onnx.TensorProto.UINT16,
+            }
+
+
+@pytest.mark.parametrize("batch", [1, 2, 7])
+def test_arithmetic_right_shift_in_a_scan_with_a_symbolic_batch(batch: int) -> None:
+    def fn(x: jax.Array) -> jax.Array:
+        def step(carry: jax.Array, amount: jax.Array) -> tuple[jax.Array, jax.Array]:
+            shifted = jax.lax.shift_right_arithmetic(
+                carry, jnp.broadcast_to(amount, carry.shape)
+            )
+            return shifted, shifted
+
+        return jax.lax.scan(step, x, jnp.array([1, 2, -1], dtype=x.dtype))[1]
+
+    model = to_onnx(fn, [jax.ShapeDtypeStruct(("B", 3), np.int16)])
+    x = np.arange(-9, 3 * batch - 9, dtype=np.int16).reshape(batch, 3) * 1000
+    (actual,) = _run(model, x)
+    np.testing.assert_array_equal(actual, np.asarray(fn(jnp.asarray(x))))
 
 
 @pytest.mark.parametrize(

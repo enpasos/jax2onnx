@@ -7,9 +7,9 @@ import jax
 import numpy as np
 from jax2onnx._compat.jax import JaxprEqn
 
-from jax2onnx.converter.typing_support import LoweringContextProtocol
+from jax2onnx.converter.typing_support import NativeLoweringContext
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax.lax._shift_utils import lower_logical_bitshift
+from jax2onnx.plugins.jax.lax._shift_utils import lower_shift
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -132,5 +132,5 @@ from jax2onnx.plugins.plugin_system import (
 class ShiftLeftPlugin(PrimitiveLeafPlugin):
     """Lower ``lax.shift_left`` to ONNX ``BitShift(direction='LEFT')``."""
 
-    def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
-        lower_logical_bitshift(ctx, eqn, direction="LEFT", prefix="shl")
+    def lower(self, ctx: NativeLoweringContext, eqn: JaxprEqn) -> None:
+        lower_shift(ctx, eqn, direction="LEFT", prefix="shl")
