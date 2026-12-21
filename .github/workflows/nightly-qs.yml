@@ -83,11 +83,26 @@ jobs:
       run: scripts/run_onnxruntime_web_full.sh -n auto --dist=loadscope -q --ff -x
 
   onnxruntime-web-chrome-full:
-    name: onnxruntime-web Chrome full pytest
+    name: onnxruntime-web Chrome full pytest (${{ matrix.suite }})
     runs-on: ubuntu-latest
     needs: check-changes
     if: needs.check-changes.outputs.should_run == 'true'
     timeout-minutes: 240
+    # Isolate JAX caches and limit how many Chromium instances share a runner.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: primitives
+            workers: 2
+            selection: tests/primitives
+          - suite: examples
+            # Avoid loading two large vision models in Chromium at once.
+            workers: 1
+            selection: tests/examples
+          - suite: other
+            workers: 2
+            selection: --ignore=tests/examples --ignore=tests/primitives
 
     steps:
     - name: Check out code
@@ -122,4 +137,6 @@ jobs:
       run: poetry run python scripts/generate_tests.py
 
     - name: Run onnxruntime-web Chrome full validation
-      run: scripts/run_onnxruntime_web_chrome_full.sh -n auto --dist=loadscope -q --ff -x
+      run: >-
+        scripts/run_onnxruntime_web_chrome_full.sh -n ${{ matrix.workers }}
+        --dist=loadscope -q --ff -x ${{ matrix.selection }}
