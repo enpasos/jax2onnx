@@ -2,95 +2,119 @@
 
 from __future__ import annotations
 
-from typing import Final
+from typing import Final, Literal
 
+import numpy as np
 import onnx_ir as ir
 
 from jax2onnx._compat.jax import JaxprEqn
-from jax2onnx.converter.typing_support import LoweringContextProtocol
+from jax2onnx.converter.typing_support import NativeLoweringContext
+from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins._utils import cast_value_to_dtype
 
-_SIGNED_TO_UNSIGNED: Final[dict[ir.DataType, ir.DataType]] = {
-    ir.DataType.INT8: ir.DataType.UINT8,
-    ir.DataType.INT16: ir.DataType.UINT16,
-    ir.DataType.INT32: ir.DataType.UINT32,
-    ir.DataType.INT64: ir.DataType.UINT64,
+# Source type -> (unsigned type of the same width, type BitShift runs in).
+_SHIFT_TYPES: Final[dict[ir.DataType, tuple[ir.DataType, ir.DataType]]] = {
+    ir.DataType.INT8: (ir.DataType.UINT8, ir.DataType.UINT8),
+    ir.DataType.UINT8: (ir.DataType.UINT8, ir.DataType.UINT8),
+    ir.DataType.INT16: (ir.DataType.UINT16, ir.DataType.UINT32),
+    ir.DataType.UINT16: (ir.DataType.UINT16, ir.DataType.UINT32),
+    ir.DataType.INT32: (ir.DataType.UINT32, ir.DataType.UINT32),
+    ir.DataType.UINT32: (ir.DataType.UINT32, ir.DataType.UINT32),
+    ir.DataType.INT64: (ir.DataType.UINT64, ir.DataType.UINT64),
+    ir.DataType.UINT64: (ir.DataType.UINT64, ir.DataType.UINT64),
 }
 
 
-def lower_logical_bitshift(
-    ctx: LoweringContextProtocol,
+def lower_shift(
+    ctx: NativeLoweringContext,
     eqn: JaxprEqn,
     *,
-    direction: str,
+    direction: Literal["LEFT", "RIGHT"],
+    arithmetic: bool = False,
     prefix: str,
 ) -> None:
-    """Lower a logical left/right shift to ONNX ``BitShift``.
+    """Lower a shift to ONNX ``BitShift`` in the dtype of the equation's result.
 
-    ``BitShift`` accepts unsigned operands only, so signed operands are
-    reinterpreted as the unsigned type of the same width and the result is cast
-    back. CPU ONNX Runtime 1.31 lacks a uint16 kernel; 16-bit operands are
-    zero-extended to uint32, which preserves both logical shift directions once
-    the result is truncated back to 16 bits. A negative signed shift amount
-    becomes a count at least the bit width, which yields zero as in JAX.
+    ``BitShift`` accepts unsigned operands only, so operands are reinterpreted
+    as the unsigned type of the result's width and the result is cast back. CPU
+    ONNX Runtime 1.31 lacks a uint16 kernel; 16-bit operands are zero-extended
+    to uint32, which preserves the shifted bits once the result is truncated
+    back to 16 bits. A negative shift amount becomes a count of at least the bit
+    width, which yields zero in a logical shift as in JAX.
+
+    An ``arithmetic`` right shift fills with copies of the top bit, also for
+    unsigned types. If that bit is set, the operand is inverted before and after
+    a logical shift. The amount is limited to the width minus one, which fills
+    the result with the top bit exactly as every larger amount does in JAX.
     """
-    lhs_var, rhs_var = eqn.invars
-    out_var = eqn.outvars[0]
+    value_var, amount_var = eqn.invars
+    (out_var,) = eqn.outvars
+    value = ctx.require_value_for_var(value_var)
+    amount = ctx.require_value_for_var(amount_var)
 
-    lhs_val = ctx.get_value_for_var(
-        lhs_var, name_hint=ctx.fresh_name(f"{prefix}_input")
+    dtype = numpy_dtype_to_ir(out_var.aval.dtype)
+    if dtype not in _SHIFT_TYPES:
+        raise NotImplementedError(f"{prefix}: unsupported dtype '{dtype}'")
+    unsigned, work = _SHIFT_TYPES[dtype]
+    output = ctx.allocate_value_for_var(
+        out_var, name_hint=ctx.fresh_name(f"{prefix}_out")
     )
-    rhs_val = ctx.get_value_for_var(
-        rhs_var, name_hint=ctx.fresh_name(f"{prefix}_shift")
-    )
-    out_spec = ctx.get_value_for_var(out_var, name_hint=ctx.fresh_name(f"{prefix}_out"))
 
-    source_dtype = lhs_val.dtype
-    if source_dtype is None:
-        raise TypeError(f"{prefix}: operand dtype is unknown")
-    unsigned = _SIGNED_TO_UNSIGNED.get(source_dtype, source_dtype)
-    work = ir.DataType.UINT32 if unsigned == ir.DataType.UINT16 else unsigned
-
-    if work == source_dtype:
-        desired_name = getattr(out_spec, "name", None) or ctx.fresh_name(
-            f"{prefix}_out"
-        )
-        producer = getattr(out_spec, "producer", lambda: None)
-        if callable(producer) and producer() is not None:
-            desired_name = ctx.fresh_name(f"{prefix}_out")
-        result = ctx.builder.BitShift(
-            lhs_val,
-            rhs_val,
-            direction=direction,
-            _outputs=[desired_name],
-        )
-        if getattr(out_spec, "type", None) is not None:
-            result.type = out_spec.type
-        if getattr(out_spec, "shape", None) is not None:
-            result.shape = out_spec.shape
-        ctx.bind_value_for_var(out_var, result)
-        return
-
-    def _to_work(value: ir.Value, hint: str) -> ir.Value:
+    def to_work(operand: ir.Value, hint: str) -> ir.Value:
         # Reinterpret signed bits first so the widening below zero-extends.
-        value = cast_value_to_dtype(ctx, value, unsigned, name_hint=f"{hint}_u")
-        return cast_value_to_dtype(ctx, value, work, name_hint=f"{hint}_wide")
+        operand = cast_value_to_dtype(ctx, operand, unsigned, name_hint=f"{hint}_u")
+        return cast_value_to_dtype(ctx, operand, work, name_hint=f"{hint}_wide")
 
-    shifted = ctx.builder.op(
-        "BitShift",
-        [
-            _to_work(lhs_val, f"{prefix}_value"),
-            _to_work(rhs_val, f"{prefix}_amount"),
-        ],
-        {"direction": direction},
-        output=ir.Value(
-            name=ctx.fresh_name(f"{prefix}_shifted"),
+    def new_value(hint: str, shape: ir.Shape | None) -> ir.Value:
+        return ir.Value(
+            name=ctx.fresh_name(f"{prefix}_{hint}"),
             type=ir.TensorType(work),
-            shape=out_spec.shape,
-        ),
-    )
-    narrowed = cast_value_to_dtype(ctx, shifted, unsigned, name_hint=f"{prefix}_narrow")
-    result = cast_value_to_dtype(
-        ctx, narrowed, source_dtype, name_hint=f"{prefix}_result"
-    )
-    ctx.bind_value_for_var(out_var, result)
+            shape=shape,
+        )
+
+    bits = to_work(value, f"{prefix}_value")
+    count = to_work(amount, f"{prefix}_amount")
+    shifted = output if dtype == work else new_value("shifted", output.shape)
+
+    if arithmetic:
+        info = np.iinfo(unsigned.numpy())
+        last_bit = ctx.bind_const_for_var(
+            object(), np.asarray(info.bits - 1, dtype=work.numpy())
+        )
+        all_ones = ctx.bind_const_for_var(
+            object(), np.asarray(info.max, dtype=work.numpy())
+        )
+        count = ctx.builder.op(
+            "Min", [count, last_bit], output=new_value("count", count.shape)
+        )
+        top_bit = ctx.builder.op(
+            "BitShift",
+            [bits, last_bit],
+            {"direction": "RIGHT"},
+            output=new_value("top_bit", bits.shape),
+        )
+        mask = ctx.builder.op(
+            "Mul", [top_bit, all_ones], output=new_value("mask", bits.shape)
+        )
+        bits = ctx.builder.op(
+            "BitwiseXor", [bits, mask], output=new_value("folded", bits.shape)
+        )
+        logical = ctx.builder.op(
+            "BitShift",
+            [bits, count],
+            {"direction": direction},
+            output=new_value("logical", output.shape),
+        )
+        ctx.builder.op("BitwiseXor", [logical, mask], output=shifted)
+    else:
+        ctx.builder.op(
+            "BitShift", [bits, count], {"direction": direction}, output=shifted
+        )
+
+    if dtype != work:
+        if dtype != unsigned:
+            shifted = cast_value_to_dtype(
+                ctx, shifted, unsigned, name_hint=f"{prefix}_narrow"
+            )
+        ctx.builder.op("Cast", [shifted], {"to": int(dtype.value)}, output=output)
+    ctx.bind_value_for_var(out_var, output)

@@ -14,7 +14,7 @@ from jax2onnx._compat.jax import (
 import jax.numpy as jnp
 import numpy as np
 
-from jax2onnx.converter.typing_support import LoweringContextProtocol
+from jax2onnx.converter.typing_support import NativeLoweringContext
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax._batching_utils import broadcast_batcher_compat
@@ -100,16 +100,8 @@ class JnpBitwiseRightShiftPlugin(PrimitiveLeafPlugin):
             y,
         )
 
-    def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
-        lower_right_shift_core(
-            ctx,
-            eqn,
-            input_x_hint="jnp_bitwise_right_shift_x",
-            input_y_hint="jnp_bitwise_right_shift_s",
-            output_hint="jnp_bitwise_right_shift_out",
-            cast_x_hint="jnp_bitwise_right_shift_x_cast",
-            cast_y_hint="jnp_bitwise_right_shift_s_cast",
-        )
+    def lower(self, ctx: NativeLoweringContext, eqn: JaxprEqn) -> None:
+        lower_right_shift_core(ctx, eqn, prefix="jnp_bitwise_right_shift")
 
     @classmethod
     def binding_specs(cls) -> list[AssignSpec | MonkeyPatchSpec]:

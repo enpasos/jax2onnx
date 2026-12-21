@@ -47,16 +47,30 @@ inspect how it works and upgrade without surprises.
 
 ### **jax2onnx 0.21.1**
 
-#### Signed integer shifts
+#### Integer shifts
+
+[@yutomi7a](https://github.com/yutomi7a) fixed the export of logical shifts on
+signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 
 * **`lax.shift_left` and `lax.shift_right_logical` on signed integers.**
   The export had emitted `BitShift` on signed types, which ONNX allows only
   for unsigned types, so ONNX Runtime refused to load the model with
   `INVALID_GRAPH`. The operands are now reinterpreted as the unsigned type
   of the same width and the result is cast back. Negative shift amounts and
-  amounts of at least the bit width give zero, as in JAX. 16-bit shifts in
-  both directions, including `lax.shift_left` on uint16, use uint32 so that
-  they load on ONNX Runtime 1.31.
+  amounts of at least the bit width give zero, as in JAX, from ONNX Runtime
+  1.27. [Earlier versions](dependencies.md#onnx-runtime-kernel-gaps) return
+  other values for such amounts. 16-bit shifts in both directions, including
+  `lax.shift_left` on uint16, use uint32 so that they load on ONNX Runtime
+  1.31.
+* **Arithmetic right shifts match JAX for every amount and type.**
+  `lax.shift_right_arithmetic` and `jnp.right_shift` returned the operand
+  unchanged for negative amounts. They now fill with the sign bit, as JAX
+  does. On unsigned types, `lax.shift_right_arithmetic` filled with zeros
+  instead of copies of the top bit. The graph is also smaller.
+* **16-bit `jnp` and arithmetic shifts load.** `lax.shift_right_arithmetic` and
+  `jnp.right_shift` on int16 failed to load on every ONNX Runtime version up to
+  1.32. `jnp.left_shift` on both 16-bit types, and right shifts on uint16,
+  failed on versions before 1.32.
 
 ## Current Version
 
