@@ -7,7 +7,9 @@ authors = [{ name = "enpasos", email = "matthias.unverzagt@enpasos.ai" }]
 readme = "README.md"
 requires-python = ">=3.11"  # Flax requires >=3.11, and we test 3.11, 3.12, 3.13 and 3.14
 dependencies = [
-    "jax>=0.8.1",
+    # JAX 0.12.2 removed a private name that Flax imports through 0.12.12. Raise
+    # the limit once a Flax release works with it.
+    "jax>=0.8.1,<0.12.2",
     "flax>=0.12.1",
     "ml_dtypes>=0.5.1",
     "optax>=0.2.4",

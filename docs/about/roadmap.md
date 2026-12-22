@@ -72,6 +72,20 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   1.32. `jnp.left_shift` on both 16-bit types, and right shifts on uint16,
   failed on versions before 1.32.
 
+#### Other fixes
+
+* **Installation with JAX 0.12.2.** Flax up to 0.12.12 cannot be imported with
+  JAX 0.12.2, which made every export fail. jax2onnx now requires an older
+  JAX, and an export without a working Flax names the cause and the fix. See [Dependencies](dependencies.md#jax-0122-does-not-work-with-flax-01212).
+* **`lax.cumlogsumexp` no longer overflows.** Entries above about 88 returned
+  `inf` in float32, and entries below about -104 returned `-inf`. The export now
+  sums relative to the running maximum in a `Loop`, which matches JAX but runs
+  one step per entry.
+* **Models with 2-bit and microscaling types pass the ONNX 1.24 checker.** They
+  now declare the [IR version](dependencies.md#ir-version-of-exported-models)
+  that introduced `INT2`, `UINT2`, `FLOAT4E2M1` or `FLOAT8E8M0`. Other models
+  keep IR version 10.
+
 ## Current Version
 
 ### **jax2onnx 0.21.0**

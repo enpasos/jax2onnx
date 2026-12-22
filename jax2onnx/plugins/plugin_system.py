@@ -15,6 +15,7 @@ from abc import ABC, abstractmethod
 from contextlib import contextmanager, ExitStack
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import (
     Any,
@@ -1576,6 +1577,31 @@ def _import_tree(root_dir: Path, pkg_prefix: str) -> None:
             )
 
 
+def _require_importable_flax() -> None:
+    """Stop with one clear message when the installed JAX and Flax do not fit.
+
+    The plugins need Flax NNX even for models that do not use it. Without this
+    check, every plugin logs its own failure and the export ends in an unrelated
+    ``AttributeError``.
+    """
+    try:
+        import flax.nnx  # noqa: F401
+    except ImportError as exc:
+        versions = []
+        for package in ("jax", "flax"):
+            try:
+                versions.append(f"{package} {version(package)}")
+            except PackageNotFoundError:
+                versions.append(f"{package} (not installed)")
+        raise ImportError(
+            "jax2onnx cannot import Flax NNX with the installed "
+            f"{' and '.join(versions)}: {exc}\n"
+            "Flax up to 0.12.12 does not work with JAX 0.12.2. To repair the "
+            "environment, run:\n"
+            '    pip install --upgrade jax2onnx "jax<0.12.2"'
+        ) from exc
+
+
 def import_all_plugins() -> None:
     """
     Recursively import every Python module under BOTH
@@ -1585,6 +1611,7 @@ def import_all_plugins() -> None:
     global _already_imported_plugins
     if _already_imported_plugins:
         return
+    _require_importable_flax()
 
     # Preferred tree
     plugins_dir = Path(os.path.dirname(__file__))  # .../jax2onnx/plugins

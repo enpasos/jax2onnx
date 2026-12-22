@@ -1,6 +1,6 @@
 # Dependencies
 
-**Major dependency versions in the lockfiles (updated 2026-12-12)**
+**Major dependency versions in the lockfiles (updated 2026-12-22)**
 
 | Library       | Version |
 |:--------------|:--------|
@@ -8,7 +8,7 @@
 | [`Flax`](https://github.com/google/flax) | 0.12.8 (Python 3.11/3.12); 0.12.12 (Python 3.13/3.14) |
 | [`Equinox`](https://github.com/patrick-kidger/equinox) | 0.13.8 |
 | [`onnx-ir`](https://github.com/onnx/ir-py) | 1.2.0 |
-| [`onnx`](https://github.com/onnx/onnx) | 1.23.2 |
+| [`onnx`](https://github.com/onnx/onnx) | 1.24.0 |
 | [`onnxruntime`](https://github.com/microsoft/onnxruntime) | 1.32.0 |
 | [`onnxruntime-web`](https://www.npmjs.com/package/onnxruntime-web) | 1.31.1 |
 
@@ -17,6 +17,22 @@ Python versions come from `poetry.lock`. The Web runtime comes from
 validation flows. The supported minimums are `onnx-ir` 1.2.0 and ONNX Runtime
 1.24.1. Exports do not select operators by the runtime installed on the export
 machine.
+
+## JAX 0.12.2 does not work with Flax 0.12.12
+
+JAX 0.12.2 removed the private `jax._src.tree_util._registry`, which Flax NNX
+0.12.12 imports. `from flax import nnx` then raises an `ImportError`, and every
+jax2onnx export fails with `module 'flax' has no attribute 'nnx'`, including
+exports of models that do not use Flax. Flax has
+[fixed this](https://github.com/google/flax/commit/b3243f77a) on its main
+branch, but as of 2026-12-22 no release contains the fix. From version 0.21.1,
+jax2onnx requires a JAX version before 0.12.2, and an export in an environment
+where Flax cannot be imported stops with a message that says how to repair it.
+With an earlier jax2onnx, or after JAX was upgraded on its own, run:
+
+```bash
+pip install --upgrade "jax2onnx" "jax<0.12.2"
+```
 
 ## Why jax2onnx requires onnx-ir 1.2.0
 
@@ -32,6 +48,22 @@ Version 1.2.0 also [preserves tensor metadata when saving external data](https:/
 This matters when saving a returned IR model with `onnx_ir.save`. The
 [state export guide](../user_guide/state_inputs.md#saving-an-ir-model) explains
 how this differs from `to_onnx(..., return_mode="file")`.
+
+## Opset 29
+
+ONNX 1.24.0 defines opset 29, which adds `Log1p`, `Expm1` and `LogCumSumExp`
+among others. ONNX Runtime 1.32.0 refuses by default to load any model stamped
+with opset 29, even one with a single `Add`. jax2onnx does not use the new
+operators. `opset=29` only changes the declared version, so keep the default
+(23), or at most opset 28, for models that have to run.
+
+## IR version of exported models
+
+Exports declare IR version 10, which every supported ONNX Runtime loads. ONNX
+added some data types with a later IR version: `FLOAT4E2M1` with 11,
+`FLOAT8E8M0` with 12, `INT2` and `UINT2` with 13. From ONNX 1.24.0 the checker
+rejects a model that uses one of them under an older version, so such models
+declare the version their types need. ONNX Runtime 1.24.1 loads IR version 13.
 
 ## ONNX Runtime kernel gaps
 
@@ -160,7 +192,7 @@ opset alone.
 | 24 | `TopK` |
 | 27 | `Range` |
 | 28 | `Einsum`, `Celu`, `Compress`, `Unique` |
-| not through opset 28 | `Shrink` |
+| not through opset 29 | `Shrink` |
 
 Below that opset the converter handles the node after optimization
 (`converter/bfloat16_legalization.py`); from that opset on, the operator stays
