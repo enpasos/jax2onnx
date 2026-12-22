@@ -2681,7 +2681,7 @@ files = [
 [package.dependencies]
 numpy = [
     {version = ">=2.1.0", markers = "python_version >= \"3.13\""},
-    {version = ">=2.0.0", markers = "python_version < \"3.13\""},
+    {version = ">=2.0.0"},
     {version = ">=2.3.0", markers = "python_version >= \"3.14\""},
 ]
 
@@ -3942,7 +3942,7 @@ files = [
 [package.dependencies]
 typing-extensions = [
     {version = ">=4.12.0", markers = "python_version >= \"3.13\""},
-    {version = ">=4.10.0"},
+    {version = ">=4.10.0", markers = "python_version < \"3.13\""},
     {version = ">=4.14.0", markers = "python_version >= \"3.15\""},
 ]
 
@@ -6962,4 +6962,4 @@ type = ["pytest-mypy (>=1.0.1) ; platform_python_implementation != \"PyPy\""]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11"
-content-hash = "1521cb45495e4b2e45664d1ef4c0df4bb20e066dba054655d888a8c86e1606f2"
+content-hash = "2038da4a91e68691e405ed41daed6e7c223bd04a94661d156f9c7ecab2ae1b46"

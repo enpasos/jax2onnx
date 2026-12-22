@@ -26,11 +26,12 @@ jax2onnx export fails with `module 'flax' has no attribute 'nnx'`, including
 exports of models that do not use Flax. Flax has
 [fixed this](https://github.com/google/flax/commit/b3243f77a) on its main
 branch, but as of 2026-12-22 no release contains the fix. From version 0.21.1,
-jax2onnx excludes JAX 0.12.2. With an earlier version, exclude it yourself on
-Python 3.12 and later:
+jax2onnx requires a JAX version before 0.12.2, and an export in an environment
+where Flax cannot be imported stops with a message that says how to repair it.
+With an earlier jax2onnx, or after JAX was upgraded on its own, run:
 
 ```bash
-pip install "jax2onnx" "jax!=0.12.2"
+pip install --upgrade "jax2onnx" "jax<0.12.2"
 ```
 
 ## Why jax2onnx requires onnx-ir 1.2.0
