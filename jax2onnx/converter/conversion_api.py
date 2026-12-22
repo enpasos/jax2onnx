@@ -46,6 +46,7 @@ from jax2onnx.plugins.jax.random._physicalize import physicalize_closed_jaxpr
 
 from .ir_context import IRContext
 from .bfloat16_legalization import legalize_bfloat16_operators
+from .ir_versions import raise_ir_version_for_dtypes
 from .ir_optimizations import optimize_graph
 from .state_inputs import StateInputs
 from .function_scope import FunctionRegistry
@@ -451,6 +452,7 @@ def _build_and_finalize_ir_model(
     except Exception as exc:
         _log_nonfatal_stage_failure("finalize_model_value_shapes", exc)
 
+    raise_ir_version_for_dtypes(ir_model)
     return ir_model
 
 

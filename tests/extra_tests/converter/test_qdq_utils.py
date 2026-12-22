@@ -12,6 +12,7 @@ import pytest
 
 from jax2onnx.converter.four_bit_weights import orient_four_bit_weights
 from jax2onnx.converter.ir_context import IRContext
+from jax2onnx.converter.ir_versions import raise_ir_version_for_dtypes
 from jax2onnx.plugins._qdq_utils import (
     dequantize_linear,
     dense_on_dequantized_kernel,
@@ -39,9 +40,11 @@ def _qdq_graph(
     ctx = IRContext(opset=opset)
     x = ir.val("x", dtype=x_dtype, shape=shape)
     ctx.builder.inputs.append(x)
-    scale_value = ctx.builder.add_initializer_from_array("scale", np.asarray(scale))
+    scale_value = ctx.builder.add_initializer_from_array(
+        name="scale", array=np.asarray(scale)
+    )
     zero_point_value = ctx.builder.add_initializer_from_array(
-        "offset", np.asarray(zero_point)
+        name="offset", array=np.asarray(zero_point)
     )
     codes = quantize_linear(
         ctx, x, scale_value, zero_point_value, axis=axis, block_size=block_size
@@ -58,7 +61,9 @@ def _qdq_graph(
     )
     assert result is output
     ctx.builder.outputs.append(result)
-    return ctx.builder.to_ir_model(name="qdq", ir_version=10)
+    model = ctx.builder.to_ir_model(name="qdq", ir_version=10)
+    raise_ir_version_for_dtypes(model)
+    return model
 
 
 def _run(model: ir.Model, x: np.ndarray) -> np.ndarray:
@@ -87,9 +92,9 @@ def _four_bit_product(
     ctx.builder.inputs.append(x)
     weight = dequantize_linear(
         ctx,
-        ctx.builder.add_initializer_from_array("codes", codes),
-        ctx.builder.add_initializer_from_array("scale", scale),
-        ctx.builder.add_initializer_from_array("zero", zero),
+        ctx.builder.add_initializer_from_array(name="codes", array=codes),
+        ctx.builder.add_initializer_from_array(name="scale", array=scale),
+        ctx.builder.add_initializer_from_array(name="zero", array=zero),
         axis=1 if block else (0 if scale.ndim else None),
         block_size=block,
         output=ir.val("weight", dtype=x.dtype, shape=codes.shape),

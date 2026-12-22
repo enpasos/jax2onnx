@@ -50,7 +50,7 @@ class Bfloat16Rule(NamedTuple):
 
 # Derived by scripts/emit_bfloat16_operator_rules.py from the ONNX schemas
 # through this opset.
-BFLOAT16_RULES_OPSET: Final[int] = 28
+BFLOAT16_RULES_OPSET: Final[int] = 29
 
 BFLOAT16_OPERATOR_RULES: Final[dict[str, tuple[Bfloat16Rule, ...]]] = {
     "Acos": (Bfloat16Rule(13, 21, (0,), None, (0,), None, True),),
