@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
+from jax import lax
 import numpy as np
 import onnx_ir as ir
 
+from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._ir_shapes import _to_ir_dim_for_shape
+from jax2onnx.plugins._utils import cast_value_to_dtype
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
+from jax2onnx.plugins.jax.lax import _formulas
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
+from jax2onnx.plugins.jax.lax._window_layout import pooled_type
 
 
 def _stamp_meta(
@@ -52,11 +59,25 @@ def lower_cum_extrema(ctx: Any, eqn: Any, *, mode: str) -> None:
     if axis < 0 or axis >= rank:
         raise ValueError(f"cum{mode} axis {axis_param} out of range for rank {rank}")
 
+    np_dtype = np.dtype(x_var.aval.dtype)
     axis_extent = x_shape[axis]
-    if not isinstance(axis_extent, (int, np.integer)):
-        raise NotImplementedError(
-            f"cum{mode} currently requires static axis extent, got '{axis_extent}'"
+    is_integer = np.issubdtype(np_dtype, np.integer)
+    if not isinstance(axis_extent, (int, np.integer)) or (
+        is_integer and np_dtype.itemsize == 8
+    ):
+        # MaxPool needs a known window and has no 64-bit integers.
+        limits = np.iinfo(np_dtype) if is_integer else None
+        lowest = -np.inf if limits is None else limits.min
+        highest = np.inf if limits is None else limits.max
+        lower_decomposition(
+            ctx,
+            eqn,
+            partial(_formulas.accumulate, lax.max if mode == "max" else lax.min),
+            axis=axis,
+            start=lowest if mode == "max" else highest,
+            reverse=reverse,
         )
+        return
     axis_extent_i = int(axis_extent)
     if axis_extent_i < 0:
         raise ValueError(f"cum{mode} axis extent must be non-negative")
@@ -82,7 +103,11 @@ def lower_cum_extrema(ctx: Any, eqn: Any, *, mode: str) -> None:
         ctx.bind_value_for_var(out_var, result)
         return
 
-    dtype_enum = getattr(getattr(x_val, "type", None), "dtype", None)
+    if is_integer:
+        # Negation in the original type would not reverse the order of all values.
+        x_val = cast_value_to_dtype(
+            ctx, x_val, pooled_type(np_dtype), name_hint=f"cum{mode}_wide"
+        )
 
     perm: list[int] | None = None
     inv_perm: list[int] | None = None
@@ -213,23 +238,16 @@ def lower_cum_extrema(ctx: Any, eqn: Any, *, mode: str) -> None:
         result = ctx.builder.Transpose(
             x_work_out,
             perm=inv_perm,
-            _outputs=[desired_name],
+            _outputs=[ctx.fresh_name(f"cum{mode}_unperm")],
         )
-        _stamp_meta(ctx, result, ref=x_val, shape=x_shape)
-    else:
-        result = ctx.builder.Identity(
-            x_work_out,
-            _outputs=[desired_name],
-        )
-        _stamp_meta(ctx, result, ref=x_work_out, shape=work_shape)
-
-    if getattr(out_spec, "type", None) is not None:
-        result.type = out_spec.type
-    elif dtype_enum is not None:
-        result.type = ir.TensorType(dtype_enum)
-    if getattr(out_spec, "shape", None) is not None:
-        result.shape = out_spec.shape
-    elif getattr(x_val, "shape", None) is not None:
-        result.shape = x_val.shape
-    _ensure_value_metadata(ctx, result)
+        _stamp_meta(ctx, result, ref=x_work_out, shape=x_shape)
+    result = ctx.builder.op(
+        "Cast" if is_integer else "Identity",
+        [result],
+        {"to": int(numpy_dtype_to_ir(np_dtype).value)} if is_integer else {},
+        output=ir.Value(
+            name=desired_name, type=ir.TensorType(numpy_dtype_to_ir(np_dtype))
+        ),
+    )
+    _stamp_meta(ctx, result, shape=x_shape)
     ctx.bind_value_for_var(out_var, result)

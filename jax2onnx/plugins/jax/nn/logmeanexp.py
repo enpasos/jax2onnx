@@ -17,6 +17,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
+from jax2onnx.plugins._ir_shapes import _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
@@ -164,9 +165,7 @@ class LogMeanExpPlugin(PrimitiveLeafPlugin):
             desired_name = ctx.fresh_name("logmeanexp_out")
 
         out_type = getattr(out_spec, "type", None) or getattr(x_val, "type", None)
-        out_shape = getattr(out_spec, "shape", None) or getattr(
-            getattr(out_var, "aval", None), "shape", None
-        )
+        out_shape = tuple(out_var.aval.shape)
         x_dtype: np.dtype[Any] = np.dtype(
             getattr(getattr(x_var, "aval", None), "dtype", np.float32)
         )
@@ -181,8 +180,7 @@ class LogMeanExpPlugin(PrimitiveLeafPlugin):
         )
         if out_type is not None:
             reduced.type = out_type
-        if out_shape is not None:
-            reduced.shape = out_shape
+        _stamp_type_and_shape(reduced, out_shape)
 
         log_count_const = ctx.builder.add_initializer_from_array(
             name=ctx.fresh_name("logmeanexp_log_count"),
@@ -196,8 +194,7 @@ class LogMeanExpPlugin(PrimitiveLeafPlugin):
         )
         if out_type is not None:
             result.type = out_type
-        if out_shape is not None:
-            result.shape = out_shape
+        _stamp_type_and_shape(result, out_shape)
         ctx.bind_value_for_var(out_var, result)
 
     @classmethod

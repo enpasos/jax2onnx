@@ -78,10 +78,10 @@ Widening stored FP32 weights does not recover precision lost when they were
 created. See [Dtypes and Precision](api.md#dtypes-and-precision) for the API and
 the migration from the removed `enable_double_precision` argument.
 
-For unary `lax` math lowerings that accept an `accuracy` argument, `None` and
-`AccuracyMode.DEFAULT` are supported. `AccuracyMode.HIGHEST` and explicit
-`Tolerance` requests currently raise `NotImplementedError`; export does not yet
-preserve their requested accuracy.
+Some `lax` functions accept an `accuracy` argument. An `AccuracyMode` selects one
+of the implementations that a JAX backend offers; ONNX has one operator for each
+function, so `DEFAULT` and `HIGHEST` export the same model. A `Tolerance` raises
+`NotImplementedError`, because no runtime guarantees it.
 
 ## Runtime Compatibility
 
@@ -157,27 +157,17 @@ model state, carry keys through `scan`, `fori_loop` and `cond`, pass keys to an
   `truncated_normal`, `bernoulli` and `categorical`, work from opset 18. They
   give the same samples at every opset: below opset 26 the float is assembled
   from its bits without `BitCast` (see
-  [Bit Reinterpretation](#bit-reinterpretation-below-opset-26)). Scaling a uniform sample to a different interval and
-  evaluating `erf_inv` for normal samples can introduce rounding differences.
-* CPU ONNX Runtime 1.32.0 lacks a float64 `Erf` kernel for `normal` and
-  `truncated_normal`, and lacks bfloat16 arithmetic kernels. For this
-  runtime, request `dtype=jnp.float32` explicitly when x64 is enabled.
-  See also the [kernel gaps for `randint` on older runtimes](../about/dependencies.md#onnx-runtime-kernel-gaps).
-
-### Cumulative Products from Opset 26
-
-ONNX introduced `CumProd` in opset 26. `jnp.cumprod` and `lax.cumprod` export
-as that operator, so they need `opset=26` or newer. At the default opset 23 the
-export raises `NotImplementedError` and names the required opset.
-
-### Sign-Bit Functions from Opset 26
-
-`jnp.signbit` reads the sign bit of a floating-point value with
-`lax.bitcast_convert_type`, which exports as `BitCast` and needs `opset=26` or
-newer. From JAX 0.12.1 `jnp.modf` does the same to return a signed zero as the
-fractional part of an infinite input, so it needs opset 26 with that JAX
-version; with earlier versions it exports at the default opset 23. Below opset
-26 the export raises `NotImplementedError` and names the required opset.
+  [Bit Reinterpretation](#bit-reinterpretation-below-opset-26)). Arithmetic on
+  the uniform samples, such as `erf_inv` for normal samples, can introduce
+  rounding differences.
+* Samplers that reject and repeat, such as `gamma`, `beta` and `poisson`, export
+  as ONNX `Loop` nodes.
+* `multivariate_normal(method="eigh")` can return other samples of the same
+  distribution, because the
+  [sign of an eigenvector](#eigenvectors) is arbitrary. The default method,
+  `"cholesky"`, returns the samples of JAX.
+* CPU ONNX Runtime 1.32.0 lacks bfloat16 arithmetic kernels, so it cannot load a
+  model that draws bfloat16 samples.
 
 ### FP16 State before ONNX Runtime 1.30
 
@@ -314,18 +304,25 @@ opset 25, and ONNX Runtime 1.24.1 does not load opset-26 models.
 
 ### Bit Reinterpretation below Opset 26
 
-Below opset 26, `lax.bitcast_convert_type` from a 16-, 32- or 64-bit integer
-to `float16`, `bfloat16`, `float32` or `float64` of the same width exports
-without `BitCast`. The sign, exponent and mantissa are extracted with
-`BitShift` and `BitwiseAnd` (opset 18), and the value is assembled as
-`(lead + mantissa * 2**-M) * 2**(exponent - bias)`, with the leading bit and
-the power of two read from tables indexed by the exponent. Every finite value,
-subnormal, signed zero and infinity is bit-exact; a NaN stays a NaN but loses
-its payload and sign. `float16` and `bfloat16` are assembled in `float32` and
-cast, which is exact. Float-to-integer reinterpretation and width changes still
-need opset 26 and raise `NotImplementedError` below it. Because `BitwiseAnd`
-entered ONNX in opset 18, the integer-to-float export also raises
-`NotImplementedError` below opset 18.
+Below opset 26, `lax.bitcast_convert_type` between a 16-, 32- or 64-bit integer
+and `float16`, `bfloat16`, `float32` or `float64` of the same width exports
+without `BitCast`. JAX uses it in functions such as `jnp.signbit`.
+
+- **Integer to float.** The sign, exponent and mantissa are extracted with
+  `BitShift` and `BitwiseAnd`, and the value is assembled as
+  `(lead + mantissa * 2**-M) * 2**(exponent - bias)`, with the leading bit and
+  the power of two read from tables indexed by the exponent. `float16` and
+  `bfloat16` are assembled in `float32` and cast, which is exact.
+  `BitwiseAnd` entered ONNX in opset 18; below it the export raises
+  `NotImplementedError`.
+- **Float to integer.** The exponent and the distance to the next number are read
+  from tables, and the bits are computed from them in `float64`, where every step
+  is exact.
+
+Every finite value, subnormal, signed zero and infinity is bit-exact in both
+directions. A NaN stays a NaN but loses its payload and sign, so `jnp.signbit`
+of a NaN is false below opset 26. Reinterpretation between types of different
+width needs opset 26 and raises `NotImplementedError` below it.
 
 ## Numerical Differences
 
@@ -342,6 +339,14 @@ while implementing the same normalization formula, and later layers may amplify
 that roundoff. Use strict parity checks on representative, nonconstant inputs;
 for degenerate normalization inputs, also check finiteness and apply a tolerance
 specific to the model, dtype, and runtime.
+
+### Eigenvectors
+
+If `v` is an eigenvector, so is `-v`. `jnp.linalg.eigh` in an exported model
+returns the same eigenvalues as JAX, but an eigenvector can have the opposite
+sign, and the vectors of equal eigenvalues can be another basis of the same
+space. Compare a result that does not depend on this choice, such as
+`v * w @ v.T`.
 
 ### FP16 arithmetic boundaries
 

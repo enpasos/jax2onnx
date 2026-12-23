@@ -660,7 +660,19 @@ def _with_ir_shape_dims(shape: Sequence[object]) -> tuple[object, ...]:
             "input_values": [],
             "x64_expected_output_shapes": [(0,)],
             "x32_expected_output_shapes": [(0,)],
-            "post_check_onnx_graph": EG([], must_absent=["Range"]),
+            "post_check_onnx_graph": EG(
+                [
+                    {
+                        "inputs": {
+                            0: {"const": 5.0},
+                            1: {"const": 2.0},
+                            2: {"const": 1.0},
+                        },
+                        "path": "Range:0",
+                    }
+                ],
+                no_unused_inputs=True,
+            ),
         },
         {
             "testcase": "arange_static_empty_result_neg_step",
@@ -668,7 +680,19 @@ def _with_ir_shape_dims(shape: Sequence[object]) -> tuple[object, ...]:
             "input_values": [],
             "x64_expected_output_shapes": [(0,)],
             "x32_expected_output_shapes": [(0,)],
-            "post_check_onnx_graph": EG([], must_absent=["Range"]),
+            "post_check_onnx_graph": EG(
+                [
+                    {
+                        "inputs": {
+                            0: {"const": 2.0},
+                            1: {"const": 5.0},
+                            2: {"const": -1.0},
+                        },
+                        "path": "Range:0",
+                    }
+                ],
+                no_unused_inputs=True,
+            ),
         },
         {
             "testcase": "arange_static_negative_step",
@@ -734,7 +758,19 @@ def _with_ir_shape_dims(shape: Sequence[object]) -> tuple[object, ...]:
             "input_values": [],
             "x64_expected_output_shapes": [(0,)],
             "x32_expected_output_shapes": [(0,)],
-            "post_check_onnx_graph": EG([], must_absent=["Range"]),
+            "post_check_onnx_graph": EG(
+                [
+                    {
+                        "inputs": {
+                            0: {"const": 0.0},
+                            1: {"const": 0.0},
+                            2: {"const": 1.0},
+                        },
+                        "path": "Range:0",
+                    }
+                ],
+                no_unused_inputs=True,
+            ),
         },
         {
             "testcase": "arange_static_start_equals_stop",
@@ -742,7 +778,19 @@ def _with_ir_shape_dims(shape: Sequence[object]) -> tuple[object, ...]:
             "input_values": [],
             "x64_expected_output_shapes": [(0,)],
             "x32_expected_output_shapes": [(0,)],
-            "post_check_onnx_graph": EG([], must_absent=["Range"]),
+            "post_check_onnx_graph": EG(
+                [
+                    {
+                        "inputs": {
+                            0: {"const": 5.0},
+                            1: {"const": 5.0},
+                            2: {"const": 1.0},
+                        },
+                        "path": "Range:0",
+                    }
+                ],
+                no_unused_inputs=True,
+            ),
         },
         {
             "testcase": "arange_static_large_numbers_int",

@@ -8,8 +8,10 @@ import jax
 import numpy as np
 import onnx_ir as ir
 
+from jax2onnx._compat.jax import lax_special_function
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins.jax.core._decomposition import lower_special_function
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -52,6 +54,11 @@ class BesselI0ePlugin(PrimitiveLeafPlugin):
     """Lower ``lax.bessel_i0e`` with classic Cephes-style piecewise approximations."""
 
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
+        if lax_special_function(eqn.primitive.name) is not None:
+            lower_special_function(ctx, eqn)
+            return
+        # Older JAX versions have no public formula. This one has a relative
+        # error of about 5e-7, in float64 as well.
         x_var = eqn.invars[0]
         out_var = eqn.outvars[0]
 

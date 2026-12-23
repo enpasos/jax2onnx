@@ -14,6 +14,8 @@ from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx._compat.jax import JaxprEqn
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
+from jax2onnx.plugins.jax.lax import _formulas
 from jax2onnx.plugins.jax.lax._index_utils import (
     _builder_op,
     _const_i64,
@@ -184,6 +186,16 @@ def lower_reduction(
 
     operand_shape = tuple(getattr(operand_var.aval, "shape", ()))
     axes_attr = _normalize_axes(axes, len(operand_shape))
+    if op_type == "ReduceProd" and np.issubdtype(out_var.aval.dtype, np.integer):
+        lower_decomposition(
+            ctx,
+            eqn,
+            _formulas.integer_product,
+            axes=range(len(operand_shape)) if axes_attr is None else axes_attr,
+            shape=out_var.aval.shape,
+            dtype=out_var.aval.dtype,
+        )
+        return
 
     reduced_input = _maybe_cast_input(
         ctx,

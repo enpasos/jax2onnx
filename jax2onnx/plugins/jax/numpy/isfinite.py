@@ -130,7 +130,7 @@ class JnpIsFinitePlugin(PrimitiveLeafPlugin):
     @classmethod
     def binding_specs(cls) -> list[AssignSpec | MonkeyPatchSpec]:
         # Integers are always finite; JAX answers that without an operation.
-        return jnp_binding_specs(cls._PRIM, cls._FUNC_NAME, inexact_only=True)
+        return jnp_binding_specs(cls._PRIM, cls._FUNC_NAME, operand_type=jnp.inexact)
 
 
 @JnpIsFinitePlugin._PRIM.def_impl

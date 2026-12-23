@@ -4,17 +4,32 @@ from __future__ import annotations
 
 from typing import Any, Mapping, cast
 
-import numpy as np
+import jax.numpy as jnp
 import onnx_ir as ir
 
 from jax2onnx._compat.jax import (
+    AbstractValue,
     Primitive,
+    ShapedArray,
     batching,
 )
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins._ir_shapes import _stamp_type_and_shape
-from jax2onnx.plugins._utils import cast_value_to_dtype
+
+
+def floating_like(x: AbstractValue, *, float64: bool = True) -> ShapedArray:
+    """Return the result of a function that keeps a floating-point type.
+
+    The original implementation is traced for integers, whose result type
+    differs between functions: ``relu`` keeps them, ``gelu`` returns floats.
+    It is also traced where ``float64=False`` states that ONNX Runtime has no
+    float64 kernel for the operator.
+    """
+    if not jnp.issubdtype(x.dtype, jnp.floating) or (
+        x.dtype == jnp.float64 and not float64
+    ):
+        raise NotImplementedError(f"The activation of {x.dtype} values")
+    return ShapedArray(x.shape, x.dtype)
 
 
 def lower_unary_elementwise(
@@ -32,11 +47,6 @@ def lower_unary_elementwise(
 
     ctx.fresh_name(input_hint)
     x_val = ctx.require_value_for_var(x_var)
-    if np.issubdtype(y_var.aval.dtype, np.floating):
-        # JAX computes these functions of integers in the result's float type.
-        x_val = cast_value_to_dtype(
-            ctx, x_val, numpy_dtype_to_ir(y_var.aval.dtype), name_hint=input_hint
-        )
     out_spec = ctx.allocate_value_for_var(y_var, name_hint=ctx.fresh_name(output_hint))
     desired_name = getattr(out_spec, "name", None) or ctx.fresh_name(output_hint)
     producer = getattr(out_spec, "producer", None)

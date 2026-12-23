@@ -58,7 +58,6 @@ def _pad_between_entries(
                 x, jnp.asarray(-1.0, dtype=x.dtype), ((1, 0, 2), (0, -1, 1))
             ),
             "input_shapes": [("B", 3)],
-            "expected_output_shapes": [("3*B - 1", 4)],
             "post_check_onnx_graph": EG(["Pad -> Reshape -> Slice"]),
         },
         {

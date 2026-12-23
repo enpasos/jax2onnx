@@ -26,7 +26,10 @@ from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
 )
-from jax2onnx.plugins.jax.nn._builder_utils import lower_unary_elementwise
+from jax2onnx.plugins.jax.nn._builder_utils import (
+    floating_like,
+    lower_unary_elementwise,
+)
 
 
 _SOFTMAX_PRIM: Final[Primitive] = Primitive("jax.nn.softmax")
@@ -210,7 +213,7 @@ class SoftmaxPlugin(PrimitiveLeafPlugin):
         del axis
         if has_where and where is None:
             raise ValueError("softmax with has_where=True expects a mask operand")
-        return ShapedArray(x.shape, x.dtype)
+        return floating_like(x)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         if not eqn.invars:

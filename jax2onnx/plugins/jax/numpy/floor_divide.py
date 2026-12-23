@@ -209,6 +209,9 @@ class JnpFloorDividePlugin(PrimitiveLeafPlugin):
                 y_shape=tuple(y_var.aval.shape),
                 name_hint="jnp_floor_divide_div",
             )
+            if np.issubdtype(out_dtype, np.unsignedinteger):
+                ctx.bind_value_for_var(out_var, div_val)
+                return
         else:
             div_val = ctx.builder.Div(
                 x_ready,

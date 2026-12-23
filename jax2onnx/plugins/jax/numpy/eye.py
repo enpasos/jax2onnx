@@ -14,10 +14,11 @@ import numpy as np
 import onnx_ir as ir
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.ir_utils import ir_dtype_to_numpy, numpy_dtype_to_ir
+from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.plugins.plugin_system import (
@@ -46,6 +47,17 @@ def _eye_array(
         return jnp.eye(n, m, k=k, dtype=dtype)
 
     return call
+
+
+_EYE_LIKE_DTYPES: Final[frozenset[ir.DataType]] = frozenset(
+    {
+        ir.DataType.FLOAT,
+        ir.DataType.DOUBLE,
+        ir.DataType.INT32,
+        ir.DataType.INT64,
+        ir.DataType.UINT64,
+    }
+)
 
 
 @register_native_primitive(
@@ -115,6 +127,8 @@ class JnpEyePlugin(PrimitiveLeafPlugin):
         out_spec = ctx.get_value_for_var(out_var, name_hint=ctx.fresh_name("eye_out"))
         out_shape = tuple(getattr(getattr(out_var, "aval", None), "shape", (n_i, m_i)))
         target_enum = numpy_dtype_to_ir(req_dtype)
+        # ONNX Runtime has an EyeLike kernel for these types only.
+        eye_enum = target_enum if target_enum in _EYE_LIKE_DTYPES else ir.DataType.INT32
 
         shape_tensor = _const_i64(
             ctx,
@@ -124,15 +138,12 @@ class JnpEyePlugin(PrimitiveLeafPlugin):
         _stamp_type_and_shape(shape_tensor, (2,))
         _ensure_value_metadata(ctx, shape_tensor)
 
-        dummy_dtype = ir_dtype_to_numpy(target_enum)
-        if dummy_dtype is None:
-            dummy_dtype = np.dtype(np.float32)
         dummy = ctx.builder.ConstantOfShape(
             shape_tensor,
-            value=ir.tensor(np.asarray([0], dtype=dummy_dtype)),
+            value=ir.tensor(np.asarray([0], dtype=eye_enum.numpy())),
             _outputs=[ctx.fresh_name("eye_like_in")],
         )
-        dummy.type = ir.TensorType(target_enum)
+        dummy.type = ir.TensorType(eye_enum)
         _stamp_type_and_shape(dummy, (n_i, m_i))
         _ensure_value_metadata(ctx, dummy)
 
@@ -144,12 +155,13 @@ class JnpEyePlugin(PrimitiveLeafPlugin):
         result = ctx.builder.EyeLike(
             dummy,
             k=k_i,
-            dtype=int(target_enum.value),
+            dtype=int(eye_enum.value),
             _outputs=[desired_name],
         )
-        result.type = ir.TensorType(target_enum)
+        result.type = ir.TensorType(eye_enum)
         _stamp_type_and_shape(result, out_shape)
         _ensure_value_metadata(ctx, result)
+        result = cast_value_to_dtype(ctx, result, target_enum, name_hint="eye_cast")
         ctx.bind_value_for_var(out_var, result)
 
     @classmethod

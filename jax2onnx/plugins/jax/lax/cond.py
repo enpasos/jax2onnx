@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Tuple
+from functools import partial
+from typing import Any, Iterable, Sequence, Tuple
 
 import jax
 import numpy as np
 import jax.numpy as jnp
 import onnx_ir as ir
+from jax2onnx._compat.jax import ClosedJaxpr, jaxpr_as_fun
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.ir_utils import numpy_dtype_to_ir
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.lax._control_flow_utils import (
     lower_jaxpr_eqns,
     make_subgraph_context,
 )
+from jax2onnx.plugins.jax.lax.platform_index import exported_platform
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -27,6 +31,23 @@ def _unwrap_closed_jaxpr(jaxpr_like: Any) -> Tuple[Any, Iterable[Any]]:
     if hasattr(jaxpr_like, "jaxpr") and hasattr(jaxpr_like, "consts"):
         return jaxpr_like.jaxpr, getattr(jaxpr_like, "consts")
     return jaxpr_like, ()
+
+
+def _select_branch(
+    index: jax.Array, *operands: jax.Array, branches: Sequence[ClosedJaxpr]
+) -> list[jax.Array]:
+    """Evaluate ``branches[index]`` with nested two-way conditionals."""
+    if len(branches) == 1:
+        results: list[jax.Array] = list(jaxpr_as_fun(branches[0])(*operands))
+        return results
+    middle = len(branches) // 2
+    selected: list[jax.Array] = jax.lax.cond(
+        index < middle,
+        partial(_select_branch, index, branches=branches[:middle]),
+        partial(_select_branch, index - middle, branches=branches[middle:]),
+        *operands,
+    )
+    return selected
 
 
 def _extract_branches(
@@ -191,12 +212,42 @@ def _extract_branches(
             ],
             "post_check_onnx_graph": EG(["Cast -> If:5x3"]),
         },
+        {
+            "testcase": "switch_four_branches",
+            "callable": lambda index, x: jax.lax.switch(
+                index,
+                [
+                    lambda v: v,
+                    lambda v: v * 2.0,
+                    lambda v: v + jnp.arange(3.0),
+                    lambda v: jnp.cos(v),
+                ],
+                x,
+            ),
+            "input_values": [np.int32(2), np.ones((2, 3), dtype=np.float32)],
+            "post_check_onnx_graph": EG(["If:2x3"], mode="any"),
+        },
+        {
+            "testcase": "switch_index_out_of_range",
+            "callable": lambda index, x: jax.lax.switch(
+                index, [lambda v: -v, lambda v: v * 2.0, lambda v: v + 1.0], x
+            ),
+            "input_values": [np.int32(7), np.ones((3,), dtype=np.float32)],
+        },
     ],
 )
 class CondPlugin(PrimitiveLeafPlugin):
     """IR-first lowering for ``lax.cond`` to ONNX ``If``."""
 
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
+        branches = eqn.params.get("branches", ())
+        platforms = eqn.params.get("branches_platforms")
+        if platforms is not None:
+            branches = (branches[exported_platform(platforms)],)
+        if len(branches) == 1 or len(branches) > 2:
+            lower_decomposition(ctx, eqn, _select_branch, branches=branches)
+            return
+
         cond_var, *operand_vars = eqn.invars
         builder = getattr(ctx, "builder", None)
         if builder is None:

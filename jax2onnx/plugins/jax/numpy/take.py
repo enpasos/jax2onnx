@@ -28,6 +28,7 @@ from jax2onnx.plugins._ir_shapes import (
 )
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.jax._autodiff_utils import register_jvp_rule
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -39,6 +40,15 @@ from jax2onnx.plugins.plugin_system import (
 
 
 _TAKE_PRIM: Final = make_jnp_primitive("jax.numpy.take")
+
+
+def _known_to_be_outside(indices: ir.Value, size: DimInput) -> bool:
+    """Whether a constant index lies outside an axis of a known size."""
+    constant = ir.convenience.get_const_tensor(indices)
+    if constant is None or indices.is_graph_input() or not isinstance(size, int):
+        return False
+    values = constant.numpy()
+    return bool(np.any((values < -size) | (values >= size)))
 
 
 class _ArangeTakeModule(nnx.Module):
@@ -203,10 +213,17 @@ class JnpTakePlugin(PrimitiveLeafPlugin):
         indices_shape: tuple[DimInput, ...] = tuple(
             getattr(indices_var.aval, "shape", ())
         )
-        indices_val = _as_int64(ctx, indices_val, indices_shape, "take_indices_int64")
-
         arr_shape = tuple(getattr(arr_var.aval, "shape", ()))
         axis = _canonical_axis(int(axis_param), len(arr_shape))
+        if _known_to_be_outside(indices_val, arr_shape[axis]):
+            # JAX marks these entries as invalid, for instance with NaN. At run
+            # time ONNX Runtime reports an index outside the array instead.
+            original = get_orig_impl(self._PRIM, self._FUNC_NAME)
+            lower_decomposition(
+                ctx, eqn, lambda arr, indices: original(arr, indices, axis=axis)
+            )
+            return
+        indices_val = _as_int64(ctx, indices_val, indices_shape, "take_indices_int64")
 
         result = ctx.builder.Gather(
             arr_val,

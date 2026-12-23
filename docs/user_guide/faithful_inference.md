@@ -155,8 +155,8 @@ follows:
 | --- | --- | --- |
 | NaN in `max`, `min`, `argmax`, `argmin` or max pooling | The result is NaN, or the position of the NaN | A NaN that is not the first value can be ignored |
 | A float outside the range of `int32`, `uint32` or `int64`, or NaN, in `astype` | Saturates; NaN gives 0 | Another integer, which depends on the CPU |
-| Integer division by zero | Gives a number | The run fails |
-| `x[i]` with an index outside the array | Uses the nearest valid index | The run fails; `jnp.take(x, i, mode="clip")` exports the JAX behavior |
+| `x[i]` with an index outside the array that is only known at run time | Uses the nearest valid index | The run fails; `jnp.take(x, i, mode="clip")` exports the JAX behavior |
+| `jnp.take(x, i, axis=0)` or an embedding layer with an index outside the array that is only known at run time | Gives NaN, or the smallest integer | The run fails; `mode="fill"` exports the JAX behavior |
 
 Results of floating-point arithmetic can also differ by rounding; see
 [Numerical Differences](known_limitations.md#numerical-differences).

@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any, Final, cast
 
 import jax
 import numpy as np
 import onnx_ir as ir
-from jax import lax
 
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
+from jax2onnx.plugins.jax.lax import _formulas
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -22,20 +23,6 @@ from jax2onnx.plugins.plugin_system import (
 
 # ONNX introduced CumProd in opset 26.
 CUMPROD_MIN_OPSET: Final[int] = 26
-
-
-def running_product(x: jax.Array, *, axis: int, reverse: bool = False) -> jax.Array:
-    """Compute ``lax.cumprod`` in a loop, for opsets without CumProd."""
-    order = (axis, *(i for i in range(x.ndim) if i != axis))
-    entries = lax.transpose(x, order)
-
-    def step(total: jax.Array, entry: jax.Array) -> tuple[jax.Array, jax.Array]:
-        total = lax.mul(total, entry)
-        return total, total
-
-    start = lax.full(entries.shape[1:], 1, x.dtype)
-    _, products = lax.scan(step, start, entries, reverse=reverse)
-    return lax.transpose(products, tuple(order.index(i) for i in range(x.ndim)))
 
 
 @register_native_primitive(
@@ -107,8 +94,9 @@ class CumProdPlugin(PrimitiveLeafPlugin):
             lower_decomposition(
                 ctx,
                 eqn,
-                running_product,
+                partial(_formulas.accumulate, jax.lax.mul),
                 axis=int(eqn.params["axis"]) % operand_var.aval.ndim,
+                start=1,
                 reverse=bool(eqn.params["reverse"]),
             )
             return

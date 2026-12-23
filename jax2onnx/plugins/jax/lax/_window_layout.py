@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from typing import Any, Final, TypeGuard
+from typing import Any, TypeGuard
 
 import jax.numpy as jnp
 import numpy as np
@@ -20,16 +20,21 @@ import onnx_ir as ir
 
 from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.converter.typing_support import LoweringContextProtocol
+from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins._ir_shapes import DimInput, _stamp_type_and_shape
+from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 
-_POOLED_DTYPES: Final[set[np.dtype[Any]]] = {
-    np.dtype(np.float16),
-    # bfloat16 is an ml_dtypes extension type, not a NumPy attribute.
-    np.dtype(jnp.bfloat16),
-    np.dtype(np.float32),
-    np.dtype(np.float64),
-}
+
+def pooled_type(dtype: np.dtype[Any]) -> ir.DataType:
+    """Return a type of ``MaxPool`` that holds every value of ``dtype``."""
+    if jnp.issubdtype(dtype, jnp.floating):
+        return numpy_dtype_to_ir(dtype)
+    if dtype.itemsize <= 2:
+        return ir.DataType.FLOAT
+    if dtype.itemsize == 4:
+        return ir.DataType.DOUBLE
+    raise NotImplementedError(f"ONNX MaxPool cannot hold every {dtype} value")
 
 
 def _is_static(dims: Sequence[DimInput]) -> TypeGuard[Sequence[int]]:
@@ -209,6 +214,14 @@ class WindowLayout:
         return value
 
 
+def _lowest(dtype: np.dtype[Any], *, negated: bool) -> int:
+    """Return the smallest value of an integer type, or of its negation."""
+    if dtype == np.bool_:
+        return -1 if negated else 0
+    limits = np.iinfo(dtype)
+    return -int(limits.max) if negated else int(limits.min)
+
+
 def lower_window_extreme(
     ctx: LoweringContextProtocol, eqn: JaxprEqn, *, minimum: bool, name: str
 ) -> None:
@@ -231,10 +244,8 @@ def lower_window_extreme(
 
     operand_var, out_var = eqn.invars[0], eqn.outvars[0]
     np_dtype = np.dtype(operand_var.aval.dtype)
-    if np_dtype not in _POOLED_DTYPES:
-        raise TypeError(
-            f"{name} currently supports floating operand dtypes only, got {np_dtype}"
-        )
+    work_type = pooled_type(np_dtype)
+    is_float = work_type == numpy_dtype_to_ir(np_dtype)
     operand = ctx.get_value_for_var(operand_var, name_hint=ctx.fresh_name(f"{name}_in"))
     output = ctx.get_value_for_var(out_var, name_hint=ctx.fresh_name(f"{name}_out"))
     out_shape: tuple[DimInput, ...] = tuple(out_var.aval.shape)
@@ -254,7 +265,7 @@ def lower_window_extreme(
     ) -> ir.Value:
         value = ir.Value(
             name=ctx.fresh_name(f"{name}_{op_type.lower()}"),
-            type=ir.TensorType(operand.dtype or ir.DataType.FLOAT),
+            type=ir.TensorType(work_type),
         )
         _stamp_type_and_shape(value, shape)
         result: ir.Value = ctx.builder.op(op_type, inputs, attributes, output=value)
@@ -266,11 +277,17 @@ def lower_window_extreme(
         kernel = tuple(window[a] for a in axes)
         lows, highs = zip(*(padding[a] for a in axes))
         pads = (*lows, *highs)
-        if any(pad >= size for pad, size in zip(pads, kernel * 2)):
-            # ONNX Runtime requires pads smaller than the kernel.
+        if any(pad >= size for pad, size in zip(pads, kernel * 2)) or (
+            any(pads) and not is_float
+        ):
+            # ONNX Runtime requires pads smaller than the kernel. A window that
+            # covers only padding must give an integer of the original type.
             identity = ctx.builder.add_initializer_from_scalar(
                 name=ctx.fresh_name(f"{name}_identity"),
-                value=np.asarray(-np.inf, dtype=np_dtype),
+                value=np.asarray(
+                    -np.inf if is_float else _lowest(np_dtype, negated=minimum),
+                    dtype=work_type.numpy(),
+                ),
             )
             amounts = np.asarray((0, 0, *lows, 0, 0, *highs), dtype=np.int64)
             shape = (
@@ -300,7 +317,7 @@ def lower_window_extreme(
         shape = (*shape[:2], *(out_shape[a] for a in axes))
         return work("MaxPool", [value], attributes, shape), shape
 
-    value = operand
+    value = cast_value_to_dtype(ctx, operand, work_type, name_hint=f"{name}_wide")
     shape: tuple[DimInput, ...] = tuple(operand_var.aval.shape)
     # A maximum over a window is the maximum of maxima, so more than three axes,
     # which ONNX Runtime does not pool at once, are pooled in groups.
@@ -317,11 +334,13 @@ def lower_window_extreme(
             pooled = work("Neg", [pooled], {}, pooled_shape)
         shape = tuple(out_shape[a] if a in axes else dim for a, dim in enumerate(shape))
         target = output
-        if index + 1 < len(groups):
+        if index + 1 < len(groups) or not is_float:
             target = ir.Value(
-                name=ctx.fresh_name(f"{name}_part"),
-                type=ir.TensorType(operand.dtype or ir.DataType.FLOAT),
+                name=ctx.fresh_name(f"{name}_part"), type=ir.TensorType(work_type)
             )
             _stamp_type_and_shape(target, shape)
         value = layout.leave(pooled, shape, target)
+    if not is_float:
+        to = ir.AttrInt64("to", int(numpy_dtype_to_ir(np_dtype).value))
+        value = ctx.builder.op("Cast", [value], {"to": to}, output=output)
     ctx.bind_value_for_var(out_var, value)

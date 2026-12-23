@@ -59,14 +59,14 @@ def jnp_binding_specs(
     func_name: str,
     *,
     store_attr: str = "__orig_impl__",
-    inexact_only: bool = False,
+    operand_type: Any = np.generic,
 ) -> list[AssignSpec | MonkeyPatchSpec]:
     """Return patch specs that bind ``jax.numpy.func_name`` to ``prim``.
 
     The monkey-patch stores the original callable on the primitive so that
     ``def_impl`` implementations can delegate without recursion concerns.
-    With ``inexact_only``, calls without a floating-point or complex operand
-    are traced from the original.
+    Calls whose operands do not promote to an ``operand_type``, such as
+    ``jnp.inexact``, are traced from the original.
     """
 
     attr_name = f"{func_name}_p"
@@ -78,8 +78,10 @@ def jnp_binding_specs(
         setattr(prim, storage_slot, orig)
 
         def _bound(*args: Any, **kwargs: Any) -> Any:
-            if inexact_only and not jnp.issubdtype(jnp.result_type(*args), jnp.inexact):
-                raise NotImplementedError(f"jnp.{func_name} of integers")
+            if operand_type is not np.generic:
+                dtype = jnp.result_type(*args)
+                if not jnp.issubdtype(dtype, operand_type):
+                    raise NotImplementedError(f"jnp.{func_name} of {dtype} values")
             return prim.bind(*args, **kwargs)
 
         return _bound

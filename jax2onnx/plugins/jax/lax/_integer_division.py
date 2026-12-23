@@ -23,6 +23,40 @@ def _is_nonzero_constant(value: ir.Value) -> bool:
     )
 
 
+def nonzero_divisor(
+    ctx: LoweringContextProtocol, y: ir.Value, *, shape: tuple[Any, ...]
+) -> tuple[ir.Value, ir.Value | None]:
+    """Replace zeros in an integer divisor by one, and mark where they were.
+
+    ONNX Runtime stops at a zero divisor. The mark is None if there is none.
+    """
+    if _is_nonzero_constant(y):
+        return y, None
+    if y.dtype is None:
+        raise TypeError("Integer division needs operands of a known type")
+    zero, one = (
+        ctx.bind_const_for_var(object(), np.asarray(number, dtype=y.dtype.numpy()))
+        for number in (0, 1)
+    )
+    is_zero = _builder_op(
+        ctx,
+        "Equal",
+        [y, zero],
+        name_hint="divisor_is_zero",
+        dtype=ir.DataType.BOOL,
+        shape=shape,
+    )
+    divisor = _builder_op(
+        ctx,
+        "Where",
+        [is_zero, one, y],
+        name_hint="nonzero_divisor",
+        dtype=y.dtype,
+        shape=shape,
+    )
+    return divisor, is_zero
+
+
 def truncated_quotient(
     ctx: LoweringContextProtocol,
     x: ir.Value,
@@ -34,50 +68,25 @@ def truncated_quotient(
 ) -> tuple[ir.Value, ir.Value | None]:
     """Divide integers of one type and round toward zero.
 
-    ONNX Runtime stops at a zero divisor. JAX continues with all bits set, a
-    value that programs often discard with ``jnp.where``. The second result
-    marks the zero divisors, or is None if there cannot be any.
+    For a zero divisor JAX continues with all bits set, a value that programs
+    often discard with ``jnp.where``. The second result marks these places, or
+    is None if there cannot be any.
     """
-    dtype = x.dtype
-    if _is_nonzero_constant(y):
-        quotient = _builder_op(
-            ctx, "Div", [x, y], name_hint=name_hint, dtype=dtype, shape=shape
-        )
+    divisor, is_zero = nonzero_divisor(ctx, y, shape=y_shape)
+    quotient = _builder_op(
+        ctx, "Div", [x, divisor], name_hint=name_hint, dtype=x.dtype, shape=shape
+    )
+    if is_zero is None or y.dtype is None:
         return quotient, None
-
-    if y.dtype is None:
-        raise TypeError("Integer division needs operands of a known type")
     np_dtype = y.dtype.numpy()
     all_bits = -1 if np_dtype.kind == "i" else np.iinfo(np_dtype).max
-    zero, one, no_quotient = (
-        ctx.bind_const_for_var(object(), np.asarray(number, dtype=np_dtype))
-        for number in (0, 1, all_bits)
-    )
-    is_zero = _builder_op(
-        ctx,
-        "Equal",
-        [y, zero],
-        name_hint="divisor_is_zero",
-        dtype=ir.DataType.BOOL,
-        shape=y_shape,
-    )
-    divisor = _builder_op(
-        ctx,
-        "Where",
-        [is_zero, one, y],
-        name_hint="nonzero_divisor",
-        dtype=dtype,
-        shape=y_shape,
-    )
-    quotient = _builder_op(
-        ctx, "Div", [x, divisor], name_hint=name_hint, dtype=dtype, shape=shape
-    )
+    no_quotient = ctx.bind_const_for_var(object(), np.asarray(all_bits, dtype=np_dtype))
     quotient = _builder_op(
         ctx,
         "Where",
         [is_zero, no_quotient, quotient],
         name_hint=name_hint,
-        dtype=dtype,
+        dtype=x.dtype,
         shape=shape,
     )
     return quotient, is_zero

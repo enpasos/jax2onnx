@@ -35,13 +35,13 @@ def _assert_source_accuracy(source, operation, accuracy):
     assert equations[0].params["accuracy"] is accuracy
 
 
+_TOLERANCE = jax.lax.Tolerance(atol=1e-6)
+
+
 @pytest.mark.parametrize("operation", _OPERATIONS)
-@pytest.mark.parametrize(
-    "accuracy",
-    [jax.lax.AccuracyMode.HIGHEST, jax.lax.Tolerance(atol=1e-6)],
-    ids=["highest", "tolerance"],
-)
-def test_nondefault_math_accuracy_is_retained_and_rejected(operation, accuracy):
+def test_math_tolerance_is_retained_and_rejected(operation):
+    accuracy = _TOLERANCE
+
     def source(value):
         return getattr(jax.lax, operation)(value, accuracy=accuracy)
 
@@ -56,9 +56,11 @@ def test_nondefault_math_accuracy_is_retained_and_rejected(operation, accuracy):
 
 @pytest.mark.parametrize("operation", _OPERATIONS)
 @pytest.mark.parametrize(
-    "accuracy", [None, jax.lax.AccuracyMode.DEFAULT], ids=["none", "default"]
+    "accuracy",
+    [None, jax.lax.AccuracyMode.DEFAULT, jax.lax.AccuracyMode.HIGHEST],
+    ids=["none", "default", "highest"],
 )
-def test_default_math_accuracy_keeps_source_and_runtime_results(operation, accuracy):
+def test_math_accuracy_mode_keeps_source_and_runtime_results(operation, accuracy):
     def source(value):
         return getattr(jax.lax, operation)(value, accuracy=accuracy)
 
@@ -72,7 +74,7 @@ def test_default_math_accuracy_keeps_source_and_runtime_results(operation, accur
 
 @pytest.mark.parametrize("operation", ["log", "sqrt"])
 def test_math_accuracy_is_rejected_before_reduction_fusion(operation):
-    accuracy = jax.lax.AccuracyMode.HIGHEST
+    accuracy = _TOLERANCE
 
     def source(value):
         operand = jax.lax.mul(value, value) if operation == "sqrt" else value
@@ -88,15 +90,15 @@ def test_math_accuracy_is_rejected_before_reduction_fusion(operation):
 
 
 @onnx_function
-def _delayed_highest_sin(value):
-    return jax.lax.sin(value, accuracy=jax.lax.AccuracyMode.HIGHEST)
+def _delayed_sin_with_tolerance(value):
+    return jax.lax.sin(value, accuracy=_TOLERANCE)
 
 
 def test_delayed_function_keeps_nondefault_math_accuracy_request():
     def source(value):
-        return _delayed_highest_sin(value)
+        return _delayed_sin_with_tolerance(value)
 
-    _assert_source_accuracy(source, "sin", jax.lax.AccuracyMode.HIGHEST)
+    _assert_source_accuracy(source, "sin", _TOLERANCE)
     with pytest.raises(
         NotImplementedError,
         match="sin accuracy=.*does not currently preserve non-default accuracy requests",

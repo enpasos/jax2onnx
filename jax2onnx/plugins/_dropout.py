@@ -61,7 +61,7 @@ def shared_mask_dropout(
     one = ctx.builder.add_initializer_from_scalar(
         name=ctx.fresh_name("dropout_one"), value=np.asarray(1, dtype=dtype.numpy())
     )
-    # ONNX Runtime 1.32 cannot load a Dropout whose data is constant, so the
+    # ONNX Runtime 1.32 skips a Dropout of constant data or cannot load it, so the
     # ones depend on an input of the model.
     start = _builder_op(
         ctx,

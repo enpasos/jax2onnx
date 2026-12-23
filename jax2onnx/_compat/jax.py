@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import partial
+import inspect
 from typing import TYPE_CHECKING, Any, Callable, ContextManager, cast
 
 import jax
@@ -69,6 +70,46 @@ def trace_decomposition(
         for aval in in_avals
     ]
     return cast(ClosedJaxpr, jax.make_jaxpr(partial(decomposition, **params))(*inputs))
+
+
+def lax_special_function(name: str) -> Callable[..., jax.Array] | None:
+    """Return the ``lax`` operations with which JAX computes a special function.
+
+    JAX compiles primitives such as ``igamma`` from Python implementations that
+    are not public. The result computes half precision in float32, as JAX does.
+    It is None if this JAX version leaves the function to the compiler.
+    """
+    from jax._src.lax import special
+
+    implementation = getattr(special, f"{name}_impl", None)
+    if implementation is None:
+        return None
+    if "dtype" in inspect.signature(implementation).parameters:
+        implementation = special._up_and_broadcast(implementation)
+    return cast(Callable[..., jax.Array], implementation)
+
+
+def random_sampler(name: str) -> Callable[..., jax.Array] | None:
+    """Return the JAX operations behind a sampling primitive such as ``random_gamma``.
+
+    The result takes the typed keys and the parameters of the primitive. It is
+    None if ``name`` is not a primitive that JAX samples with a Python function.
+    """
+    if name not in ("random_gamma", "random_poisson"):
+        return None
+    from jax._src import random
+
+    # JAX 0.10 turned the module into a package.
+    module = getattr(random, "core", random)
+    distribution = name.removeprefix("random")
+    implementation = getattr(module, f"{distribution}_impl_local", None) or getattr(
+        module, f"{distribution}_impl"
+    )
+    if (
+        name == "random_gamma"
+    ):  # Sample all elements in one loop, as compiled code does.
+        implementation = partial(implementation, use_vmap=True)
+    return cast(Callable[..., jax.Array], implementation)
 
 
 def call_hi_primitive_jaxpr(eqn: JaxprEqn) -> ClosedJaxpr:

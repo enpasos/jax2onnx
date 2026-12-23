@@ -10,6 +10,7 @@ import onnx_ir as ir
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins.jax.lax._index_utils import _builder_op
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -188,9 +189,8 @@ class LGammaPlugin(PrimitiveLeafPlugin):
         out_spec = ctx.get_value_for_var(
             out_var, name_hint=ctx.fresh_name("lgamma_out")
         )
-        np_dtype: np.dtype[Any] = np.dtype(
-            getattr(getattr(x_var, "aval", None), "dtype", np.float32)
-        )
+        np_dtype: np.dtype[Any] = np.dtype(x_var.aval.dtype)
+        x_shape = tuple(x_var.aval.shape)
 
         half = ctx.bind_const_for_var(object(), np.asarray(0.5, dtype=np_dtype))
         one = ctx.bind_const_for_var(object(), np.asarray(1.0, dtype=np_dtype))
@@ -208,9 +208,21 @@ class LGammaPlugin(PrimitiveLeafPlugin):
         _stamp_like(one_minus_x, x)
         lg_1mx = _lanczos_lgamma_positive(ctx, one_minus_x, np_dtype, "lgamma_refl")
 
+        # The functions have period one, and pi * x is inexact for large x.
+        nearest = _builder_op(
+            ctx, "Round", [x], name_hint="lgamma_nearest", dtype=x.dtype, shape=x_shape
+        )
+        reduced = _builder_op(
+            ctx,
+            "Sub",
+            [x, nearest],
+            name_hint="lgamma_reduced",
+            dtype=x.dtype,
+            shape=x_shape,
+        )
         pi_x = cast(
             ir.Value,
-            ctx.builder.Mul(pi, x, _outputs=[ctx.fresh_name("lgamma_pi_x")]),
+            ctx.builder.Mul(pi, reduced, _outputs=[ctx.fresh_name("lgamma_pi_x")]),
         )
         _stamp_like(pi_x, x)
         sin_pi_x = cast(

@@ -68,13 +68,13 @@ def _is_identity_init(
             return bool(np.isneginf(val))
         if np.issubdtype(dtype, np.integer):
             return int(val) == np.iinfo(dtype).min
-        return False
+        return dtype == np.bool_ and not val
     if reducer == "min":
         if jnp.issubdtype(dtype, jnp.floating):
             return bool(np.isposinf(val))
         if np.issubdtype(dtype, np.integer):
             return int(val) == np.iinfo(dtype).max
-        return False
+        return dtype == np.bool_ and bool(val)
     return False
 
 
@@ -165,6 +165,10 @@ class ReduceWindowPlugin(PrimitiveLeafPlugin):
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
         params = getattr(eqn, "params", {})
         reducer_name = _extract_reducer_primitive_name(params.get("jaxpr"))
+        if eqn.invars[0].aval.dtype == np.bool_:
+            reducer_name = {"or": "max", "and": "min"}.get(
+                str(reducer_name), reducer_name
+            )
         if reducer_name not in {"add", "max", "min"}:
             raise NotImplementedError(
                 "reduce_window currently supports reducer jaxpr primitives: add/max/min"
