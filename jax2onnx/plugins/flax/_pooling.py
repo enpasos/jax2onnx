@@ -24,14 +24,21 @@ def normalized_padding(padding: str | Sequence[Sequence[int]]) -> PoolPadding:
 
 
 def lowers_as_onnx_pool(
-    x: Any, window_shape: Sequence[int], padding: str | Sequence[Sequence[int]]
+    x: Any,
+    window_shape: Sequence[int],
+    padding: str | Sequence[Sequence[int]],
+    *,
+    float64: bool = True,
 ) -> bool:
     """Whether an ONNX pool computes the same as Flax for this call.
 
     The ONNX operators take one batch axis, one channel axis and floating-point
-    data; ONNX Runtime also requires each padding to be smaller than the window.
+    data; ONNX Runtime also requires each padding to be smaller than the window,
+    and ``float64=False`` states that it has no float64 kernel for the operator.
     Every other call is traced from Flax's own ``reduce_window`` implementation.
     """
+    if x.dtype == jnp.float64 and not float64:
+        return False
     if x.ndim != len(window_shape) + 2 or not jnp.issubdtype(x.dtype, jnp.floating):
         return False
     if isinstance(padding, str):

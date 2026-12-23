@@ -2,230 +2,72 @@
 
 from __future__ import annotations
 
-from typing import Any, Final, Sequence, cast
+import math
+from typing import Any
 
-import numpy as np
+import jax
 from jax import lax
-
+import jax.numpy as jnp
+import numpy as np
 import onnx_ir as ir
 
+from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.plugins._complex_utils import (
-    pack_native_complex,
-    _shape_tuple,
-    _base_dtype_for_complex,
-    conjugate_packed_tensor,
-)
-from jax2onnx.plugins._ir_shapes import (
-    DimInput,
-    _ensure_value_metadata,
-    _stamp_type_and_shape,
-)
+from jax2onnx.plugins._complex_utils import ensure_packed_real_pair
+from jax2onnx.plugins._ir_shapes import _stamp_type_and_shape
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
 )
 
 
-def _as_value(value: Any) -> ir.Value:
-    return cast(ir.Value, value)
+def _transform_back(x: jax.Array, *, length: Any) -> jax.Array:
+    """Compute an inverse transform with a forward one.
+
+    ONNX Runtime scales an inverse ``DFT`` with a float32 number, which loses
+    precision unless the length is a power of two.
+    """
+    result = lax.fft(lax.conj(x), lax.FftType.FFT, (length,))
+    return lax.complex(lax.real(result) / length, -lax.imag(result) / length)
 
 
-def _require_dtype(value: ir.Value, *, context: str) -> ir.DataType:
-    dtype = value.dtype
-    if dtype is None:
-        raise ValueError(f"{context} requires typed IR input")
-    return dtype
+def _transform_to_real(x: jax.Array, *, length: Any) -> jax.Array:
+    """Compute ``IRFFT``, whose input leaves out the mirrored half of a spectrum."""
+    arrays: Any = np if isinstance(length, int) else jnp
+    positions = arrays.arange(length)
+    is_mirrored = 2 * positions > length
+    positions = arrays.where(is_mirrored, length - positions, positions)
+    spectrum = jnp.take(x, positions, axis=-1, mode="clip")
+    sign = arrays.where(is_mirrored, -1, 1)
+    spectrum = lax.complex(lax.real(spectrum), sign * lax.imag(spectrum))
+    return lax.real(lax.fft(spectrum, lax.FftType.IFFT, (length,)))
 
 
-def _as_dim_tuple(dims: Sequence[object]) -> tuple[DimInput, ...]:
-    dim_tuple = tuple(cast(DimInput, dim) for dim in dims)
-    return dim_tuple
+def _transform_each_axis(
+    x: jax.Array, *, kind: str, lengths: tuple[Any, ...]
+) -> jax.Array:
+    """Transform one axis after the other, because ``DFT`` transforms a single one."""
 
+    def transform(value: jax.Array, position: int, step: str) -> jax.Array:
+        axis = value.ndim - len(lengths) + position
+        moved = jnp.moveaxis(value, axis, -1)
+        result = lax.fft(moved, lax.FftType[step], (lengths[position],))
+        return jnp.moveaxis(result, -1, axis)
 
-def _resolve_fft_constants() -> (
-    tuple[type[lax.FftType] | None, object, object, object | None, object | None]
-):
-    try:
-        return (
-            lax.FftType,
-            lax.FftType.FFT,
-            lax.FftType.IFFT,
-            getattr(lax.FftType, "RFFT", None),
-            getattr(lax.FftType, "IRFFT", None),
-        )
-    except AttributeError:  # pragma: no cover - older JAX
-        return None, 0, 1, 2, 3
-
-
-FFT_CONSTANTS: Final[
-    tuple[
-        type[lax.FftType] | None,
-        object,
-        object,
-        object | None,
-        object | None,
-    ]
-] = _resolve_fft_constants()
-
-_LAX_FFT_ENUM: Final[type[lax.FftType] | None] = FFT_CONSTANTS[0]
-_LAX_FFT_KIND_FFT: Final[object] = FFT_CONSTANTS[1]
-_LAX_FFT_KIND_IFFT: Final[object] = FFT_CONSTANTS[2]
-_LAX_FFT_KIND_RFFT: Final[object | None] = FFT_CONSTANTS[3]
-_LAX_FFT_KIND_IRFFT: Final[object | None] = FFT_CONSTANTS[4]
-
-
-def _normalize_fft_kind(fft_type: object) -> str | None:
-    """Return normalized kind (FFT/IFFT/RFFT/IRFFT) when supported."""
-    if _LAX_FFT_ENUM is not None and isinstance(fft_type, _LAX_FFT_ENUM):
-        if fft_type == _LAX_FFT_KIND_FFT:
-            return "FFT"
-        if fft_type == _LAX_FFT_KIND_IFFT:
-            return "IFFT"
-        if _LAX_FFT_KIND_RFFT is not None and fft_type == _LAX_FFT_KIND_RFFT:
-            return "RFFT"
-        if _LAX_FFT_KIND_IRFFT is not None and fft_type == _LAX_FFT_KIND_IRFFT:
-            return "IRFFT"
-        return None
-    name = getattr(fft_type, "name", None)
-    if isinstance(name, str):
-        upper = name.upper()
-        if upper in {"FFT", "IFFT", "RFFT", "IRFFT"}:
-            return upper
-    if isinstance(fft_type, str):
-        upper = fft_type.upper()
-        if upper in {"FFT", "IFFT", "RFFT", "IRFFT"}:
-            return upper
-    if isinstance(fft_type, (int, np.integer)):
-        value = int(fft_type)
-        fft_val = _enum_to_int(_LAX_FFT_KIND_FFT)
-        ifft_val = _enum_to_int(_LAX_FFT_KIND_IFFT)
-        rfft_val = _enum_to_int(_LAX_FFT_KIND_RFFT)
-        irfft_val = _enum_to_int(_LAX_FFT_KIND_IRFFT)
-        if fft_val is None or ifft_val is None or rfft_val is None or irfft_val is None:
-            return None
-        if value == fft_val:
-            return "FFT"
-        if value == ifft_val:
-            return "IFFT"
-        if value == rfft_val:
-            return "RFFT"
-        if value == irfft_val:
-            return "IRFFT"
-    return None
-
-
-def _normalize_fft_lengths(lengths: Sequence[int] | None) -> tuple[int, ...]:
-    if not lengths:
-        return ()
-    return tuple(int(v) for v in lengths)
-
-
-def _transform_axis(packed_dims: Sequence[object]) -> int:
-    if len(packed_dims) < 2:
-        return 0
-    return len(packed_dims) - 2
-
-
-def _is_static_int(dim: object) -> bool:
-    return isinstance(dim, (int, np.integer))
-
-
-def _maybe_int(dim: object) -> int | None:
-    if isinstance(dim, (int, np.integer)):
-        return int(dim)
-    return None
-
-
-def _enum_to_int(value: object | None) -> int | None:
-    if value is None:
-        return None
-    if isinstance(value, (int, np.integer)):
-        return int(value)
-    raw_value = getattr(value, "value", None)
-    if isinstance(raw_value, (int, np.integer)):
-        return int(raw_value)
-    return None
-
-
-def _reshape_tensor(
-    ctx: LoweringContextProtocol,
-    value: ir.Value,
-    target_dims: Sequence[object],
-    *,
-    name_hint: str,
-) -> ir.Value:
-    target_dims = tuple(target_dims)
-    ir_target_dims = cast(tuple[DimInput, ...], target_dims)
-    if not target_dims:
-        return value
-    if all(_is_static_int(d) for d in target_dims):
-        shape_array = np.asarray(target_dims, dtype=np.int64)
-        shape_init = ctx.builder.add_initializer_from_array(
-            name=ctx.fresh_name(f"{name_hint}_shape"),
-            array=shape_array,
-        )
-        shape_init.type = ir.TensorType(ir.DataType.INT64)
-        _stamp_type_and_shape(shape_init, (len(target_dims),))
-        _ensure_value_metadata(ctx, shape_init)
-        reshaped = _as_value(
-            ctx.builder.Reshape(
-                value,
-                shape_init,
-                _outputs=[ctx.fresh_name(name_hint)],
-            )
-        )
-        reshaped.type = value.type
-        _stamp_type_and_shape(reshaped, ir_target_dims)
-        _ensure_value_metadata(ctx, reshaped)
-        return reshaped
-    value.shape = ir.Shape(ir_target_dims)
-    _ensure_value_metadata(ctx, value)
-    return value
-
-
-def _make_scalar_i64(
-    ctx: LoweringContextProtocol, value: int, *, name_hint: str
-) -> ir.Value:
-    scalar: ir.Value = ctx.builder.add_initializer_from_array(
-        name=ctx.fresh_name(name_hint),
-        array=np.asarray(value, dtype=np.int64),
-    )
-    scalar.type = ir.TensorType(ir.DataType.INT64)
-    _stamp_type_and_shape(scalar, ())
-    _ensure_value_metadata(ctx, scalar)
-    return scalar
-
-
-def _gather_channel(
-    ctx: LoweringContextProtocol,
-    tensor: ir.Value,
-    *,
-    axis: int,
-    index: int,
-    dtype: ir.DataType,
-    name_hint: str,
-) -> ir.Value:
-    idx_init = _make_scalar_i64(ctx, index, name_hint=f"{name_hint}_idx")
-    gathered = _as_value(
-        ctx.builder.Gather(
-            tensor,
-            idx_init,
-            axis=axis,
-            _outputs=[ctx.fresh_name(name_hint)],
-        )
-    )
-    gathered.type = ir.TensorType(dtype)
-    dims = list(_shape_tuple(tensor))
-    if dims:
-        try:
-            dims.pop(axis)
-        except IndexError:
-            dims = []
-    _stamp_type_and_shape(gathered, _as_dim_tuple(dims))
-    _ensure_value_metadata(ctx, gathered)
-    return gathered
+    last = len(lengths) - 1
+    if kind == "RFFT":
+        x, kind, positions = transform(x, last, kind), "FFT", range(last)
+    elif kind == "IRFFT":
+        for position in range(last):
+            x = transform(x, position, "IFFT")
+        return transform(x, last, kind)
+    else:
+        positions = range(last + 1)
+    for position in positions:
+        x = transform(x, position, kind)
+    return x
 
 
 @register_native_primitive(
@@ -464,10 +306,7 @@ def _gather_channel(
             "expected_output_dtypes": [np.float32],
             "post_check_onnx_graph": EG(
                 [
-                    {
-                        "inputs": {1: {"const": 8.0}},
-                        "path": "Reshape:1x5x2 -> Concat:1x8x2 -> DFT:1x8x2 -> Gather:1x8 -> Reshape:8",
-                    }
+                    "Unsqueeze:1x8x2 -> DFT:1x8x2 -> Squeeze:8x2 -> Gather:8",
                 ],
                 no_unused_inputs=True,
             ),
@@ -491,10 +330,7 @@ def _gather_channel(
             "expected_output_dtypes": [np.float64],
             "post_check_onnx_graph": EG(
                 [
-                    {
-                        "inputs": {1: {"const": 8.0}},
-                        "path": "Reshape:1x5x2 -> Concat:1x8x2 -> DFT:1x8x2 -> Gather:1x8 -> Reshape:8",
-                    }
+                    "Unsqueeze:1x8x2 -> DFT:1x8x2 -> Squeeze:8x2 -> Gather:8",
                 ],
                 no_unused_inputs=True,
             ),
@@ -503,348 +339,71 @@ def _gather_channel(
     ],
 )
 class FFTPlugin(PrimitiveLeafPlugin):
-    """Lower `lax.fft` primitives to ONNX DFT."""
+    """Lower ``lax.fft`` to ``DFT``."""
 
-    def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
-        (x_var,) = eqn.invars
-        out_var = eqn.outvars[0]
-        fft_type = eqn.params.get("fft_type")
-        fft_lengths = _normalize_fft_lengths(eqn.params.get("fft_lengths"))
-
-        kind = _normalize_fft_kind(fft_type)
-        if kind not in {"FFT", "IFFT", "RFFT", "IRFFT"}:
-            raise NotImplementedError(f"Unsupported FFT kind: {fft_type!r}")
-        if len(fft_lengths) not in (0, 1):
-            raise NotImplementedError(
-                "Only 1D FFT with at most one explicit length is supported."
+    def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
+        kind = lax.FftType(eqn.params["fft_type"]).name
+        lengths = tuple(eqn.params["fft_lengths"])
+        if not lengths:
+            lower_decomposition(ctx, eqn, lambda x: x)
+            return
+        if len(lengths) > 1:
+            lower_decomposition(
+                ctx, eqn, _transform_each_axis, kind=kind, lengths=lengths
             )
+            return
+        (length,) = lengths
+        if kind == "IRFFT":
+            lower_decomposition(ctx, eqn, _transform_to_real, length=length)
+            return
+        (x_var,), (out_var,) = eqn.invars, eqn.outvars
+        is_power_of_two = isinstance(length, int) and math.log2(length).is_integer()
+        if (
+            kind == "IFFT"
+            and x_var.aval.dtype == jnp.complex128
+            and not is_power_of_two
+        ):
+            lower_decomposition(ctx, eqn, _transform_back, length=length)
+            return
 
-        x_val = ctx.get_value_for_var(x_var, name_hint=ctx.fresh_name("fft_input"))
-        out_spec = ctx.get_value_for_var(
-            out_var, name_hint=ctx.fresh_name("fft_output")
+        x = ctx.require_value_for_var(x_var)
+        batch, size = x_var.aval.shape[:-1], x_var.aval.shape[-1]
+        # DFT needs at least one axis before the transformed one.
+        added = () if batch else (0,)
+        leading = batch or (1,)
+        if kind == "RFFT":
+            channels = 1
+            added = (*added, len(leading) + 1)
+        else:
+            channels = 2
+            x, _ = ensure_packed_real_pair(ctx, x, name_hint="fft")
+        dtype = x.dtype
+        assert dtype is not None
+
+        def emit(
+            op_type: str,
+            inputs: list[ir.Value | None],
+            shape: tuple[Any, ...],
+            **attributes: int,
+        ) -> ir.Value:
+            output = ir.Value(name=ctx.fresh_name("fft"), type=ir.TensorType(dtype))
+            _stamp_type_and_shape(output, shape)
+            return ctx.builder.op(op_type, inputs, attributes, output=output)
+
+        def constant(value: Any) -> ir.Value:
+            return ctx.bind_const_for_var(object(), np.asarray(value, dtype=np.int64))
+
+        if added:
+            x = emit("Unsqueeze", [x, constant(added)], (*leading, size, channels))
+        shape = (*leading, out_var.aval.shape[-1], 2)
+        result = emit(
+            "DFT",
+            # The length is that of the axis.
+            [x, None, constant(len(leading))],
+            shape,
+            inverse=int(kind == "IFFT"),
+            onesided=int(kind == "RFFT"),
         )
-
-        if kind in {"FFT", "IFFT"}:
-            if x_val.dtype not in (ir.DataType.COMPLEX64, ir.DataType.COMPLEX128):
-                raise NotImplementedError(
-                    "FFT/IFFT require complex64 or complex128 input."
-                )
-            result, result_dtype = self._lower_complex_fft(
-                ctx,
-                x_val,
-                fft_lengths,
-                inverse=(kind == "IFFT"),
-            )
-        elif kind == "RFFT":
-            if x_val.dtype not in (ir.DataType.FLOAT, ir.DataType.DOUBLE):
-                raise NotImplementedError("RFFT requires float32/float64 input.")
-            result, result_dtype = self._lower_rfft(ctx, x_val, fft_lengths)
-        else:  # IRFFT
-            if x_val.dtype not in (ir.DataType.COMPLEX64, ir.DataType.COMPLEX128):
-                raise NotImplementedError(
-                    "IRFFT requires complex64 or complex128 input."
-                )
-            result, result_dtype = self._lower_irfft(ctx, x_val, fft_lengths)
-
-        if hasattr(out_spec, "shape") and getattr(result, "shape", None) is not None:
-            out_spec.shape = result.shape
-        if hasattr(out_spec, "type"):
-            out_spec.type = ir.TensorType(result_dtype)
-
+        if not batch:
+            result = emit("Squeeze", [result, constant((0,))], shape[1:])
         ctx.bind_value_for_var(out_var, result)
-
-    def _lower_complex_fft(
-        self,
-        ctx: LoweringContextProtocol,
-        x_val: ir.Value,
-        fft_lengths: tuple[int, ...],
-        *,
-        inverse: bool,
-    ) -> tuple[ir.Value, ir.DataType]:
-        base_dtype = _base_dtype_for_complex(_require_dtype(x_val, context="FFT/IFFT"))
-        packed = pack_native_complex(ctx, x_val, name_hint="fft")
-        original_dims = _shape_tuple(packed)
-
-        packed_dims = original_dims
-        inserted_batch = False
-        if len(packed_dims) == 2:
-            packed = _reshape_tensor(
-                ctx,
-                packed,
-                (1,) + tuple(packed_dims),
-                name_hint="fft_batch",
-            )
-            packed_dims = (1,) + tuple(packed_dims)
-            inserted_batch = True
-
-        dft_inputs: list[ir.Value] = [packed]
-        if fft_lengths:
-            dft_inputs.append(
-                _make_scalar_i64(ctx, int(fft_lengths[0]), name_hint="fft_length")
-            )
-        axis_index = _transform_axis(packed_dims)
-        dft_inputs.append(_make_scalar_i64(ctx, axis_index, name_hint="fft_axis"))
-
-        dft_out = _as_value(
-            ctx.builder.DFT(
-                *dft_inputs,
-                _outputs=[ctx.fresh_name("fft_pair")],
-                inverse=1 if inverse else 0,
-                onesided=0,
-            )
-        )
-        dft_out.type = ir.TensorType(base_dtype)
-        if all(_is_static_int(d) for d in packed_dims):
-            packed_ir_dims = _as_dim_tuple(packed_dims)
-            dft_out.shape = ir.Shape(packed_ir_dims)
-            _stamp_type_and_shape(dft_out, packed_ir_dims)
-        _ensure_value_metadata(ctx, dft_out)
-
-        result = dft_out
-        if inserted_batch:
-            result = _reshape_tensor(
-                ctx,
-                result,
-                (1,) + tuple(original_dims),
-                name_hint="fft_unbatch_pre",
-            )
-            result = _reshape_tensor(
-                ctx,
-                result,
-                original_dims,
-                name_hint="fft_unbatch",
-            )
-        else:
-            if all(_is_static_int(d) for d in original_dims):
-                original_ir_dims = _as_dim_tuple(original_dims)
-                _stamp_type_and_shape(result, original_ir_dims)
-                result.shape = ir.Shape(original_ir_dims)
-                _ensure_value_metadata(ctx, result)
-
-        return result, base_dtype
-
-    def _lower_rfft(
-        self,
-        ctx: LoweringContextProtocol,
-        x_val: ir.Value,
-        fft_lengths: tuple[int, ...],
-    ) -> tuple[ir.Value, ir.DataType]:
-        base_dtype = _require_dtype(x_val, context="RFFT")
-        real_dims = _shape_tuple(x_val)
-        if not real_dims:
-            raise NotImplementedError("RFFT requires at least one signal dimension.")
-
-        packed = _reshape_tensor(
-            ctx,
-            x_val,
-            tuple(real_dims) + (1,),
-            name_hint="rfft_pack",
-        )
-        packed.type = ir.TensorType(base_dtype)
-        packed_dims = _shape_tuple(packed)
-
-        inserted_batch = False
-        if len(packed_dims) == 2:
-            packed = _reshape_tensor(
-                ctx,
-                packed,
-                (1,) + tuple(packed_dims),
-                name_hint="rfft_batch",
-            )
-            packed_dims = (1,) + tuple(packed_dims)
-            inserted_batch = True
-
-        dft_inputs: list[ir.Value] = [packed]
-        axis_index = _transform_axis(packed_dims)
-        signal_length = (
-            int(fft_lengths[0]) if fft_lengths else _maybe_int(real_dims[-1])
-        )
-        if fft_lengths:
-            dft_inputs.append(
-                _make_scalar_i64(ctx, int(fft_lengths[0]), name_hint="rfft_length")
-            )
-        dft_inputs.append(_make_scalar_i64(ctx, axis_index, name_hint="rfft_axis"))
-
-        dft_out = _as_value(
-            ctx.builder.DFT(
-                *dft_inputs,
-                _outputs=[ctx.fresh_name("rfft_pair")],
-                inverse=0,
-                onesided=1,
-            )
-        )
-        dft_out.type = ir.TensorType(base_dtype)
-        _ensure_value_metadata(ctx, dft_out)
-
-        onesided = signal_length // 2 + 1 if signal_length is not None else None
-        output_dims = list(real_dims[:-1])
-        output_dims.append(onesided if onesided is not None else real_dims[-1])
-        output_dims.append(2)
-
-        result = dft_out
-        if inserted_batch and onesided is not None:
-            result = _reshape_tensor(
-                ctx,
-                result,
-                (1,) + tuple(output_dims),
-                name_hint="rfft_unbatch_pre",
-            )
-            result = _reshape_tensor(
-                ctx,
-                result,
-                output_dims,
-                name_hint="rfft_unbatch",
-            )
-        elif onesided is not None and all(_is_static_int(d) for d in output_dims):
-            output_ir_dims = _as_dim_tuple(output_dims)
-            _stamp_type_and_shape(result, output_ir_dims)
-            result.shape = ir.Shape(output_ir_dims)
-            _ensure_value_metadata(ctx, result)
-
-        result.type = ir.TensorType(base_dtype)
-        return result, base_dtype
-
-    def _lower_irfft(
-        self,
-        ctx: LoweringContextProtocol,
-        x_val: ir.Value,
-        fft_lengths: tuple[int, ...],
-    ) -> tuple[ir.Value, ir.DataType]:
-        if not fft_lengths:
-            raise NotImplementedError(
-                "IRFFT currently requires an explicit fft_lengths entry."
-            )
-        base_dtype = _base_dtype_for_complex(_require_dtype(x_val, context="IRFFT"))
-        target_len = int(fft_lengths[0])
-
-        complex_dims = _shape_tuple(x_val)
-        packed = pack_native_complex(ctx, x_val, name_hint="irfft_pack")
-        packed_dims = _shape_tuple(packed)
-
-        inserted_batch = False
-        if len(packed_dims) == 2:
-            packed = _reshape_tensor(
-                ctx,
-                packed,
-                (1,) + tuple(packed_dims),
-                name_hint="irfft_batch",
-            )
-            packed_dims = (1,) + tuple(packed_dims)
-            inserted_batch = True
-
-        axis_index = _transform_axis(packed_dims)
-        onesided_len = _maybe_int(packed_dims[axis_index])
-        if onesided_len is None:
-            raise NotImplementedError("IRFFT requires static onesided length.")
-
-        # Reconstruct the full spectrum for inverse transform.
-        if target_len > onesided_len:
-            if target_len % 2 == 0:
-                interior_start = 1
-                interior_end = onesided_len - 1
-            else:
-                interior_start = 1
-                interior_end = onesided_len
-            mirror_count = max(0, interior_end - interior_start)
-            if mirror_count > 0:
-                mirror_indices: np.ndarray[Any, Any] = np.arange(
-                    interior_end - 1, interior_start - 1, -1, dtype=np.int64
-                )
-                mirror_init = ctx.builder.add_initializer_from_array(
-                    name=ctx.fresh_name("irfft_mirror_indices"),
-                    array=mirror_indices,
-                )
-                mirror_init.type = ir.TensorType(ir.DataType.INT64)
-                _stamp_type_and_shape(mirror_init, (mirror_count,))
-                _ensure_value_metadata(ctx, mirror_init)
-                mirror_vals = _as_value(
-                    ctx.builder.Gather(
-                        packed,
-                        mirror_init,
-                        axis=axis_index,
-                        _outputs=[ctx.fresh_name("irfft_mirror")],
-                    )
-                )
-                mirror_vals.type = ir.TensorType(base_dtype)
-                mirror_dims = list(packed_dims)
-                mirror_dims[axis_index] = mirror_count
-                _stamp_type_and_shape(mirror_vals, _as_dim_tuple(mirror_dims))
-                _ensure_value_metadata(ctx, mirror_vals)
-
-                mirror_conj = conjugate_packed_tensor(
-                    ctx,
-                    mirror_vals,
-                    base_dtype,
-                    prefix="irfft_mirror",
-                )
-
-                full_dims = list(packed_dims)
-                full_dims[axis_index] = target_len
-                packed = _as_value(
-                    ctx.builder.Concat(
-                        packed,
-                        mirror_conj,
-                        axis=axis_index,
-                        _outputs=[ctx.fresh_name("irfft_full_spectrum")],
-                    )
-                )
-                packed.type = ir.TensorType(base_dtype)
-                _stamp_type_and_shape(packed, _as_dim_tuple(full_dims))
-                _ensure_value_metadata(ctx, packed)
-                packed_dims = _as_dim_tuple(full_dims)
-        else:
-            # Already full spectrum.
-            pass
-
-        dft_inputs: list[ir.Value] = [packed]
-        dft_inputs.append(_make_scalar_i64(ctx, target_len, name_hint="irfft_length"))
-        dft_inputs.append(_make_scalar_i64(ctx, axis_index, name_hint="irfft_axis"))
-
-        dft_out = _as_value(
-            ctx.builder.DFT(
-                *dft_inputs,
-                _outputs=[ctx.fresh_name("irfft_pair")],
-                inverse=1,
-                onesided=0,
-            )
-        )
-        dft_out.type = ir.TensorType(base_dtype)
-        _stamp_type_and_shape(dft_out, _as_dim_tuple(packed_dims))
-        _ensure_value_metadata(ctx, dft_out)
-
-        real_vals = _gather_channel(
-            ctx,
-            dft_out,
-            axis=len(packed_dims) - 1,
-            index=0,
-            dtype=base_dtype,
-            name_hint="irfft_real",
-        )
-
-        real_dims = list(complex_dims)
-        if real_dims:
-            real_dims[-1] = target_len
-
-        result = real_vals
-        if inserted_batch:
-            result = _reshape_tensor(
-                ctx,
-                result,
-                (1,) + tuple(real_dims),
-                name_hint="irfft_unbatch_pre",
-            )
-            result = _reshape_tensor(
-                ctx,
-                result,
-                real_dims,
-                name_hint="irfft_unbatch",
-            )
-        else:
-            if all(_is_static_int(d) for d in real_dims):
-                real_ir_dims = _as_dim_tuple(real_dims)
-                _stamp_type_and_shape(result, real_ir_dims)
-                result.shape = ir.Shape(real_ir_dims)
-                _ensure_value_metadata(ctx, result)
-
-        result.type = ir.TensorType(base_dtype)
-        return result, base_dtype

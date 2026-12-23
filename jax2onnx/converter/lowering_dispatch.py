@@ -300,8 +300,13 @@ def _lower_registered_equation(
     eqn_index: int,
 ) -> None:
     """Invoke the canonical contract and validate graph-connected outputs."""
+    # The plugins import this module.
+    from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
+    from jax2onnx.plugins.jax.lax._complex_forms import complex_form
+
     with (
         current_eqn_scope(ctx, eqn),
+        ctx.equation_name_scope(eqn),
         staged_lowering_metadata(
             ctx.builder,
             eqn=eqn,
@@ -315,7 +320,11 @@ def _lower_registered_equation(
             primitive_name=primitive_name,
             eqn_index=eqn_index,
         )
-        entry.lower(ctx, eqn)
+        form = complex_form(eqn)
+        if form is None:
+            entry.lower(ctx, eqn)
+        else:
+            lower_decomposition(ctx, eqn, form)
         assert_eqn_outputs_bound(
             ctx,
             eqn,

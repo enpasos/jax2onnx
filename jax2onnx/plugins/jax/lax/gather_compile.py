@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import Any, Optional
 import numpy as np
-import copy
 from .gather_helpers import (
     GirInstruction,
     calculate_index_shape,
     check_uniform_start_index,
+    copy_instruction,
     get_gir_input_shape,
     get_gir_output_shape,
     index_expand_range_gir,
@@ -172,7 +172,7 @@ def lax_gather_to_gir(
 
 
 def extract_slicing(gir_instr_orig: GirInstruction) -> list[GirInstruction]:
-    gir_instr = copy.deepcopy(gir_instr_orig)
+    gir_instr = copy_instruction(gir_instr_orig)
     assert gir_instr["op"] == "general_gather"
 
     index_input_shape, _ = calculate_index_shape(gir_instr_orig)
@@ -244,7 +244,7 @@ def extract_slicing(gir_instr_orig: GirInstruction) -> list[GirInstruction]:
 def turn_dynamic_range_slice_to_gather(
     gir_instr_orig: GirInstruction,
 ) -> list[GirInstruction]:
-    gir_instr = copy.deepcopy(gir_instr_orig)
+    gir_instr = copy_instruction(gir_instr_orig)
     assert gir_instr["op"] == "general_gather"
 
     index_input_shape = list(
@@ -323,7 +323,7 @@ def turn_dynamic_range_slice_to_gather(
 def normalize_gather_with_transpose(
     gir_instr_orig: GirInstruction,
 ) -> list[GirInstruction]:
-    gir_instr = copy.deepcopy(gir_instr_orig)
+    gir_instr = copy_instruction(gir_instr_orig)
     assert gir_instr["op"] == "general_gather"
 
     if all(dim["mode"] != "gather" for dim in gir_instr["dims"]):
@@ -380,7 +380,7 @@ def normalize_gather_with_transpose(
 def normalize_gather_index_tensor_with_transpose(
     gir_instr_orig: GirInstruction,
 ) -> list[GirInstruction]:
-    gir_instr = copy.deepcopy(gir_instr_orig)
+    gir_instr = copy_instruction(gir_instr_orig)
     assert gir_instr["op"] == "general_gather"
 
     index_shape, index_index = calculate_index_shape(gir_instr)
@@ -402,7 +402,7 @@ def normalize_gather_index_tensor_with_transpose(
 def reorder_gathered_indices(
     gir_instr_orig: GirInstruction,
 ) -> list[GirInstruction]:
-    gir_instr = copy.deepcopy(gir_instr_orig)
+    gir_instr = copy_instruction(gir_instr_orig)
     assert gir_instr["op"] == "general_gather"
 
     index_shape, _ = calculate_index_shape(gir_instr)
@@ -423,7 +423,7 @@ def reorder_gathered_indices(
 
 
 def detect_onnx_gather(gir_instr_orig: GirInstruction) -> list[GirInstruction]:
-    gir_instr = copy.deepcopy(gir_instr_orig)
+    gir_instr = copy_instruction(gir_instr_orig)
     assert gir_instr["op"] == "general_gather"
 
     if not all(dim["mode"] in ["gather", "passthrough"] for dim in gir_instr["dims"]):
@@ -458,8 +458,17 @@ def detect_onnx_gather(gir_instr_orig: GirInstruction) -> list[GirInstruction]:
     return result
 
 
+def detect_onnx_gather_along_axis(
+    gir_instr_orig: GirInstruction,
+) -> list[GirInstruction]:
+    """Find the selections that ``Gather`` performs without any transposition."""
+    if gir_instr_orig["indices_input_shape"][-1] != 1:
+        return [gir_instr_orig]
+    return detect_onnx_gather(gir_instr_orig)
+
+
 def detect_onnx_gather_nd(gir_instr_orig: GirInstruction) -> list[GirInstruction]:
-    gir_instr = copy.deepcopy(gir_instr_orig)
+    gir_instr = copy_instruction(gir_instr_orig)
     assert gir_instr["op"] == "general_gather"
 
     prev_mode = None
@@ -554,7 +563,7 @@ def fold_constant_index_tensor(gir: list[GirInstruction]) -> list[GirInstruction
             result_ops.append(
                 {
                     "op": "index_tensor",
-                    "value": copy.deepcopy(index_tensor),
+                    "value": index_tensor.copy(),
                     "shape": list(index_tensor.shape),
                 }
             )
@@ -569,6 +578,7 @@ def fold_constant_index_tensor(gir: list[GirInstruction]) -> list[GirInstruction
 def run_all_passes(gir: list[GirInstruction]) -> list[GirInstruction]:
     gir = run_one_pass(gir, extract_slicing, ["general_gather"])
     gir = run_one_pass(gir, turn_dynamic_range_slice_to_gather, ["general_gather"])
+    gir = run_one_pass(gir, detect_onnx_gather_along_axis, ["general_gather"])
     gir = run_one_pass(gir, normalize_gather_with_transpose, ["general_gather"])
     gir = run_one_pass(
         gir, normalize_gather_index_tensor_with_transpose, ["general_gather"]
@@ -577,13 +587,6 @@ def run_all_passes(gir: list[GirInstruction]) -> list[GirInstruction]:
     gir = run_one_pass(gir, detect_onnx_gather, ["general_gather"])
     gir = run_one_pass(gir, detect_onnx_gather_nd, ["general_gather"])
 
-    # for instr in gir:
-    #     print(instr["op"])
-    #     for dim in instr.get("dims", []):
-    #         print("\t", dim)
-    #     print("\n")
-
-    # TODO: ONNX_Gather can do some limited levels of transpose, support that in a separate pass, so we don't make extra transposes when we don't have to
     gir = fold_constant_index_tensor(gir)
     return gir
 

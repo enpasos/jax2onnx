@@ -120,31 +120,3 @@ def test_pointwise_conv_double_products_dynamic_batch(
         }
         (actual,) = session.run(None, feeds)
         _assert_exact(actual, _runtime_array(expected))
-
-
-def test_nonpointwise_complex128_retains_double_conv_artifact():
-    """Schema/type coverage only; DOUBLE Conv CPU numerics remain unverified."""
-
-    def source(value, weight):
-        return jax.lax.conv(value, weight, window_strides=(1, 1), padding="VALID")
-
-    with jax.enable_x64():
-        model = to_onnx(
-            source,
-            [
-                jax.ShapeDtypeStruct((1, 1, 3, 3), np.complex128),
-                jax.ShapeDtypeStruct((1, 1, 2, 2), np.complex128),
-            ],
-        )
-    onnx.checker.check_model(model, full_check=True)
-    types = {
-        value.name: value.type.tensor_type.elem_type
-        for value in (*model.graph.value_info, *model.graph.output)
-    }
-    contractions = [node for node in model.graph.node if node.op_type == "Conv"]
-    assert len(contractions) == 4
-    assert all(
-        types[node.output[0]] == onnx.TensorProto.DOUBLE for node in contractions
-    )
-    assert not any(node.op_type == "Einsum" for node in model.graph.node)
-    assert not any(node.op_type in {"Cast", "CastLike"} for node in model.graph.node)

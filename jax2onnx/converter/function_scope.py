@@ -1,6 +1,7 @@
 # jax2onnx/converter/function_scope.py
 
 from __future__ import annotations
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 import onnx_ir as ir
@@ -50,13 +51,22 @@ class FunctionScope:
         self.ctx = parent.create_child_context(scope="function")
         self._state: Literal["new", "building", "sealed"] = "new"
 
-    def begin(self, inputs: list[ir.Value]) -> list[ir.Value]:
+    def begin(
+        self, inputs: list[ir.Value], names: Sequence[str] | None = None
+    ) -> list[ir.Value]:
+        """Create the inputs of the function; ``names`` are its parameters."""
         if self._state != "new":
             raise RuntimeError("FunctionScope.begin() may only be called once.")
         self._state = "building"
+        if names is None:
+            names = [f"f_in_{index}" for index in range(len(inputs))]
         formals = [
-            ir.Value(name=f"f_in_{i}", type=value.type, shape=value.shape)
-            for i, value in enumerate(inputs)
+            ir.Value(
+                name=self.ctx.builder.reserve_name(name),
+                type=value.type,
+                shape=value.shape,
+            )
+            for name, value in zip(names, inputs, strict=True)
         ]
         self.ctx.builder.inputs.extend(formals)
         parent_origin = self.parent.get_symbolic_dim_origin

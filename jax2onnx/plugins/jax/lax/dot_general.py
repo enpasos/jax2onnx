@@ -12,15 +12,6 @@ import numpy as np
 import onnx_ir as ir
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.plugins._complex_utils import (
-    COMPLEX_DTYPES,
-    cast_real_tensor,
-    coerce_dim_values,
-    ensure_packed_real_pair,
-    is_packed_complex_tensor,
-    pack_real_imag_pair,
-    split_packed_real_imag,
-)
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -375,7 +366,7 @@ def lower_batched_matmul(
             ],
             "expected_output_dtypes": [np.float32],
             "post_check_onnx_graph": EG(
-                [{"path": "Einsum", "counts": {"Einsum": 4}}],
+                [{"path": "Gemm", "counts": {"Gemm": 4}}],
                 no_unused_inputs=True,
             ),
         },
@@ -446,24 +437,6 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         lhs_shape = tuple(getattr(lhs_var.aval, "shape", ()))
         rhs_shape = tuple(getattr(rhs_var.aval, "shape", ()))
         out_shape = tuple(getattr(out_var.aval, "shape", ()))
-
-        if self._maybe_lower_complex(
-            ctx,
-            lhs_var,
-            rhs_var,
-            out_var,
-            lhs_val,
-            rhs_val,
-            out_spec,
-            lhs_shape,
-            rhs_shape,
-            out_shape,
-            lhs_contract,
-            rhs_contract,
-            lhs_batch,
-            rhs_batch,
-        ):
-            return
 
         if all(
             dtype in (np.dtype(np.int8), np.dtype(np.uint8)) for dtype in input_dtypes
@@ -872,192 +845,6 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         _stamp_type_and_shape(result, out_shape)
         _ensure_value_metadata(ctx, result)
         ctx.bind_value_for_var(out_var, result)
-
-    def _maybe_lower_complex(
-        self,
-        ctx: LoweringContextProtocol,
-        lhs_var: Any,
-        rhs_var: Any,
-        out_var: Any,
-        lhs_val: ir.Value,
-        rhs_val: ir.Value,
-        out_spec: ir.Value,
-        lhs_shape: tuple[Any, ...],
-        rhs_shape: tuple[Any, ...],
-        out_shape: tuple[Any, ...],
-        lhs_contract: tuple[int, ...],
-        rhs_contract: tuple[int, ...],
-        lhs_batch: tuple[int, ...],
-        rhs_batch: tuple[int, ...],
-    ) -> bool:
-        def _is_complex_var(var: Any) -> bool:
-            aval_dtype = getattr(getattr(var, "aval", None), "dtype", None)
-            if aval_dtype is None:
-                return False
-            try:
-                return np.issubdtype(np.dtype(aval_dtype), np.complexfloating)
-            except TypeError:
-                return False
-
-        complex_var_hint = (
-            _is_complex_var(out_var)
-            or _is_complex_var(lhs_var)
-            or _is_complex_var(rhs_var)
-        )
-        lhs_dtype = getattr(lhs_val, "dtype", None)
-        rhs_dtype = getattr(rhs_val, "dtype", None)
-        complex_dtype_hint = lhs_dtype in COMPLEX_DTYPES or rhs_dtype in COMPLEX_DTYPES
-        packed_hint = False
-        if complex_var_hint or complex_dtype_hint:
-            packed_hint = is_packed_complex_tensor(lhs_val) or is_packed_complex_tensor(
-                rhs_val
-            )
-        if not (complex_var_hint or complex_dtype_hint or packed_hint):
-            return False
-
-        lhs_packed, _ = ensure_packed_real_pair(ctx, lhs_val, name_hint="dot_lhs_pack")
-        rhs_packed, _ = ensure_packed_real_pair(ctx, rhs_val, name_hint="dot_rhs_pack")
-        # The complex result also carries a requested wider accumulation type.
-        # Its packed real/imag components must perform that wider computation.
-        target_dtype = {
-            np.dtype(np.complex64): ir.DataType.FLOAT,
-            np.dtype(np.complex128): ir.DataType.DOUBLE,
-        }[np.dtype(out_var.aval.dtype)]
-
-        lhs_ready = (
-            lhs_packed
-            if lhs_packed.dtype == target_dtype
-            else cast_real_tensor(
-                ctx, lhs_packed, target_dtype, name_hint="dot_lhs_cast"
-            )
-        )
-        rhs_ready = (
-            rhs_packed
-            if rhs_packed.dtype == target_dtype
-            else cast_real_tensor(
-                ctx, rhs_packed, target_dtype, name_hint="dot_rhs_cast"
-            )
-        )
-
-        lhs_real, lhs_imag = split_packed_real_imag(
-            ctx, lhs_ready, target_dtype, prefix="dot_lhs"
-        )
-        rhs_real, rhs_imag = split_packed_real_imag(
-            ctx, rhs_ready, target_dtype, prefix="dot_rhs"
-        )
-
-        target_batch_rank = max(len(lhs_batch), len(rhs_batch))
-
-        lhs_real_prepped, lhs_real_shape, lhs_batch_adj, lhs_contract_adj = (
-            self._prepare_operand_for_einsum(
-                ctx,
-                lhs_real,
-                lhs_shape,
-                lhs_batch,
-                lhs_contract,
-                target_batch_rank,
-                "dot_lhs_real_pad",
-            )
-        )
-        rhs_real_prepped, rhs_real_shape, rhs_batch_adj, rhs_contract_adj = (
-            self._prepare_operand_for_einsum(
-                ctx,
-                rhs_real,
-                rhs_shape,
-                rhs_batch,
-                rhs_contract,
-                target_batch_rank,
-                "dot_rhs_real_pad",
-            )
-        )
-        lhs_imag_prepped, _, _, _ = self._prepare_operand_for_einsum(
-            ctx,
-            lhs_imag,
-            lhs_shape,
-            lhs_batch,
-            lhs_contract,
-            target_batch_rank,
-            "dot_lhs_imag_pad",
-        )
-        rhs_imag_prepped, _, _, _ = self._prepare_operand_for_einsum(
-            ctx,
-            rhs_imag,
-            rhs_shape,
-            rhs_batch,
-            rhs_contract,
-            target_batch_rank,
-            "dot_rhs_imag_pad",
-        )
-
-        lhs_labels, rhs_labels, out_labels = self._compute_einsum_labels(
-            lhs_real_shape,
-            rhs_real_shape,
-            lhs_contract_adj,
-            rhs_contract_adj,
-            lhs_batch_adj,
-            rhs_batch_adj,
-        )
-        equation = f"{lhs_labels},{rhs_labels}->{out_labels}"
-        result_dims = coerce_dim_values(out_shape)
-
-        def _einsum(left: ir.Value, right: ir.Value, name: str) -> ir.Value:
-            value = cast(
-                ir.Value,
-                ctx.builder.Einsum(
-                    left,
-                    right,
-                    equation=equation,
-                    _outputs=[ctx.fresh_name(name)],
-                ),
-            )
-            value.type = ir.TensorType(target_dtype)
-            value.dtype = target_dtype
-            _stamp_type_and_shape(value, result_dims)
-            _ensure_value_metadata(ctx, value)
-            return value
-
-        ar_br = _einsum(lhs_real_prepped, rhs_real_prepped, "dot_ar_br")
-        ai_bi = _einsum(lhs_imag_prepped, rhs_imag_prepped, "dot_ai_bi")
-        ar_bi = _einsum(lhs_real_prepped, rhs_imag_prepped, "dot_ar_bi")
-        ai_br = _einsum(lhs_imag_prepped, rhs_real_prepped, "dot_ai_br")
-
-        real_part = ctx.builder.Sub(
-            ar_br,
-            ai_bi,
-            _outputs=[ctx.fresh_name("dot_real_part")],
-        )
-        real_part.type = ir.TensorType(target_dtype)
-        real_part.dtype = target_dtype
-        _stamp_type_and_shape(real_part, result_dims)
-        _ensure_value_metadata(ctx, real_part)
-
-        imag_part = ctx.builder.Add(
-            ar_bi,
-            ai_br,
-            _outputs=[ctx.fresh_name("dot_imag_part")],
-        )
-        imag_part.type = ir.TensorType(target_dtype)
-        imag_part.dtype = target_dtype
-        _stamp_type_and_shape(imag_part, result_dims)
-        _ensure_value_metadata(ctx, imag_part)
-
-        out_name = getattr(out_spec, "name", None) or ctx.fresh_name("dot_out")
-        packed = pack_real_imag_pair(
-            ctx,
-            real_part,
-            imag_part,
-            target_dtype,
-            name_hint="dot_output",
-            output_name=out_name,
-        )
-
-        out_spec.type = ir.TensorType(target_dtype)
-        out_spec.dtype = target_dtype
-        if getattr(packed, "shape", None) is not None:
-            out_spec.shape = packed.shape
-        _ensure_value_metadata(ctx, packed)
-        ctx.bind_value_for_var(out_var, packed)
-        return True
 
     def _try_lower_matmul(
         self,

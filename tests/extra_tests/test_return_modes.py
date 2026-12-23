@@ -243,7 +243,7 @@ def test_einsum_labeled_broadcast_web_export_expands_inputs(tmp_path: Path):
     assert passed_web, web_msg
 
 
-def test_irfft_web_export_keeps_real_channel_rank(tmp_path: Path):
+def test_irfft_web_export_has_consistent_shapes(tmp_path: Path):
     def irfft(x):
         return jnp.fft.irfft(x)
 
@@ -258,11 +258,8 @@ def test_irfft_web_export_keeps_real_channel_rank(tmp_path: Path):
     )
 
     loaded = onnx.load_model(output)
-    nodes = {node.output[0]: node for node in loaded.graph.node}
-    real_output = next(
-        name for name, node in nodes.items() if name.startswith("irfft_real")
-    )
-    assert _shape_dims(loaded, real_output) == (1, 4)
+    # Shape inference compares the stored shapes, including the real part's.
+    onnx.checker.check_model(loaded, full_check=True)
     assert _shape_dims(loaded, loaded.graph.output[0].name) == (4,)
 
     xs = [np.array([1.0 + 0.0j, 2.0 - 0.5j, 3.0 + 0.0j], dtype=np.complex64)]

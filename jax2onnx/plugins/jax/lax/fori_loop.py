@@ -135,10 +135,7 @@ def _build_body_graph(
     if builder is None:
         raise AttributeError("Subgraph context missing builder for fori_loop body")
 
-    iter_input, cond_input = create_loop_header_inputs(
-        body_ctx,
-        prefix="fori_loop",
-    )
+    iter_input, cond_input = create_loop_header_inputs(body_ctx)
 
     # Bind the iteration index, casting to the requested dtype when needed.
     iter_var = jaxpr.invars[0]
@@ -176,8 +173,10 @@ def _build_body_graph(
         state_input = clone_value_for_subgraph(
             body_ctx,
             prototype,
-            name_hint="loop_state_in",
+            name_hint="carry",
         )
+        if len(state_inputs) < num_consts:
+            body_ctx.name_capture(state_input, prototype, parent_ctx)
         body_ctx.builder.inputs.append(state_input)
         state_inputs.append(state_input)
         body_ctx.bind_value_for_var(inner_var, state_input)

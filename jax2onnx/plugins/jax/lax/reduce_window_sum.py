@@ -18,6 +18,7 @@ from jax2onnx.plugins._ir_shapes import (
     _is_static_int,
 )
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.lax._index_utils import (
     _builder_op,
     _const_i64,
@@ -25,6 +26,7 @@ from jax2onnx.plugins.jax.lax._index_utils import (
     _shape_of,
 )
 from jax2onnx.plugins.jax.lax._window_layout import WindowLayout, moving_axes
+from jax2onnx.plugins.jax.lax._windows import window_sum
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -254,6 +256,21 @@ class ReduceWindowSumPlugin(PrimitiveLeafPlugin):
         window_dilation = _normalize_int_tuple(
             params.get("window_dilation", (1,) * len(window_dims)), "window_dilation"
         )
+
+        dtype = operand_var.aval.dtype
+        if dtype == np.float64 or np.issubdtype(dtype, np.complexfloating):
+            # ONNX Runtime has no float64 Conv and no float64 LpPool.
+            lower_decomposition(
+                ctx,
+                eqn,
+                window_sum,
+                window_dimensions=window_dims,
+                window_strides=window_strides,
+                padding=padding_pairs,
+                base_dilation=base_dilation,
+                window_dilation=window_dilation,
+            )
+            return
 
         operand_val = ctx.get_value_for_var(
             operand_var, name_hint=ctx.fresh_name("reduce_window_sum_in")

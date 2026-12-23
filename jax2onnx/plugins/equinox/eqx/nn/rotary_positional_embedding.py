@@ -88,20 +88,22 @@ class RotaryProcessHeads(eqx.Module):
 def compute_rope_caches(
     rope: eqx.nn.RotaryPositionalEmbedding, seq_length: int
 ) -> tuple[np.ndarray, np.ndarray]:
-    theta = np.float32(rope.theta)
-    embedding_size = int(rope.embedding_size)
-    base: np.ndarray = np.arange(0.0, embedding_size, 2, dtype=np.float32)
-    freq_exponent = base / np.float32(embedding_size)
-    freqs = np.power(theta, freq_exponent).astype(np.float32)
-    freqs = np.float32(1.0) / freqs
-    positions: np.ndarray = np.arange(float(seq_length), dtype=np.float32)
-    freqs_outer = (positions[:, None] * freqs[None, :]).astype(np.float32)
-    rope_dtype = np.dtype(jnp.dtype(rope.dtype))
-    cos = np.cos(freqs_outer).astype(rope_dtype)
-    sin = np.sin(freqs_outer).astype(rope_dtype)
-    cos = np.tile(cos, (1, 2)).astype(rope_dtype)
-    sin = np.tile(sin, (1, 2)).astype(rope_dtype)
-    return cos, sin
+    """Return the cosines and sines that Equinox multiplies with.
+
+    Equinox computes the angles in JAX's default type, which is float64 when x64
+    is enabled, and rounds the results to ``rope.dtype``.
+    """
+    default = np.dtype(jnp.result_type(float))
+    size = int(rope.embedding_size)
+    exponents = np.arange(0.0, size, 2, dtype=default) / default.type(size)
+    frequencies = default.type(1.0) / np.power(default.type(rope.theta), exponents)
+    positions: np.ndarray = np.arange(float(seq_length), dtype=default)
+    angles: np.ndarray = np.outer(positions, frequencies)
+    dtype = np.dtype(jnp.dtype(rope.dtype))
+    return (
+        np.tile(np.cos(angles).astype(dtype), (1, 2)),
+        np.tile(np.sin(angles).astype(dtype), (1, 2)),
+    )
 
 
 def _value_dims(value: ir.Value) -> tuple[DimInput, ...]:
@@ -527,23 +529,18 @@ class RotaryPositionalEmbeddingPlugin(PrimitiveLeafPlugin):
                     seq_len_raw,
                     "RotaryPositionalEmbedding requires a static sequence length.",
                 )
-                rope_dtype = np.dtype(jnp.dtype(self.dtype))
-                theta = np.float32(self.theta)
-                emb_size = np.float32(self.embedding_size)
-                base: np.ndarray = np.arange(
-                    0.0, self.embedding_size, 2, dtype=np.float32
+                if (
+                    x.dtype == jnp.float64
+                    or jnp.promote_types(self.dtype, x.dtype) != x.dtype
+                ):
+                    raise NotImplementedError(
+                        "ONNX RotaryEmbedding computes in the type of its input and "
+                        "has no float64 version."
+                    )
+                cos, sin = (
+                    jnp.asarray(cache, dtype=x.dtype)
+                    for cache in compute_rope_caches(self, seq_len)
                 )
-                freq_exponent = base / emb_size
-                freqs = np.power(theta, freq_exponent).astype(np.float32)
-                freqs = np.float32(1.0) / freqs
-                positions: np.ndarray = np.arange(float(seq_len), dtype=np.float32)
-                freqs_outer = (positions[:, None] * freqs[None, :]).astype(np.float32)
-                cos = np.cos(freqs_outer).astype(rope_dtype)
-                sin = np.sin(freqs_outer).astype(rope_dtype)
-                cos = np.tile(cos, (1, 2)).astype(np.dtype(x.dtype))
-                sin = np.tile(sin, (1, 2)).astype(np.dtype(x.dtype))
-                cos = jnp.asarray(cos)
-                sin = jnp.asarray(sin)
                 return cls._PRIM.bind(
                     x,
                     cos,

@@ -36,21 +36,30 @@ from jax2onnx.ir_utils import (
 from jax2onnx.plugins import plugin_system as ps2
 from jax2onnx.plugins.plugin_system import (
     PLUGIN_REGISTRY,
-    PrimitiveLeafPlugin,
+    keep_called_instances,
     apply_monkey_patches,
     import_all_plugins,
+    leaf_plugin_classes,
 )
 from jax2onnx.plugins.jax._autodiff_utils import backfill_missing_transpose_rules
 from jax2onnx.plugins._ir_shapes import _as_ir_dim_label
 from jax2onnx.plugins._runtime_flags import runtime_flag_scope
-from jax2onnx.plugins.flax._state_updates import explain_state_updates
+from jax2onnx.plugins.flax._module_state import trace_module_state
 from jax2onnx.plugins.jax.random._physicalize import physicalize_closed_jaxpr
 
 from .ir_context import IRContext
 from .bfloat16_legalization import legalize_bfloat16_operators
+from .float64_fusions import avoid_unsupported_float64_fusions
 from .runtime_types import use_supported_types
 from .ir_versions import raise_ir_version_for_dtypes
 from .ir_optimizations import optimize_graph
+from .interface_names import (
+    default_output_names,
+    given_output_names,
+    name_interface,
+)
+from .name_scopes import module_call_scopes
+from .source_names import SourceNames, source_names_scope
 from .state_inputs import StateInputs
 from .function_scope import FunctionRegistry
 from . import lowering_dispatch as _lowering_dispatch
@@ -81,6 +90,7 @@ class _TraceResult:
     frozen_params: dict[str, object]
     inputs_as_nchw: tuple[int, ...]
     outputs_as_nchw: tuple[int, ...]
+    output_names: list[str]
 
 
 # ---------------------------
@@ -450,6 +460,7 @@ def _build_and_finalize_ir_model(
     # leaving a model that the target opset rejects.
     legalize_bfloat16_operators(ir_model)
     use_supported_types(ir_model)
+    avoid_unsupported_float64_fusions(ir_model)
 
     try:
         _finalize_model_value_shapes(ir_model)
@@ -469,13 +480,14 @@ def _activate_plugin_worlds() -> Iterator[None]:
         stack.enter_context(apply_monkey_patches())
         # New-style leaf bindings
         leaf_prims: list[jcore_ext.Primitive] = []
-        for plugin_instance in PLUGIN_REGISTRY.values():
-            if isinstance(plugin_instance, PrimitiveLeafPlugin):
-                stack.enter_context(plugin_instance.__class__.plugin_binding())
-                prim = getattr(plugin_instance.__class__, "_PRIM", None)
-                if isinstance(prim, jcore_ext.Primitive):
-                    leaf_prims.append(prim)
+        for plugin_class in leaf_plugin_classes():
+            stack.enter_context(plugin_class.plugin_binding())
+            prim = getattr(plugin_class, "_PRIM", None)
+            if isinstance(prim, jcore_ext.Primitive):
+                leaf_prims.append(prim)
         backfill_missing_transpose_rules(leaf_prims)
+        # Last, so that the scopes surround the patched calls.
+        stack.enter_context(module_call_scopes())
         yield
 
 
@@ -487,6 +499,7 @@ def _create_ir_context(
     record_primitive_calls_file: Optional[str],
     normalization_mode: str = "auto",
     state: Optional[StateInputs] = None,
+    source_names: Optional[SourceNames] = None,
 ) -> IRContext:
     ctx = IRContext(
         opset=opset,
@@ -494,6 +507,9 @@ def _create_ir_context(
         input_specs=input_specs,
     )
     ctx._state_inputs = state
+    ctx._source_names = source_names
+    for name in (*(f"in_{index}" for index in range(len(input_specs))), *frozen_params):
+        ctx.builder.reserve_name(name)
     ctx._call_input_param_names = set(frozen_params.keys())
     ctx._call_input_param_literals = dict(frozen_params)
 
@@ -657,8 +673,8 @@ def _trace_to_jaxpr(
     def _wrapped(*xs: Any) -> Any:
         return fn(*xs, **frozen_params)
 
-    with explain_state_updates(), _activate_plugin_worlds():
-        closed = jax.make_jaxpr(_wrapped)(*sds_list)
+    with _activate_plugin_worlds():
+        closed, result = trace_module_state(_wrapped, *sds_list)
     if os.environ.get("J2O_PRINT_JAXPR", "0") == "1":
         try:
             print(f"JAXPR: {closed.jaxpr.pretty_print()}")
@@ -670,10 +686,11 @@ def _trace_to_jaxpr(
         raise ValueError(
             f"input_names length ({len(input_names)}) must match traced positional inputs ({len(jpr.invars)})."
         )
-    if output_names is not None and len(output_names) != len(jpr.outvars):
-        raise ValueError(
-            f"output_names length ({len(output_names)}) must match traced outputs ({len(jpr.outvars)})."
-        )
+    traced_output_names = (
+        default_output_names(result)
+        if output_names is None
+        else given_output_names(result, output_names)
+    )
     validated_inputs_as_nchw = _validate_layout_indices(
         inputs_as_nchw,
         kind="inputs_as_nchw",
@@ -692,6 +709,7 @@ def _trace_to_jaxpr(
         frozen_params=frozen_params,
         inputs_as_nchw=validated_inputs_as_nchw,
         outputs_as_nchw=validated_outputs_as_nchw,
+        output_names=traced_output_names,
     )
 
 
@@ -720,15 +738,24 @@ def to_onnx(
     normalization_mode: str = "auto",
     strict_optimizer_failures: Optional[bool] = None,
     state: Optional[StateInputs] = None,
+    source: Optional[Callable[..., Any]] = None,
 ) -> ir.Model:
     """
     Build an ONNX-IR model in three phases:
     1) Trace JAX to ClosedJaxpr with symbolic shapes.
     2) Lower to onnx_ir (plugins; function bodies allowed).
     3) Run a single IR-wide optimization pass (cross-node cleanups).
+
+    Arrays are named after their place in ``source``, the callable that the
+    caller exports; ``fn`` may be a wrapper around it.
     """
-    # Function bodies are traced while lowering, so the scope covers both.
-    with runtime_flag_scope(input_params or ()):
+    source_names = SourceNames(fn if source is None else source)
+    # Function bodies are traced while lowering, so the scopes cover both.
+    with (
+        runtime_flag_scope(input_params or ()),
+        source_names_scope(source_names),
+        keep_called_instances(),
+    ):
         trace = _trace_to_jaxpr(
             fn=fn,
             inputs=inputs,
@@ -750,6 +777,7 @@ def to_onnx(
             frozen_params=trace.frozen_params,
             record_primitive_calls_file=record_primitive_calls_file,
             state=state,
+            source_names=source_names,
         )
         _bind_closed_jaxpr_constants(ctx, trace.jaxpr, trace.closed_jaxpr.consts)
         _bind_jaxpr_inputs(ctx, trace.jaxpr, inputs_as_nchw=trace.inputs_as_nchw)
@@ -757,9 +785,16 @@ def to_onnx(
         _lower_jaxpr_equations(ctx, trace.jaxpr)
         _bind_jaxpr_outputs(ctx, trace.jaxpr, outputs_as_nchw=trace.outputs_as_nchw)
 
-    return _build_and_finalize_ir_model(
+    model = _build_and_finalize_ir_model(
         ctx,
         model_name=model_name,
         protective_clone=protective_clone,
         strict_optimizer_failures=strict_optimizer_failures,
     )
+    name_interface(
+        model.graph,
+        input_names=input_names,
+        output_names=trace.output_names,
+        outputs_given=output_names is not None,
+    )
+    return model

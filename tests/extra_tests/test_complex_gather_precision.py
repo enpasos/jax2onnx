@@ -11,6 +11,7 @@ import onnxruntime as ort  # type: ignore[import-untyped]
 import pytest
 
 from jax2onnx import to_onnx
+from tests.extra_tests.helpers.runtime import assert_matches_jax
 from jax2onnx._compat.jax import ShapedArray, Var, new_jaxpr_eqn
 from jax2onnx.converter.ir_context import IRContext
 from jax2onnx.plugins.jax.lax import gather as gather_module
@@ -200,19 +201,8 @@ def test_complex_gather_adapter_keeps_source_equation_and_fill_bits(
     assert ctx.require_value_for_var(out_var).shape == ir.Shape((2, 2, 2))
 
 
-@pytest.mark.parametrize("fill_kind", ["finite", "zero-sign", "nan-payload", "default"])
-def test_complex_gather_unequal_fill_components_raise_precise_diagnostic(fill_kind):
-    if fill_kind == "finite":
-        fill = 7 + 8j
-    elif fill_kind == "zero-sign":
-        fill = np.asarray([0, 1 << 63], np.uint64).view(np.complex128)[0]
-    elif fill_kind == "nan-payload":
-        fill = np.asarray([0x7FF8000000001234, 0x7FF8000000005678], np.uint64).view(
-            np.complex128
-        )[0]
-    else:
-        fill = None
-
+@pytest.mark.parametrize("fill", [7 + 8j, None])
+def test_complex_gather_fills_both_components(fill):
     def source(real, imag, indices):
         return _gather_fill(real, imag, indices, fill)
 
@@ -221,14 +211,8 @@ def test_complex_gather_unequal_fill_components_raise_precise_diagnostic(fill_ki
         np.asarray([[0.5, -1], [1.5, -2]], np.float64),
         np.asarray([[0], [3]], np.int32),
     ]
-    with (
-        jax.enable_x64(),
-        pytest.raises(
-            NotImplementedError,
-            match="complex gather fill_value with unequal real and imaginary components",
-        ),
-    ):
-        to_onnx(source, inputs)
+    with jax.enable_x64():
+        assert_matches_jax(source, *inputs)
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])

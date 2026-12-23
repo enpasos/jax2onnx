@@ -5,10 +5,14 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from importlib import import_module
 from typing import Any, Callable, Final, Iterator, Tuple, Union
+
+import flax.linen
+import jax
+import numpy as np
 
 from jax2onnx.converter.faithfulness import UnfaithfulExportError
 
@@ -162,12 +166,35 @@ class _CallTranslator:
         return tuple(positional), values
 
 
+def _linen_scope(module: Any) -> Any:
+    """The scope that Flax Linen gives to the operations of ``module``."""
+    return jax.named_scope(module.name or type(module).__name__)
+
+
+def _is_linen_module(target: Any) -> bool:
+    return inspect.isclass(target) and issubclass(target, flax.linen.Module)
+
+
+def _is_complex(value: Any) -> bool:
+    """Whether an argument is a complex number, array or data type."""
+    if isinstance(value, complex) or value is complex:
+        return True
+    if isinstance(value, str):
+        return value in {"complex", "complex64", "complex128"}
+    # jnp.complex64 has a dtype as well.
+    dtype = value if isinstance(value, np.dtype) else getattr(value, "dtype", None)
+    return isinstance(dtype, np.dtype) and dtype.kind == "c"
+
+
 def _wrap_patch(
-    original: Callable[..., Any], patched: Callable[..., Any]
+    original: Callable[..., Any],
+    patched: Callable[..., Any],
+    scope: Callable[[Any], Any] | None = None,
 ) -> Callable[..., Any]:
     """Give ``patched`` the calling convention and attributes of ``original``.
 
     ``patched`` may raise ``NotImplementedError`` for a call it cannot lower.
+    ``scope`` returns the name scope of a call for its first argument.
     """
     translator: _CallTranslator | None = None
 
@@ -177,9 +204,13 @@ def _wrap_patch(
         if translator is None:
             translator = _CallTranslator(original, patched)
         translated = translator.translate(args, kwargs)
-        if translated is not None:
+        # The operations of the original function have forms for complex numbers.
+        if translated is not None and not any(
+            _is_complex(leaf) for leaf in jax.tree.leaves(translated)
+        ):
             try:
-                return patched(*translated[0], **translated[1])
+                with nullcontext() if scope is None else scope(args[0]):
+                    return patched(*translated[0], **translated[1])
             except UnfaithfulExportError:
                 raise
             except NotImplementedError as refusal:
@@ -214,7 +245,10 @@ def apply_patches(specs: list[PatchSpec]) -> Iterator[None]:
                     and callable(orig)
                     and inspect.isroutine(new_val)
                 ):
-                    new_val = _wrap_patch(orig, new_val)
+                    is_call = s.attr == "__call__" and _is_linen_module(tgt)
+                    new_val = _wrap_patch(
+                        orig, new_val, _linen_scope if is_call else None
+                    )
                 setattr(tgt, s.attr, new_val)
             applied.append((tgt, s.attr, orig))
         yield

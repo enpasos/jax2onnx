@@ -683,9 +683,9 @@ def remove_redundant_casts_ir(graph: ir.Graph) -> None:
                                     graph, out_val
                                 ) or _nested_graph_references_value(nodes, out_val)
                                 if intermediate_is_observed:
-                                    graph.remove(next_node)
+                                    graph.remove(next_node, safe=True)
                                 else:
-                                    graph.remove([n, next_node])
+                                    graph.remove([n, next_node], safe=True)
                                 changed = True
                                 break
                 if DEBUG:
@@ -702,7 +702,7 @@ def remove_redundant_casts_ir(graph: ir.Graph) -> None:
             ir.convenience.replace_all_uses_with(
                 out_val, src_val, replace_graph_outputs=True
             )
-            graph.remove(n)
+            graph.remove(n, safe=True)
             changed = True
             break
     return
@@ -1102,7 +1102,7 @@ def remove_redundant_transpose_reduce_ir(graph: ir.Graph) -> None:
 
             # 4. Cleanup
             # node.inputs might be tuple? Just remove from graph.
-            graph.remove(node)
+            graph.remove(node, safe=True)
 
             changed = True
             break
@@ -1247,7 +1247,7 @@ def remove_redundant_transpose_add_forests_ir(graph: ir.Graph) -> None:
                 ir.convenience.replace_all_uses_with(
                     t_out, t_in, replace_graph_outputs=True
                 )
-            graph.remove(list(output_transposes))
+            graph.remove(list(output_transposes), safe=True)
 
             # Remove now-unused input Transpose(perm_fwd) nodes.
             removable_inputs: List[ir.Node] = []
@@ -1262,7 +1262,7 @@ def remove_redundant_transpose_add_forests_ir(graph: ir.Graph) -> None:
                     continue
                 removable_inputs.append(in_transpose)
             if removable_inputs:
-                graph.remove(removable_inputs)
+                graph.remove(removable_inputs, safe=True)
 
             if TRN_DEBUG:
                 _dbg(
@@ -1427,7 +1427,7 @@ def remove_redundant_transpose_pairs_ir(graph: ir.Graph) -> None:
                     to_remove.add(consumer)
 
             if to_remove:
-                graph.remove(list(to_remove))
+                graph.remove(list(to_remove), safe=True)
                 changed = True
                 visited_adds.update(add_chain)
                 break
@@ -1515,7 +1515,7 @@ def remove_redundant_transpose_pairs_ir(graph: ir.Graph) -> None:
                     t_out, t_in, replace_graph_outputs=True
                 )
             if output_transposes:
-                graph.remove(list(output_transposes))
+                graph.remove(list(output_transposes), safe=True)
 
             # Remove now-unused transpose inputs.
             for t_node in transpose_nodes:
@@ -1523,7 +1523,7 @@ def remove_redundant_transpose_pairs_ir(graph: ir.Graph) -> None:
                 if t_out is None:
                     continue
                 if not consumers_in_graph(graph, t_out):
-                    graph.remove(t_node)
+                    graph.remove(t_node, safe=True)
 
             changed = True
             break
@@ -1592,7 +1592,7 @@ def remove_redundant_transpose_pairs_ir(graph: ir.Graph) -> None:
             ir.convenience.replace_all_uses_with(
                 t2_out, new_src, replace_graph_outputs=True
             )
-            graph.remove([T1, t2_node])
+            graph.remove([T1, t2_node], safe=True)
             changed = True
             break
         if changed:
@@ -1671,7 +1671,7 @@ def remove_redundant_transpose_pairs_ir(graph: ir.Graph) -> None:
                 ir.convenience.replace_all_uses_with(
                     old_out, new_src, replace_graph_outputs=True
                 )
-                graph.remove([T1, T2])
+                graph.remove([T1, T2], safe=True)
                 changed = True
                 break
 
@@ -1716,7 +1716,7 @@ def remove_redundant_transpose_pairs_ir(graph: ir.Graph) -> None:
                         old_out, t1_in, replace_graph_outputs=True
                     )
                     # Remove only T2, not T1 (T1 still has other consumers)
-                    graph.remove(T2)
+                    graph.remove(T2, safe=True)
                     removed_any = True
                     break  # Restart the outer loop after modification
 
@@ -1844,7 +1844,7 @@ def remove_redundant_reshape_pairs_ir(graph: ir.Graph) -> None:
             ir.convenience.replace_all_uses_with(
                 old_out, new_src, replace_graph_outputs=True
             )
-            graph.remove([T1, T2])
+            graph.remove([T1, T2], safe=True)
             changed = True
             break
     return
@@ -1906,7 +1906,7 @@ def remove_identity_reshapes_ir(graph: ir.Graph) -> None:
             ir.convenience.replace_all_uses_with(
                 dst_val, data_val, replace_graph_outputs=True
             )
-            graph.remove(node)
+            graph.remove(node, safe=True)
             changed = True
             break
     return
@@ -2204,11 +2204,11 @@ def rewrite_mul_sigmoid_as_swish_ir(graph: ir.Graph) -> None:
             ir.convenience.replace_all_uses_with(
                 out_val, new_out, replace_graph_outputs=True
             )
-            graph.remove(node)
+            graph.remove(node, safe=True)
             if not _value_is_graph_output(
                 graph, sigmoid_out
             ) and not consumers_in_graph(graph, sigmoid_out):
-                graph.remove(sigmoid_node)
+                graph.remove(sigmoid_node, safe=True)
             changed = True
             break
 
@@ -2537,7 +2537,7 @@ def remove_orphan_transposes_ir(graph: ir.Graph) -> None:
                 "remove_orphan_transposes_ir removed:",
                 [n.name or "<unnamed>" for n in to_remove],
             )
-        graph.remove(to_remove)
+        graph.remove(to_remove, safe=True)
 
 
 # ---------------- Prune unused graph inputs (top graph only) ----------------

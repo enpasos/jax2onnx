@@ -16,6 +16,7 @@ from jax2onnx.plugins._utils import cast_param_like
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.flax.test_utils import linen_to_nnx
+from jax2onnx.plugins.jax.nn._builder_utils import floating_like
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     construct_and_call,
@@ -202,6 +203,7 @@ class ConvTransposePlugin(PrimitiveLeafPlugin):
         precision: Any = None,
         preferred_element_type: Any = None,
     ) -> ShapedArray:
+        floating_like(x, float64=False)
         x_spec = jax.ShapeDtypeStruct(x.shape, x.dtype)
         k_spec = jax.ShapeDtypeStruct(kernel.shape, kernel.dtype)
         b_spec = jax.ShapeDtypeStruct(bias.shape, bias.dtype)

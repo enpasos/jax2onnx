@@ -26,6 +26,7 @@ from jax2onnx.plugins._post_check_onnx_graph import expect_graph
 from jax2onnx.plugins._utils import inline_reshape_initializer
 from jax2onnx.plugins._complex_utils import cast_real_tensor
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
+from jax2onnx.plugins.jax.nn._builder_utils import floating_like
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     construct_and_call,
@@ -198,6 +199,7 @@ class ConvPlugin(PrimitiveLeafPlugin):
         bias: jax_core.AbstractValue,
         **params: Any,
     ) -> ShapedArray:
+        floating_like(x, float64=False)
         params = dict(params)
         params.pop("padding_mode", None)
         return _conv_shape(

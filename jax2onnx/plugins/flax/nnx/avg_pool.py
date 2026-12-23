@@ -402,7 +402,7 @@ class AvgPoolPlugin(PrimitiveLeafPlugin):
             count_include_pad: bool = True,
         ) -> Any:
             if orig_fn is not None and not lowers_as_onnx_pool(
-                inputs, window_shape, padding
+                inputs, window_shape, padding, float64=False
             ):
                 return orig_fn(
                     inputs,

@@ -13,7 +13,7 @@ def test_broadcast_preserves_stack_extent():
     model = repro.export_model()
 
     bcast_dims = repro.dims_for("bcast_out_0", model)
-    concat_dims = repro.dims_for("jnp_concat_out_0", model)
+    concat_dims = repro.dims_for("out_0", model)
     loop_dims = repro.dims_for("loop_out_0", model)
     override = repro.loop_axis_override()
 

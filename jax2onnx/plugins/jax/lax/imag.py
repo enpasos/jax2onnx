@@ -71,27 +71,8 @@ class ImagPlugin(PrimitiveLeafPlugin):
             _, imag_part = split_packed_real_imag(
                 ctx, packed, base_dtype, prefix="imag_split"
             )
-            output_name = getattr(out_spec, "name", None) or ctx.fresh_name("imag_out")
-            if getattr(imag_part, "name", None) != output_name:
-                result = cast(
-                    ir.Value, ctx.builder.Identity(imag_part, _outputs=[output_name])
-                )
-                result.type = ir.TensorType(base_dtype)
-                result.dtype = base_dtype
-                if getattr(imag_part, "shape", None) is not None:
-                    result.shape = imag_part.shape
-                _ensure_value_metadata(ctx, result)
-                ctx.bind_value_for_var(out_var, result)
-                out_spec.type = ir.TensorType(base_dtype)
-                out_spec.dtype = base_dtype
-                out_spec.shape = result.shape
-                return
             _ensure_value_metadata(ctx, imag_part)
             ctx.bind_value_for_var(out_var, imag_part)
-            out_spec.type = ir.TensorType(base_dtype)
-            out_spec.dtype = base_dtype
-            if getattr(imag_part, "shape", None) is not None:
-                out_spec.shape = imag_part.shape
             return
 
         output_name = getattr(out_spec, "name", None) or ctx.fresh_name("imag_out")

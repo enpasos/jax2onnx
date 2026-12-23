@@ -434,14 +434,14 @@ class PoolPlugin(PrimitiveLeafPlugin):
             strides: Optional[Sequence[int]],
             padding: object,
         ) -> Any:
+            reduce_key = PoolPlugin._reduce_fn_key(reduce_fn)
             if not isinstance(padding, str) or not lowers_as_onnx_pool(
-                inputs, window_shape, padding
+                inputs, window_shape, padding, float64=reduce_key != "add"
             ):
                 raise NotImplementedError(
                     "linen.pool is fused for one batch axis and padding='SAME' or "
                     "'VALID' only."
                 )
-            reduce_key = PoolPlugin._reduce_fn_key(reduce_fn)
             init_val = PoolPlugin._init_scalar(init)
             PoolPlugin._validate_init(reduce_key, init_val)
             actual_strides = PoolPlugin._normalize_stride(strides, window_shape)

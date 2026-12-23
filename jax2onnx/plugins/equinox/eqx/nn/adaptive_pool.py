@@ -22,6 +22,7 @@ from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.jax.lax._opset_utils import builder_reduce_with_axes
+from jax2onnx.plugins.jax.nn._builder_utils import floating_like
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -198,6 +199,7 @@ class AdaptivePoolPlugin(PrimitiveLeafPlugin):
     ) -> ShapedArray:
         if op not in _SUPPORTED_OPS:
             raise NotImplementedError(f"Unsupported adaptive pool op '{op}'.")
+        floating_like(x, float64=op != "avg")
 
         x_shape = tuple(x.shape)
         rank = len(x_shape)

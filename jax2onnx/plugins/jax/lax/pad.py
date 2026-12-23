@@ -26,6 +26,14 @@ def _flatten(seq: Iterable[int]) -> list[int]:
     return [int(v) for v in seq]
 
 
+def _pad_parts(x: jax.Array, value: jax.Array, **config: Any) -> jax.Array:
+    """Pad the real and the imaginary part of a complex array."""
+    return lax.complex(
+        lax.pad(lax.real(x), lax.real(value), **config),
+        lax.pad(lax.imag(x), lax.imag(value), **config),
+    )
+
+
 def _pad_between_entries(
     x: jax.Array, value: jax.Array, *, padding_config: tuple[tuple[int, int, int], ...]
 ) -> jax.Array:
@@ -181,6 +189,12 @@ class PadPlugin(PrimitiveLeafPlugin):
         padding_config = eqn.params.get("padding_config")
         if padding_config is None:
             raise ValueError("padding_config parameter is required for lax.pad")
+
+        if jnp.issubdtype(data_var.aval.dtype, jnp.complexfloating):
+            lower_decomposition(
+                ctx, eqn, _pad_parts, padding_config=tuple(padding_config)
+            )
+            return
 
         if any(interior != 0 for (_, _, interior) in padding_config):
             lower_decomposition(

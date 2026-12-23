@@ -113,7 +113,7 @@ def test_custom_output_names_delegate_to_onnx_ir_rename_helper(monkeypatch):
         return_mode="ir",
     )
 
-    assert calls == [swapped_names]
+    assert calls[-1] == swapped_names
     assert [value.name for value in ir_model.graph.outputs] == swapped_names
 
 

@@ -341,7 +341,7 @@ def _quantize_next_to_convolution(quantize: ir.Node) -> None:
             return
         if definition not in late_parameters:
             late_parameters.append(definition)
-    graph.remove(late_parameters)
+    graph.remove(late_parameters)  # They keep their users and return below.
     codes = ir.Value(
         name=f"{value.name}_codes", type=quantize.outputs[0].type, shape=value.shape
     )

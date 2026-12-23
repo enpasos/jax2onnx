@@ -258,7 +258,7 @@ class JnpPadPlugin(PrimitiveLeafPlugin):
 
                 arr = jnp.asarray(array)
                 rank = len(tuple(arr.shape))
-                if rank == 0:
+                if rank == 0 or jnp.issubdtype(arr.dtype, jnp.complexfloating):
                     return orig(array, pad_width, mode=mode, **kwargs)
 
                 try:

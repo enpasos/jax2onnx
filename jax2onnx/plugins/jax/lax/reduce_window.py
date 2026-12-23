@@ -2,80 +2,32 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
+from collections.abc import Callable
+from typing import Any
 
 import jax
 from jax import lax
 import jax.numpy as jnp
 import numpy as np
 
+from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
+from jax2onnx.plugins.jax.lax._reducers import (
+    MONOIDS,
+    array_reducer,
+    identity,
+    monoid_name,
+    starts_with_identity,
+)
 from jax2onnx.plugins.jax.lax._window_layout import lower_window_extreme
+from jax2onnx.plugins.jax.lax._windows import fold_windows
 from jax2onnx.plugins.jax.lax.reduce_window_sum import ReduceWindowSumPlugin
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
 )
-
-
-def _canonical_reducer_name(name: str | None) -> str | None:
-    if name is None:
-        return None
-
-    base = name.split(".")[-1]
-    alias_map = {
-        "maximum": "max",
-        "minimum": "min",
-        "logical_and": "and",
-        "logical_or": "or",
-        "logical_xor": "xor",
-    }
-    return alias_map.get(base, base)
-
-
-def _extract_reducer_primitive_name(jaxpr_obj: Any) -> str | None:
-    jaxpr = getattr(jaxpr_obj, "jaxpr", jaxpr_obj)
-    eqns = tuple(getattr(jaxpr, "eqns", ()) or ())
-    outvars = tuple(getattr(jaxpr, "outvars", ()) or ())
-    if len(eqns) != 1 or len(outvars) != 1:
-        return None
-    inner_eqn = eqns[0]
-    inner_outvars = tuple(getattr(inner_eqn, "outvars", ()) or ())
-    if len(inner_outvars) != 1 or inner_outvars[0] != outvars[0]:
-        return None
-    primitive = getattr(inner_eqn, "primitive", None)
-    return _canonical_reducer_name(getattr(primitive, "name", None))
-
-
-def _extract_scalar_literal(invar: Any) -> np.ndarray | None:
-    if hasattr(invar, "val"):
-        value = np.asarray(getattr(invar, "val"))
-        if value.ndim == 0:
-            return cast(np.ndarray, value)
-    return None
-
-
-def _is_identity_init(
-    reducer: str, init_arr: np.ndarray[Any, np.dtype[Any]], dtype: np.dtype[Any]
-) -> bool:
-    val: Any = init_arr.item()
-    if reducer == "add":
-        return bool(np.asarray(val == 0))
-    # NumPy does not rank the bfloat16 extension type under np.floating.
-    if reducer == "max":
-        if jnp.issubdtype(dtype, jnp.floating):
-            return bool(np.isneginf(val))
-        if np.issubdtype(dtype, np.integer):
-            return int(val) == np.iinfo(dtype).min
-        return dtype == np.bool_ and not val
-    if reducer == "min":
-        if jnp.issubdtype(dtype, jnp.floating):
-            return bool(np.isposinf(val))
-        if np.issubdtype(dtype, np.integer):
-            return int(val) == np.iinfo(dtype).max
-        return dtype == np.bool_ and bool(val)
-    return False
 
 
 @register_native_primitive(
@@ -157,53 +109,58 @@ def _is_identity_init(
             ),
             "run_only_f32_variant": True,
         },
+        {
+            "testcase": "reduce_window_with_start_value",
+            "callable": lambda x: lax.reduce_window(
+                x, 2.0, lax.add, (1, 2), (1, 2), "VALID"
+            ),
+            "input_shapes": [(3, 8)],
+            "run_only_f32_variant": True,
+        },
+        {
+            "testcase": "reduce_window_with_own_function",
+            "callable": lambda x: lax.reduce_window(
+                x, -np.inf, jnp.logaddexp, (1, 3), (1, 2), "SAME"
+            ),
+            "input_shapes": [("B", 8)],
+            "post_check_onnx_graph": EG(["Loop"], symbols={"B": None}),
+        },
     ],
 )
 class ReduceWindowPlugin(PrimitiveLeafPlugin):
-    """Lower `lax.reduce_window` for `add`, `max`, and `min` reducers."""
+    """Lower ``lax.reduce_window`` to pooling operators or to a loop."""
 
-    def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
-        params = getattr(eqn, "params", {})
-        reducer_name = _extract_reducer_primitive_name(params.get("jaxpr"))
+    def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
+        geometry = {
+            name: tuple(eqn.params[name])
+            for name in (
+                "window_dimensions",
+                "window_strides",
+                "padding",
+                "base_dilation",
+                "window_dilation",
+            )
+        }
+        name = monoid_name(eqn)
         if eqn.invars[0].aval.dtype == np.bool_:
-            reducer_name = {"or": "max", "and": "min"}.get(
-                str(reducer_name), reducer_name
+            name = {"or": "max", "and": "min"}.get(str(name), name)
+        if name not in {"add", "max", "min"}:
+            lower_decomposition(
+                ctx, eqn, fold_windows, reducer=array_reducer(eqn), **geometry
             )
-        if reducer_name not in {"add", "max", "min"}:
-            raise NotImplementedError(
-                "reduce_window currently supports reducer jaxpr primitives: add/max/min"
-            )
-
-        consts = tuple(params.get("consts", ()) or ())
-        if consts:
-            raise NotImplementedError(
-                "reduce_window with captured reducer constants is not yet supported"
-            )
-
-        if len(eqn.invars) < 2:
-            raise ValueError("reduce_window expects operand and init value inputs")
-        init_lit = _extract_scalar_literal(eqn.invars[1])
-        if init_lit is None:
-            raise NotImplementedError(
-                "reduce_window currently requires a scalar literal init value"
-            )
-
-        operand_var = eqn.invars[0]
-        aval_dtype = getattr(getattr(operand_var, "aval", None), "dtype", None)
-        if aval_dtype is None:
-            raise TypeError("reduce_window operand dtype is unknown")
-        np_dtype = np.dtype(aval_dtype)
-
-        if not _is_identity_init(reducer_name, init_lit, np_dtype):
-            raise NotImplementedError(
-                f"reduce_window with reducer='{reducer_name}' currently requires its identity init value"
-            )
-
-        if reducer_name == "add":
+        elif not starts_with_identity(name, eqn):
+            lower_decomposition(ctx, eqn, _reduce_windows, name=name, **geometry)
+        elif name == "add":
             # Reuse the already-featured Conv/LpPool reduce_window_sum lowering.
             ReduceWindowSumPlugin().lower(ctx, eqn)
-            return
+        else:
+            lower_window_extreme(ctx, eqn, minimum=name == "min", name="reduce_window")
 
-        lower_window_extreme(
-            ctx, eqn, minimum=reducer_name == "min", name="reduce_window"
-        )
+
+def _reduce_windows(
+    x: jax.Array, start: jax.Array, *, name: str, **geometry: Any
+) -> jax.Array:
+    """Reduce the windows, then combine every result with ``start``."""
+    combine: Callable[[Any, Any], jax.Array] = MONOIDS[name]
+    result = lax.reduce_window(x, identity(name, x.dtype), combine, **geometry)
+    return combine(result, start)

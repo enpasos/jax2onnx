@@ -28,6 +28,7 @@ from jax2onnx.converter.typing_support import (
 )
 from jax2onnx._compat.jax import JaxprEqn, Primitive, ShapedArray
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins.jax.nn._builder_utils import floating_like
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     construct_and_call,
@@ -1614,6 +1615,7 @@ class ConvPlugin(PrimitiveLeafPlugin):
     ) -> ShapedArray:
         # Compute shapes using ONLY lax.* — never call (patched) nnx.Conv.__call__ here.
         # Calling the original would re-enter prim.bind and recurse.
+        floating_like(x, float64=False)
         x_shape = tuple(x.shape)
         k_shape = tuple(kernel.shape)
         x_dtype = getattr(x, "dtype", jnp.float32)

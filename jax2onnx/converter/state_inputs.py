@@ -21,6 +21,7 @@ import numpy as np
 import onnx_ir as ir
 
 from jax2onnx._compat.jax import Tracer
+from jax2onnx.plugins.flax._module_state import watch_callable
 
 RESERVED_METADATA_PREFIX: Final[str] = "pkg.jax2onnx."
 _NAME_PATTERN: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -187,6 +188,7 @@ class StateInputs:
             for position in positions:
                 leaves[position] = args[self._data_input_count + index]
         fn = jax.tree_util.tree_unflatten(self._treedef, leaves)
+        watch_callable(fn)
         return fn(*self._assemble(args[: self._data_input_count]), **kwargs)
 
     def reject_captured(self, array: object) -> None:

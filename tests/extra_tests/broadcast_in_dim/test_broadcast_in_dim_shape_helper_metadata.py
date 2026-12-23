@@ -42,15 +42,16 @@ def test_symbolic_nested_group_norm_shape_helpers_serialize_as_int64(
         return_mode="ir",
     )
 
+    def name_in_scope(value: ir.Value) -> str:
+        return (value.name or "").rsplit("/", 1)[-1]
+
     helper_values = [
         value
         for node in model.graph
         for value in node.outputs
-        if any(
-            (value.name or "").startswith(prefix) for prefix in _SHAPE_HELPER_PREFIXES
-        )
+        if name_in_scope(value).startswith(tuple(_SHAPE_HELPER_PREFIXES))
     ]
-    helper_names = {value.name or "" for value in helper_values}
+    helper_names = {name_in_scope(value) for value in helper_values}
     for required_prefix in (
         "bcast_src_shape",
         "bcast_dim_dyn",

@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+import operator
 from typing import Any, ClassVar, Final, TypeAlias, cast
 
 import jax
-from jax import lax
 from jax2onnx._compat.jax import (
     AbstractValue,
     JaxprEqn,
     ShapedArray,
     Tracer,
     batching,
+    tile_primitive,
 )
 import jax.numpy as jnp
 import numpy as np
@@ -27,6 +28,7 @@ from jax2onnx.converter.typing_support import (
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax._autodiff_utils import (
     register_allowlisted_original_rule_forwarding,
+    register_jvp_via_jax_jvp,
 )
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
@@ -336,19 +338,22 @@ class JnpTilePlugin(PrimitiveLeafPlugin):
             setattr(cls._PRIM, storage_slot, orig)
 
             def _patched(a: ArrayLike, reps: ArrayLike) -> jax.Array:
-                if isinstance(reps, jax.Array) and not isinstance(reps, Tracer):
+                a = jnp.asarray(a)
+                if isinstance(reps, Tracer):
+                    return cls._PRIM.bind(a, reps)
+                if isinstance(reps, jax.Array):
                     reps = np.asarray(reps)
-                if isinstance(reps, np.ndarray):
-                    if reps.ndim == 0:
-                        return cls._PRIM.bind(a, reps=(int(reps),))
-                    if reps.ndim == 1:
-                        return cls._PRIM.bind(a, reps=tuple(int(x) for x in reps))
-                    raise ValueError("tile repeats array must be 0- or 1-D")
-                if isinstance(reps, (int, np.integer)):
-                    return cls._PRIM.bind(a, reps=(int(reps),))
-                if isinstance(reps, (tuple, list)):
-                    return cls._PRIM.bind(a, reps=tuple(reps))
-                return cls._PRIM.bind(a, reps)
+                try:
+                    repeats = tuple(cast(Any, reps))
+                except TypeError:
+                    repeats = (reps,)
+                # Both have one entry per axis, as in JAX's own primitive.
+                repeats = (1,) * (a.ndim - len(repeats)) + tuple(
+                    count if is_dim_expr(count) else operator.index(cast(Any, count))
+                    for count in repeats
+                )
+                a = a.reshape((1,) * (len(repeats) - a.ndim) + a.shape)
+                return cls._PRIM.bind(a, reps=repeats)
 
             return _patched
 
@@ -506,7 +511,7 @@ class JnpTilePlugin(PrimitiveLeafPlugin):
 
 # Forwarded AD for jnp.tile can emit raw lax primitive "tile" equations.
 # Reuse this lowering for both names until a dedicated lax.tile plugin exists.
-PLUGIN_REGISTRY.setdefault(lax.tile_p.name, PLUGIN_REGISTRY[JnpTilePlugin._PRIM.name])
+PLUGIN_REGISTRY.setdefault("tile", PLUGIN_REGISTRY[JnpTilePlugin._PRIM.name])
 
 
 @JnpTilePlugin._PRIM.def_impl
@@ -575,8 +580,11 @@ def _tile_batch_rule(
 batching.primitive_batchers[JnpTilePlugin._PRIM] = _tile_batch_rule
 
 
-register_allowlisted_original_rule_forwarding(
-    orig_prim=lax.tile_p,
-    new_prim=JnpTilePlugin._PRIM,
-    forward_batching=False,
-)
+if tile_primitive is None:
+    register_jvp_via_jax_jvp(JnpTilePlugin._PRIM, _tile_impl)
+else:
+    register_allowlisted_original_rule_forwarding(
+        orig_prim=tile_primitive,
+        new_prim=JnpTilePlugin._PRIM,
+        forward_batching=False,
+    )

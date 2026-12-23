@@ -22,6 +22,7 @@ from jax2onnx.plugins.plugin_system import (
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.jax.nn._builder_utils import (
+    floating_like,
     lower_unary_elementwise,
 )
 
@@ -110,7 +111,7 @@ class EluPlugin(PrimitiveLeafPlugin):
     @staticmethod
     def abstract_eval(x: AbstractValue, alpha: float = 1.0) -> ShapedArray:
         del alpha
-        return ShapedArray(x.shape, x.dtype)
+        return floating_like(x, float64=False)
 
     # ---------- lowering (IR) ----------
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:

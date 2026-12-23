@@ -10,7 +10,7 @@ the target machine.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from functools import lru_cache
 from typing import NamedTuple
 
@@ -51,7 +51,7 @@ class _Operator(NamedTuple):
 
 def _side(
     parameters: Sequence[OpSchema.FormalParameter],
-    constraints: frozenset[str],
+    constraints: Mapping[str, frozenset[str]],
     fewest: int,
     most: int,
 ) -> _Side:
@@ -60,7 +60,10 @@ def _side(
             _Parameter(
                 name=parameter.name,
                 type_name=parameter.type_str,
-                types=frozenset(parameter.types),
+                # Reading the property ``types`` fails in ONNX 1.20.
+                types=constraints.get(
+                    parameter.type_str, frozenset({parameter.type_str})
+                ),
                 shares_type=parameter.type_str in constraints
                 and (
                     parameter.option is not _Option.Variadic or parameter.is_homogeneous
@@ -81,7 +84,10 @@ def _operator(op_type: str, opset: int) -> _Operator | None:
         )
     except SchemaError:
         return None
-    constraints = frozenset(item.type_param_str for item in schema.type_constraints)
+    constraints = {
+        item.type_param_str: frozenset(item.allowed_type_strs)
+        for item in schema.type_constraints
+    }
     return _Operator(
         inputs=_side(schema.inputs, constraints, schema.min_input, schema.max_input),
         outputs=_side(

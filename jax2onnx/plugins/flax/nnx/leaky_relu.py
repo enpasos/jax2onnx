@@ -21,6 +21,7 @@ from jax2onnx.plugins.plugin_system import (
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph
 from jax2onnx.plugins.jax.nn._builder_utils import (
+    floating_like,
     lower_unary_elementwise,
 )
 
@@ -116,7 +117,7 @@ class LeakyReluPlugin(PrimitiveLeafPlugin):
     @staticmethod
     def abstract_eval(x: AbstractValue, negative_slope: float = 0.01) -> ShapedArray:
         del negative_slope
-        return ShapedArray(x.shape, x.dtype)
+        return floating_like(x, float64=False)
 
     # ---------- lowering (IR) ----------
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:

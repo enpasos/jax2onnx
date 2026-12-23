@@ -363,6 +363,7 @@ class CondPlugin(PrimitiveLeafPlugin):
                 capture, tuple(getattr(getattr(inner_var, "aval", None), "shape", ()))
             )
             _ensure_value_metadata(branch_ctx, capture)
+            branch_ctx.name_capture(capture, outer_val, ctx)
             branch_ctx.bind_value_for_var(inner_var, capture)
             branch_inputs.append(capture)
 

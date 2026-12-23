@@ -786,7 +786,7 @@ class ScanPlugin(PrimitiveLeafPlugin):
 
         # Sharing a dim_param asserts equal lengths and can make ORT reuse
         # incompatible buffers. Only outputs of the same scan share a trip axis.
-        trip_axis = ctx.fresh_name("dynamic_scan_length")
+        trip_axis = ctx.fresh_dim_name("dynamic_scan_length")
         for idx, var in enumerate(eqn.outvars):
             out_idx = output_indices[idx]
             val = node_outputs[out_idx]
@@ -860,15 +860,16 @@ class ScanPlugin(PrimitiveLeafPlugin):
 
         loop_ctx.bind_captured_arrays(jaxpr.constvars, closed_jaxpr.consts)
 
-        iter_in, cond_in = create_loop_header_inputs(
-            loop_ctx,
-            prefix="scan_loop",
-        )
+        iter_in, cond_in = create_loop_header_inputs(loop_ctx)
 
         state_inputs: list[ir.Value] = []
         for idx, var in enumerate(jaxpr.invars):
             state_input = loop_ctx.add_input_for_invar(var, idx + 2)
-            if idx < num_consts:
+            if idx >= num_consts:
+                state_input.name = loop_ctx.fresh_name("carry")
+            else:
+                outer = ctx.require_value_for_var(eqn.invars[idx])
+                loop_ctx.name_capture(state_input, outer, ctx)
                 target_enum = _dtype_enum_for_var(var)
                 casted = _maybe_cast_value(loop_ctx, state_input, target_enum)
                 if casted is not state_input:
@@ -1245,15 +1246,16 @@ class ScanPlugin(PrimitiveLeafPlugin):
 
         loop_ctx.bind_captured_arrays(jaxpr.constvars, closed_jaxpr.consts)
 
-        iter_in, cond_in = create_loop_header_inputs(
-            loop_ctx,
-            prefix="scan_loop",
-        )
+        iter_in, cond_in = create_loop_header_inputs(loop_ctx)
 
         state_inputs: list[ir.Value] = []
         for idx, var in enumerate(jaxpr.invars[: num_consts + num_carry]):
             state_input = loop_ctx.add_input_for_invar(var, idx + 2)
-            if idx < num_consts:
+            if idx >= num_consts:
+                state_input.name = loop_ctx.fresh_name("carry")
+            else:
+                outer = ctx.require_value_for_var(eqn.invars[idx])
+                loop_ctx.name_capture(state_input, outer, ctx)
                 target_enum = _dtype_enum_for_var(var)
                 casted = _maybe_cast_value(loop_ctx, state_input, target_enum)
                 if casted is not state_input:
@@ -1285,7 +1287,7 @@ class ScanPlugin(PrimitiveLeafPlugin):
             seq_state = clone_input_for_subgraph(
                 loop_ctx,
                 outer_seq_val,
-                name_hint="scan_seq_state",
+                name_hint="xs",
             )
             sequence_states.append(seq_state)
 
@@ -1311,7 +1313,7 @@ class ScanPlugin(PrimitiveLeafPlugin):
                 seq_state,
                 gather_index,
                 axis=0,
-                _outputs=[loop_ctx.fresh_name("GatherScanInput")],
+                _outputs=[loop_ctx.fresh_name("x")],
             )
             # Gather preserves its sequence's actual data dtype. In particular,
             # half inputs retain their source dtype.

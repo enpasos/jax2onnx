@@ -149,6 +149,23 @@ def calculate_index_shape(gir_instr: GirInstruction) -> tuple[list[Any], list[in
     return index_shape, index_index
 
 
+def copy_instruction(instruction: GirInstruction) -> GirInstruction:
+    """Copy an instruction with its nested dictionaries and lists.
+
+    Symbolic sizes are shared. Their copies would belong to another symbolic scope,
+    and JAX does not combine sizes of different scopes.
+    """
+
+    def copy_entry(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {key: copy_entry(entry) for key, entry in value.items()}
+        if isinstance(value, list):
+            return [copy_entry(entry) for entry in value]
+        return value.copy() if isinstance(value, np.ndarray) else value
+
+    return {key: copy_entry(entry) for key, entry in instruction.items()}
+
+
 def is_gather_nop(gir_instr: GirInstruction) -> bool:
     assert gir_instr["op"] == "general_gather"
     return all(
@@ -175,6 +192,7 @@ __all__ = [
     "GirInstruction",
     "calculate_index_shape",
     "check_uniform_start_index",
+    "copy_instruction",
     "get_gir_input_shape",
     "get_gir_output_shape",
     "index_expand_range_gir",

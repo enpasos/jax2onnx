@@ -40,6 +40,11 @@ import onnx_ir as ir
 
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec, apply_patches
 from jax2onnx.plugins._function_keys import snapshot_static_value, static_value_key
+from jax2onnx.plugins.flax._module_state import (
+    trace_module_state,
+    watch_callable,
+    watch_module_state,
+)
 from jax2onnx.plugins.jax._autodiff_utils import backfill_missing_transpose_rules
 from jax2onnx._compat.jax import (
     NOT_MAPPED,
@@ -55,7 +60,9 @@ from jax2onnx._compat.jax import (
     explicit_x64_dtypes,
 )
 from jax2onnx.converter.function_scope import FunctionScope, FunctionKey
+from jax2onnx.converter.name_scopes import inside_module, module_call_scopes
 from jax2onnx.converter.optimizer_graph_utils import consumers_in_graph
+from jax2onnx.converter.source_names import active_source_names
 from jax2onnx.converter.lowering_dispatch import (
     lower_jaxpr_with_plugins,
 )
@@ -112,6 +119,22 @@ INSTANCE_MAP2: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictiona
 _INSTANCE_KEYS: dict[int, tuple[weakref.ReferenceType[Any], int]] = {}
 _NEXT_INSTANCE_KEY: Iterator[int] = itertools.count(1)
 
+# Instances that the current export calls. Their bodies are traced later, when a
+# module that the exported function creates itself would no longer exist.
+_CALLED_INSTANCES: ContextVar[list[object] | None] = ContextVar(
+    "_CALLED_INSTANCES", default=None
+)
+
+
+@contextmanager
+def keep_called_instances() -> Iterator[None]:
+    """Keep the instances of ``@onnx_function`` classes until an export ends."""
+    token = _CALLED_INSTANCES.set([])
+    try:
+        yield
+    finally:
+        _CALLED_INSTANCES.reset(token)
+
 
 def _instance_key(instance: object) -> int:
     """Register ``instance`` and return a key that no other object receives.
@@ -134,6 +157,9 @@ def _instance_key(instance: object) -> int:
 
     _INSTANCE_KEYS[address] = (weakref.ref(instance, _forget), key)
     INSTANCE_MAP2[key] = instance
+    called = _CALLED_INSTANCES.get()
+    if called is not None:
+        called.append(instance)
     return key
 
 
@@ -375,6 +401,25 @@ def _pack_function_arguments(
     return tuple(operands), params
 
 
+def _positional_names(function: Callable[..., object], count: int) -> list[str]:
+    """Names of the first ``count`` positional parameters of ``function``."""
+    try:
+        parameters = list(inspect.signature(function).parameters.values())
+    except (TypeError, ValueError):
+        parameters = []
+    names: list[str] = []
+    for index in range(count):
+        position = min(index, len(parameters) - 1)
+        parameter = parameters[position] if parameters else None
+        if parameter is None or parameter.kind is inspect.Parameter.KEYWORD_ONLY:
+            names.append(f"in_{index}")
+        elif parameter.kind is inspect.Parameter.VAR_POSITIONAL:
+            names.append(f"{parameter.name}_{index - position}")
+        else:
+            names.append(parameter.name)
+    return names
+
+
 def _unpack_function_arguments(
     operands: Sequence[_Operand], params: Mapping[str, object]
 ) -> tuple[tuple[_Operand, ...], dict[str, object]]:
@@ -563,6 +608,21 @@ def _extract_ir_ctx(converter: Any) -> Any | None:
     return None
 
 
+def leaf_plugin_classes() -> list[type[PrimitiveLeafPlugin]]:
+    """The classes of the leaf plugins, each of them once.
+
+    A plugin can handle several primitives. Applying its patches twice would make
+    the first patch the original function of the second one.
+    """
+    return list(
+        dict.fromkeys(
+            type(plugin)
+            for plugin in PLUGIN_REGISTRY.values()
+            if isinstance(plugin, PrimitiveLeafPlugin)
+        )
+    )
+
+
 @contextmanager
 def _activate_full_plugin_worlds_for_body() -> Iterator[None]:
     """
@@ -577,21 +637,18 @@ def _activate_full_plugin_worlds_for_body() -> Iterator[None]:
         stack.enter_context(apply_monkey_patches())
         # Leaf plugins' binding_specs (e.g., nnx/jnp/lax rewrites)
         leaf_prims: list[Primitive] = []
-        for plugin in PLUGIN_REGISTRY.values():
+        for cls in leaf_plugin_classes():
             try:
-                if not isinstance(plugin, PrimitiveLeafPlugin):
-                    continue
-                cls = plugin.__class__
                 stack.enter_context(cls.plugin_binding())
                 prim = getattr(cls, "_PRIM", None)
                 if isinstance(prim, Primitive):
                     leaf_prims.append(prim)
             except Exception:
                 # Best-effort; a non-leaf or misconfigured plugin should not crash nested tracing
-                logger.debug(
-                    "Skipping leaf binding for %r", plugin.__class__, exc_info=True
-                )
+                logger.debug("Skipping leaf binding for %r", cls, exc_info=True)
         backfill_missing_transpose_rules(leaf_prims)
+        # Last, so that the scopes surround the patched calls.
+        stack.enter_context(module_call_scopes())
         yield
 
 
@@ -732,7 +789,8 @@ class FunctionPlugin(PrimitivePlugin):
                 operand_args, kwargs
             )
             call_kwargs.pop("instance_key", None)
-            with _restore_function_trace_context(trace_context):
+            with _restore_function_trace_context(trace_context), watch_module_state():
+                watch_callable(orig_fn)
                 return orig_fn(*positional_args, **call_kwargs)
 
         # Formal values already have source types. Abstract input preparation
@@ -990,7 +1048,9 @@ class FunctionPlugin(PrimitivePlugin):
             with _restore_function_trace_context(trace_context):
                 definition = self._build_function(ctx, callee, eqn, captures)
             registry.put(key, definition)
-        self._emit_function_call(ctx, eqn, definition, captures)
+        self._emit_function_call(
+            ctx, eqn, definition, captures, call_name=ctx.module_name(callee)
+        )
 
     def _resolve_lowering_callee(
         self, params: dict[str, object]
@@ -1173,8 +1233,12 @@ class FunctionPlugin(PrimitivePlugin):
                 (capture.name, argument)
                 for capture, argument in zip(captures.dynamic, arguments[base_count:])
             )
+            watch_callable(callee)
             with _restore_function_trace_context(trace_context):
                 return callee(*arguments[:base_count], **kwargs)
+
+        names = active_source_names()
+        path = None if names is None else names.path(callee)
 
         # Imported here because _physicalize imports this module.
         from jax2onnx.plugins.jax.random._physicalize import physicalize_closed_jaxpr
@@ -1182,9 +1246,15 @@ class FunctionPlugin(PrimitivePlugin):
         active = _IN_FUNCTION_BUILD.get()
         token = _IN_FUNCTION_BUILD.set(active | {self.name})
         try:
-            with _activate_full_plugin_worlds_for_body(), jax.enable_x64(True):
-                closed = jax.make_jaxpr(wrapped)(
-                    *base_specs, *(capture.spec for capture in captures.dynamic)
+            with (
+                _activate_full_plugin_worlds_for_body(),
+                inside_module(path or ""),
+                jax.enable_x64(True),
+            ):
+                closed, _ = trace_module_state(
+                    wrapped,
+                    *base_specs,
+                    *(capture.spec for capture in captures.dynamic),
                 )
                 # Typed PRNG keys travel as their key data, as in the outer JAXPR.
                 return physicalize_closed_jaxpr(closed)
@@ -1220,9 +1290,14 @@ class FunctionPlugin(PrimitivePlugin):
     ) -> ir.Function:
         name, domain = self._allocate_friendly_name(ctx)
         scope = FunctionScope(ctx, name=name, domain=domain)
+        scope.ctx.enter_module(callee)
         parent_values = [ctx.require_value_for_var(var) for var in eqn.invars]
         child_values = scope.begin(
-            parent_values + [capture.value for capture in captures.dynamic]
+            parent_values + [capture.value for capture in captures.dynamic],
+            [
+                *_positional_names(callee, len(parent_values)),
+                *(capture.name for capture in captures.dynamic),
+            ],
         )
         child_captures = child_values[len(parent_values) :]
         scope.ctx._call_param_value_by_name.update(
@@ -1254,6 +1329,8 @@ class FunctionPlugin(PrimitivePlugin):
         eqn: JaxprEqn,
         definition: ir.Function,
         captures: FunctionCaptures,
+        *,
+        call_name: str | None,
     ) -> None:
         inputs = [ctx.require_value_for_var(var) for var in eqn.invars]
         inputs.extend(capture.value for capture in captures.dynamic)
@@ -1269,11 +1346,7 @@ class FunctionPlugin(PrimitivePlugin):
                     ),
                 )
         outputs = [ctx.allocate_value_for_var(var) for var in eqn.outvars]
-        builder = ctx.builder
-        # Builder names have a numeric suffix starting at zero; calls historically start at one.
-        base, _, suffix = builder.fresh_name(definition.name).rpartition("_")
-        call_name = f"{base}_{int(suffix) + 1}"
-        builder.op_multi_out(
+        ctx.builder.op_multi_out(
             definition.name,
             inputs,
             outputs=outputs,

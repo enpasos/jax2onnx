@@ -157,7 +157,7 @@ def metadata_ok(model: Optional[onnx.ModelProto] = None) -> bool:
         model = export_model()
     vi_map = _value_info_map(model)
     bcast_dims = _dims_for("bcast_out_0", vi_map)
-    concat_dims = _dims_for("jnp_concat_out_0", vi_map)
+    concat_dims = _dims_for("out_0", vi_map)
     loop_dims = _dims_for("loop_out_0", vi_map)
     override = loop_axis_override()
 

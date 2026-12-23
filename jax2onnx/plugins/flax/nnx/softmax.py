@@ -22,6 +22,7 @@ from jax2onnx.plugins.plugin_system import (
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.jax.nn._builder_utils import (
+    floating_like,
     lower_unary_elementwise,
 )
 
@@ -65,7 +66,7 @@ class SoftmaxPlugin(PrimitiveLeafPlugin):
     def abstract_eval(x: AbstractValue, axis: int = -1) -> ShapedArray:
         del axis
         # Output has same shape/dtype as input
-        return ShapedArray(x.shape, x.dtype)
+        return floating_like(x)
 
     # ---------- lowering (IR) ----------
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:

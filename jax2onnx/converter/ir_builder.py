@@ -7,7 +7,7 @@ import importlib.metadata
 import os
 import tomllib
 import traceback
-from collections.abc import Mapping, MutableSequence, Sequence
+from collections.abc import Callable, Mapping, MutableSequence, Sequence
 from pathlib import Path
 from typing import (
     Any,
@@ -82,6 +82,10 @@ _STACKTRACE_IGNORE_PATTERNS: Final[tuple[str, ...]] = (
 class _DynamicTapeBuilder(Tape):
     """Preserve ``builder.Op(...)`` syntax on top of the public Tape API."""
 
+    def __init__(self, graph: ir.Graph, node_name: Callable[[str], str]) -> None:
+        super().__init__(graph)
+        self._node_name = node_name
+
     def __getattr__(self, op_type: str) -> Any:
         return lambda *args, **kwargs: self._make_node(op_type, args, kwargs)
 
@@ -116,6 +120,7 @@ class _DynamicTapeBuilder(Tape):
                 attributes=kwargs,
                 domain=domain,
                 version=version,
+                name=self._node_name(op_type),
             )
             if output_names is not None:
                 value.name = output_names[0]
@@ -128,6 +133,7 @@ class _DynamicTapeBuilder(Tape):
             domain=domain,
             version=version,
             num_outputs=num_outputs,
+            name=self._node_name(op_type),
         )
         if output_names is not None:
             for value, name in zip(values, output_names):
@@ -303,7 +309,7 @@ class IRBuilder:
         self._outputs: MutableSequence[ir.Value] = graph.outputs
         self._nodes: ir.Graph = graph
         self._initializers = _InitializerList(graph)
-        self._tape_builder = _DynamicTapeBuilder(graph)
+        self._tape_builder = _DynamicTapeBuilder(graph, self.fresh_name)
         self.used_opsets: set[tuple[str, int | None]] = self._tape_builder.used_opsets
 
         # Intermediate ValueInfo entries (propagated to ir.Graph)
@@ -313,7 +319,8 @@ class IRBuilder:
             tuple[ir.Value, tuple[int, ...]], ir.Value
         ] = {}
         self._counters: dict[str, int] = {}
-        self._name_prefix: str = ""
+        self._names: set[str] = set()
+        self._name_scope: str = ""
         # optional: symbolic dim origins used by some plugins
         self._sym_origin: dict[str, SymbolicDimOrigin] = {}
         self._stacktrace_metadata_enabled: bool = enable_stacktrace_metadata
@@ -413,12 +420,37 @@ class IRBuilder:
         self._stacktrace_detail = mode
 
     # ---------- naming ----------
+    def set_name_scope(self, scope: str) -> None:
+        """Put ``scope``, such as ``layers.0``, in front of every new name."""
+        self._name_scope = scope
+
     def fresh_name(self, base: str) -> str:
-        if self._name_prefix:
-            base = f"{self._name_prefix}/{base}"
-        i = self._counters.get(base, 0)
-        self._counters[base] = i + 1
-        return f"{base}_{i}"
+        """Return an unused name: the scope, ``base`` and a counter."""
+        if self._name_scope:
+            # A base that contains the name of a value brings the scope of that value.
+            base = f"{self._name_scope}/{base.rstrip('/').rsplit('/', 1)[-1]}"
+        separator = "" if base.endswith(("_", "/")) else "_"
+        count = self._counters.get(base, 0)
+        while (name := f"{base}{separator}{count}") in self._names:
+            count += 1
+        self._counters[base] = count + 1
+        self._names.add(name)
+        return name
+
+    def scoped_name(self, name: str) -> str:
+        """Return ``name`` in the current scope, with a counter only if needed."""
+        return self.reserve_name(
+            f"{self._name_scope}/{name}" if self._name_scope else name
+        )
+
+    def reserve_name(self, name: str) -> str:
+        """Return ``name`` itself, or with a counter if this graph already uses it."""
+        unused, count = name, 0
+        while unused in self._names:
+            count += 1
+            unused = f"{name}_{count}"
+        self._names.add(unused)
+        return unused
 
     # ---------- values ----------
     def _make_value(
@@ -728,7 +760,7 @@ class IRBuilder:
             overload=overload,
             version=version,
             graph=graph,
-            name=name,
+            name=name or self.fresh_name(op_type),
             doc_string=doc_string,
             metadata_props=metadata_props,
             output=output,
@@ -763,7 +795,7 @@ class IRBuilder:
             overload=overload,
             version=version,
             graph=graph,
-            name=name,
+            name=name or self.fresh_name(op_type),
             doc_string=doc_string,
             metadata_props=metadata_props,
         )
