@@ -584,6 +584,8 @@ class BroadcastInDimPlugin(PrimitiveLeafPlugin):
                 name_hint="bcast_reshape_out",
                 dtype=x_val.dtype,
                 shape=dims,
+                # Without allowzero, a size of 0 would copy the size of the input.
+                attributes={"allowzero": 1} if 0 in op_shape else None,
                 output=output if only_adds_axes else None,
             )
             # Keep stack metadata for a singleton view without changing its size.

@@ -639,8 +639,8 @@ class JnpLinalgSolvePlugin(PrimitiveLeafPlugin):
                     and b_rank >= 1
                     and a_shape is not None
                     and b_shape is not None
-                    and isinstance(a_shape[-1], (int, np.integer))
-                    and isinstance(a_shape[-2], (int, np.integer))
+                    # The formula of JAX also exports symbolic sizes.
+                    and _all_static_ints((*a_shape, *b_shape))
                     and int(a_shape[-1]) == int(a_shape[-2])
                     and int(a_shape[-1]) in (1, 2)
                 ):
@@ -650,7 +650,6 @@ class JnpLinalgSolvePlugin(PrimitiveLeafPlugin):
                     matrix_rhs = (
                         b_rank >= 2
                         and tuple(b_shape[:-2]) == a_batch
-                        and isinstance(b_shape[-2], (int, np.integer))
                         and int(b_shape[-2]) == n
                     )
                     if vector_rhs or matrix_rhs:

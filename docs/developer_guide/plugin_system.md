@@ -286,6 +286,19 @@ For optimizer work, use the
 [graph rewrite reference](advanced_topics/ir_optimizer.md#graph-rewrite-reference)
 to preserve graph outputs, metadata, and ownership through public IR mutation APIs.
 
+### Lowering through JAX Operations
+
+A primitive that a JAX formula can express needs no ONNX nodes of its own.
+`lower_decomposition(ctx, eqn, formula, **params)` in
+`plugins/jax/core/_decomposition.py` traces the formula for the operands of the
+equation and lowers it with the registered plugins. It raises an error if the
+formula returns other shapes or types than the primitive.
+
+If a formula takes one step per row or column, write the steps as
+`jax.lax.scan`. The scan exports as a `Loop`, and the number of nodes stays the
+same for every size. `plugins/jax/lax/_matrix_formulas.py` does this for matrix
+factorizations.
+
 ### Primitives Owned by Another Library
 
 A library can define its own JAX primitive, including abstract evaluation and

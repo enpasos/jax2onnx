@@ -569,8 +569,8 @@ class JnpLinalgInvPlugin(PrimitiveLeafPlugin):
                     and rank >= 2
                     and shape is not None
                     and len(shape) >= 2
-                    and isinstance(shape[-1], (int, np.integer))
-                    and isinstance(shape[-2], (int, np.integer))
+                    # The formula of JAX also exports symbolic batch sizes.
+                    and _all_static_ints(tuple(shape))
                     and int(shape[-1]) == int(shape[-2])
                     and int(shape[-1]) in (1, 2)
                 ):
