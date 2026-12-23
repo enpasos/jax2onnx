@@ -51,8 +51,8 @@ def _lower_threefry_bits(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
     out_var = eqn.outvars[0]
     tf.require_threefry_key(key_var.aval, "random_bits")
     bit_width = int(eqn.params.get("bit_width", 32))
-    shape = tf.static_shape(eqn.params.get("shape", ()), "random_bits")
-    key_shape = tf.static_shape(key_var.aval.shape, "random_bits")
+    shape = tf.normalized_shape(eqn.params.get("shape", ()))
+    key_shape = tf.normalized_shape(key_var.aval.shape)
 
     key = ctx.get_value_for_var(key_var, name_hint=ctx.fresh_name("rng_key"))
     k0, k1 = tf.key_halves(ctx, key, key_shape)
@@ -126,6 +126,7 @@ def _lower_threefry_bits(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
     testcases=[
         {
             "testcase": "random_bits_uint32",
+            "prng_mode": "onnx",
             "callable": lambda: jax.random.bits(
                 jax.random.PRNGKey(0), (4,), dtype=jax.numpy.uint32
             ),

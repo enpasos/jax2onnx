@@ -1,7 +1,7 @@
 # jax2onnx/plugins/flax/nnx/dropout.py
 
 from __future__ import annotations
-from typing import Any, Callable, ClassVar, Final, Optional, cast
+from typing import Any, Callable, ClassVar, Final, Optional, Sequence, cast
 import numpy as np
 import numpy.typing as npt
 import logging
@@ -16,6 +16,7 @@ from jax2onnx.plugins.plugin_system import (
 import onnx_ir as ir
 
 from jax2onnx.ir_utils import numpy_dtype_to_ir
+from jax2onnx.plugins._dropout import shared_mask_dropout, uses_onnx_dropout
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._ir_shapes import (
     _stamp_type_and_shape,
@@ -291,8 +292,9 @@ class DropoutPlugin(PrimitiveLeafPlugin):
         *,
         rate: float,
         call_time: bool = False,
+        broadcast_dims: tuple[int, ...] = (),
     ) -> ShapedArray:
-        del deterministic, rate, call_time
+        del deterministic, rate, call_time, broadcast_dims
         return ShapedArray(x.shape, x.dtype)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
@@ -381,6 +383,20 @@ class DropoutPlugin(PrimitiveLeafPlugin):
                 _stamp_type_and_shape(not_out, ())
                 _ensure_value_metadata(ctx, not_out)
                 train_v = not_out
+        broadcast_dims = tuple(eqn.params.get("broadcast_dims", ()))
+        if broadcast_dims:
+            ctx.bind_value_for_var(
+                out_var,
+                shared_mask_dropout(
+                    ctx,
+                    x_val,
+                    tuple(x_var.aval.shape),
+                    broadcast_dims=broadcast_dims,
+                    ratio=ratio_v,
+                    training=train_v,
+                ),
+            )
+            return
         # Dropout has optional 2nd/3rd outputs; we only wire the first (y)
         out_spec = ctx.get_value_for_var(out_var, name_hint=ctx.fresh_name("out"))
         out_name = getattr(out_spec, "name", None) or ctx.fresh_name("out")
@@ -418,16 +434,32 @@ class DropoutPlugin(PrimitiveLeafPlugin):
         ctx.bind_value_for_var(out_var, dropout_res)
 
     @staticmethod
-    def _dropout(x: Any, deterministic: Any, *, rate: float, call_time: bool) -> Any:
+    def _dropout(
+        x: Any,
+        deterministic: Any,
+        *,
+        rate: float,
+        call_time: bool,
+        broadcast_dims: Sequence[int] = (),
+    ) -> Any:
         return DropoutPlugin._PRIM.bind(
-            x, deterministic, rate=rate, call_time=call_time
+            x,
+            deterministic,
+            rate=rate,
+            call_time=call_time,
+            broadcast_dims=tuple(broadcast_dims),
         )
 
     @staticmethod
     def _make_patch(orig_fn: Callable[..., Any] | None) -> Callable[..., Any]:
-        del orig_fn
-
-        def patched(self: nnx.Dropout, x: Any, deterministic: Any | None = None) -> Any:
+        def patched(
+            self: nnx.Dropout,
+            inputs: Any,
+            *,
+            deterministic: Any | None = None,
+            rngs: Any | None = None,
+        ) -> Any:
+            x = inputs
             if deterministic is None:
                 # init-params path
                 det = self.deterministic
@@ -436,8 +468,19 @@ class DropoutPlugin(PrimitiveLeafPlugin):
                 # call-params path → force dynamic lowering (build Not)
                 det = deterministic
                 call_time = True
+            if orig_fn is not None and not uses_onnx_dropout(
+                "deterministic",
+                det,
+                call_time=call_time,
+                broadcast_dims=self.broadcast_dims,
+            ):
+                return orig_fn(self, x, deterministic=deterministic, rngs=rngs)
             return DropoutPlugin._dropout(
-                x, det, rate=float(self.rate), call_time=call_time
+                x,
+                det,
+                rate=float(self.rate),
+                call_time=call_time,
+                broadcast_dims=self.broadcast_dims,
             )
 
         return patched
@@ -457,15 +500,18 @@ class DropoutPlugin(PrimitiveLeafPlugin):
     @classmethod
     def ensure_abstract_eval_bound(cls) -> None:
         if not cls._ABSTRACT_EVAL_BOUND:
-            cls._PRIM.def_abstract_eval(
-                lambda x, deterministic, *, rate=None, call_time=False: cls.abstract_eval(
-                    x, deterministic, rate=rate, call_time=call_time
-                )
-            )
+            cls._PRIM.def_abstract_eval(cls.abstract_eval)
             cls._ABSTRACT_EVAL_BOUND = True
 
 
 @DropoutPlugin._PRIM.def_impl
-def _impl(x: Any, deterministic: Any, *, rate: float, call_time: bool = False) -> Any:
-    del deterministic, rate, call_time
+def _impl(
+    x: Any,
+    deterministic: Any,
+    *,
+    rate: float,
+    call_time: bool = False,
+    broadcast_dims: tuple[int, ...] = (),
+) -> Any:
+    del deterministic, rate, call_time, broadcast_dims
     return x

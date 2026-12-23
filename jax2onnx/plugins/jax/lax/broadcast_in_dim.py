@@ -559,6 +559,11 @@ class BroadcastInDimPlugin(PrimitiveLeafPlugin):
         ):
             return
 
+        if 0 in shape and all(isinstance(dim, int) for dim in shape):
+            # ONNX Runtime 1.32 removes an Expand to size zero and then fails.
+            ctx.bind_const_for_var(out_var, np.zeros(shape, out_var.aval.dtype))
+            return
+
         output = ctx.allocate_value_for_var(
             out_var, name_hint=ctx.fresh_name("bcast_out")
         )

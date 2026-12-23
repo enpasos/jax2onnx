@@ -322,6 +322,8 @@ class JnpClipPlugin(PrimitiveLeafPlugin):
 
                 x = jnp.asarray(a)
                 dtype = x.dtype
+                if dtype == jnp.bool_:
+                    raise NotImplementedError("jnp.clip of booleans")
                 lo_default, hi_default = _dtype_min_max(_np_dtype(dtype))
 
                 lo = jnp.asarray(lo_default if a_min is None else a_min, dtype=dtype)

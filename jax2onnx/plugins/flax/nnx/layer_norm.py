@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Callable, ClassVar, Final, List, Optional, Sequence, cast
 import jax.numpy as jnp
 from flax import nnx
+from flax.nnx.nn import dtypes as nnx_dtypes
 
 import onnx_ir as ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
@@ -21,6 +22,7 @@ from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 # Cast helper that inserts a Cast only when needed; no-op if dtypes already match
 from jax2onnx.plugins._utils import cast_param_like
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
+from jax2onnx.plugins.flax._axes import normalized_axes
 from jax2onnx.plugins._ir_shapes import (
     _dim_label_from_value_or_aval,
     _stamp_type_and_shape,
@@ -568,18 +570,17 @@ class LayerNormPlugin(PrimitiveLeafPlugin):
     @staticmethod
     def _patch_call(orig: Callable[..., Any]) -> Callable[..., Any]:
         def wrapped(self: nnx.LayerNorm, x: Any) -> Any:
-            # Prefer explicit reduction_axes, then feature_axes, else last dim
-            if getattr(self, "reduction_axes", None) is not None:
-                axes = self.reduction_axes
-            elif getattr(self, "feature_axes", None) is not None:
-                axes = self.feature_axes
-            else:
-                axes = -1
-
-            if isinstance(axes, int):
-                axes = (axes,)
-            axes = tuple(a if a >= 0 else a + x.ndim for a in axes)
+            axes = normalized_axes(self.reduction_axes, x.ndim)
             axis0 = min(axes)
+            if (
+                # ONNX normalizes over trailing axes and scales the same ones.
+                axes != tuple(range(axis0, x.ndim))
+                or normalized_axes(self.feature_axes, x.ndim) != axes
+                or self.axis_name is not None
+                # A custom hook can change values as well as dtypes.
+                or self.promote_dtype is not nnx_dtypes.promote_dtype
+            ):
+                return orig(self, x)
 
             param_dtype = getattr(self, "param_dtype", None) or x.dtype
             if x.dtype != param_dtype:

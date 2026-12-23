@@ -2045,25 +2045,6 @@ class ConvPlugin(PrimitiveLeafPlugin):
             ),
         ]
 
-    # --- Back-compat for patching in environments that use `patch_info()` ---
-    @staticmethod
-    def patch_info() -> dict[str, Any]:
-        """
-        Some runners still call `patch_info()` instead of `binding_specs()`.
-        Provide a shim that applies the same monkey patch at activation time.
-        """
-
-        def _wrapper(orig: Callable[..., Any]) -> Callable[..., Any]:
-            return ConvPlugin._make_patch(orig)
-
-        return {
-            "patch_targets": [nnx.Conv],
-            "patch_function": _wrapper,
-            "target_attribute": "__call__",
-            # Expose the primitive on `flax.nnx.conv_p` too (old-world compat)
-            "extra_assignments": [("flax.nnx", "conv_p", ConvPlugin._PRIM)],
-        }
-
 
 @ConvPlugin._PRIM.def_impl
 def _impl(
@@ -2131,20 +2112,3 @@ try:
 except Exception as _e:
     # Do not fail import-time; activation will call `ensure_abstract_eval_bound` again.
     logger.debug("conv plugin eager init skipped: %s", _e)
-
-    def patch_info() -> dict[str, Any]:
-        """
-        Some runners still call `patch_info()` instead of `binding_specs()`.
-        Provide a shim that applies the same monkey patch at activation time.
-        """
-
-        def _wrapper(orig: Callable[..., Any]) -> Callable[..., Any]:
-            return ConvPlugin._make_patch(orig)
-
-        return {
-            "patch_targets": [nnx.Conv],
-            "patch_function": _wrapper,
-            "target_attribute": "__call__",
-            # Expose the primitive on `flax.nnx.conv_p` too (old-world compat)
-            "extra_assignments": [("flax.nnx", "conv_p", ConvPlugin._PRIM)],
-        }

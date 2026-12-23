@@ -1,7 +1,7 @@
 # jax2onnx/plugins/flax/nnx/rms_norm.py
 
 from __future__ import annotations
-from typing import Any, Callable, ClassVar, Final, Sequence, cast
+from typing import Any, Callable, ClassVar, Final, cast
 
 import jax
 import jax.numpy as jnp
@@ -24,6 +24,7 @@ from jax2onnx.plugins.plugin_system import (
     with_rng_seed,
 )
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
+from jax2onnx.plugins.flax._axes import is_last_axis
 from jax2onnx.plugins._utils import cast_param_like
 from jax2onnx.plugins._ir_shapes import (
     _stamp_type_and_shape,
@@ -456,6 +457,12 @@ class RMSNormPlugin(PrimitiveLeafPlugin):
             if promote_dtype is not nnx_dtypes.promote_dtype:
                 # Custom promotion hooks may alter values as well as dtypes.
                 return orig(self, x, mask=mask)
+            if (
+                not is_last_axis(self.feature_axes, x_arr.ndim)
+                or not is_last_axis(self.reduction_axes, x_arr.ndim)
+                or self.axis_name is not None
+            ):
+                return orig(self, x, mask=mask)
             x_promoted, scale_promoted = promote_dtype(
                 (x_arr, scale_param),
                 dtype=getattr(self, "dtype", None),
@@ -464,11 +471,7 @@ class RMSNormPlugin(PrimitiveLeafPlugin):
             stats_dtype = jnp.promote_types(result_dtype, jnp.float32)
             x_stats = jnp.asarray(x_promoted, dtype=stats_dtype)
 
-            axis = getattr(self, "feature_axes", -1)
-            if isinstance(axis, Sequence):
-                axis = axis[0]
-            axis = int(axis)
-
+            axis = -1
             feat_dim = x_stats.shape[axis]
             if feat_dim is None:
                 raise ValueError("RMSNorm requires a known feature dimension")

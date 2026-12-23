@@ -3,14 +3,23 @@
 from __future__ import annotations
 
 import inspect
+import re
 from contextlib import contextmanager
 from collections.abc import Mapping
-from typing import Iterator, TypeVar
+from typing import Final, Iterator, TypeVar
 
-from jax2onnx._compat.jax import Jaxpr, JaxprEqn, Literal, ShapedArray, Var
+
+from jax2onnx._compat.jax import (
+    Jaxpr,
+    JaxprEqn,
+    Literal,
+    ShapedArray,
+    Var,
+)
 
 from jax2onnx.utils.debug import RecordedPrimitiveCallLog, save_primitive_calls_log
 
+from .faithfulness import python_callback_error
 from .output_binding import (
     assert_eqn_inputs_bound,
     assert_eqn_outputs_bound,
@@ -44,6 +53,9 @@ def get_registered_lowering_plugin(
     if plugin is not None:
         return plugin
 
+    callback_error = python_callback_error(primitive_name)
+    if callback_error is not None:
+        raise callback_error
     detail_text = f" {detail}" if detail else ""
     raise NotImplementedError(
         f"[{source}] No plugins registered for primitive "
@@ -174,6 +186,26 @@ def primitive_recording_scope(ctx: ConverterContext) -> Iterator[None]:
             save_primitive_calls_log(
                 owner._primitive_call_records, ctx.record_primitive_calls_file
             )
+
+
+_LIBRARY_FRAMES: Final = re.compile(
+    r"[/\\](jax|jaxlib|flax|equinox|jax2onnx)[/\\](?!plugins[/\\]examples)"
+)
+_SOURCE_NOTE: Final[str] = "The error belongs to the JAX operation"
+
+
+def _note_source(error: Exception, eqn: JaxprEqn) -> None:
+    """Name the line of the user's code that produced the failing equation."""
+    if any(_SOURCE_NOTE in note for note in getattr(error, "__notes__", ())):
+        return  # An equation inside this one is more precise.
+    frames = getattr(eqn.source_info.traceback, "frames", None) or ()
+    for frame in frames:
+        if not _LIBRARY_FRAMES.search(frame.file_name):
+            error.add_note(
+                f"{_SOURCE_NOTE} '{eqn.primitive.name}' traced at "
+                f"{frame.file_name}:{frame.line_num} in {frame.function_name}."
+            )
+            return
 
 
 def _eqn_jax_traceback(eqn: JaxprEqn) -> str | None:
@@ -313,16 +345,20 @@ def lower_jaxpr_with_plugins(
     with primitive_recording_scope(ctx), ctx._const_folder.producer_scope(jaxpr):
         for eqn_index, eqn in enumerate(jaxpr.eqns):
             primitive_name = eqn.primitive.name
-            plugin = get_registered_lowering_plugin(
-                lowerings,
-                primitive_name,
-                source=source,
-                detail=missing_plugin_detail,
-            )
-            _lower_registered_equation(
-                plugin,
-                ctx=ctx,
-                eqn=eqn,
-                primitive_name=primitive_name,
-                eqn_index=eqn_index,
-            )
+            try:
+                plugin = get_registered_lowering_plugin(
+                    lowerings,
+                    primitive_name,
+                    source=source,
+                    detail=missing_plugin_detail,
+                )
+                _lower_registered_equation(
+                    plugin,
+                    ctx=ctx,
+                    eqn=eqn,
+                    primitive_name=primitive_name,
+                    eqn_index=eqn_index,
+                )
+            except Exception as error:
+                _note_source(error, eqn)
+                raise

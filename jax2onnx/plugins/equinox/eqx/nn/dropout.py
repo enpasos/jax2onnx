@@ -15,6 +15,7 @@ from jax.interpreters import batching
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
+from jax2onnx.plugins._dropout import uses_onnx_dropout
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph
 from jax2onnx.plugins.plugin_system import (
@@ -103,6 +104,7 @@ def _extract_python_bool(var: Any) -> Optional[bool]:
         },
         {
             "testcase": "eqx_dropout_training_mode",
+            "prng_mode": "onnx",
             "callable": lambda x, model=eqx.nn.Dropout(p=0.5, inference=False): model(
                 x, key=jax.random.PRNGKey(0)
             ),
@@ -287,8 +289,6 @@ class DropoutPlugin(PrimitiveLeafPlugin):
     def _patch_call(
         orig: Callable[..., jax.Array] | None,
     ) -> Callable[..., jax.Array]:
-        del orig
-
         def wrapped(
             self: eqx.nn.Dropout,
             x: jax.Array,
@@ -297,7 +297,6 @@ class DropoutPlugin(PrimitiveLeafPlugin):
             inference: bool | np.bool_ | jax.Array | None = None,
             deterministic: bool | None = None,
         ) -> jax.Array:
-            del key
             call_time = deterministic is not None or inference is not None
             inference_arg: bool | np.bool_ | jax.Array | None
             if deterministic is not None:
@@ -309,6 +308,11 @@ class DropoutPlugin(PrimitiveLeafPlugin):
             if isinstance(self.p, (int, float)) and self.p == 0:
                 inference_arg = True
                 call_time = False
+            if orig is not None and not uses_onnx_dropout(
+                "inference", inference_arg, call_time=call_time
+            ):
+                # Equinox deprecated `deterministic` in favor of `inference`.
+                return orig(self, x, key=key, inference=inference_arg)
             return DropoutPlugin._PRIM.bind(
                 x, inference_arg, p=float(self.p), call_time=call_time
             )

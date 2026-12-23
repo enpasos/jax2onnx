@@ -51,7 +51,9 @@ single self-contained `.onnx` file instead of spilling large initializers into a
 
 ## Parameters To Reach For First
 
-- `inputs`: Positional input specs, either concrete arrays, `ShapeDtypeStruct` values, or shape tuples like `("B", 128)`.
+- `inputs`: Positional input specs, either concrete arrays, `ShapeDtypeStruct` values, shape tuples like `("B", 128)`,
+  or pytrees of these. Each array of a pytree becomes a model input named after
+  its path, such as `in_0.encoder.mean`.
 - `input_params`: Keyword arguments supplied during tracing, normally fixed at
   export. Values required dynamically by ONNX Functions may become graph inputs;
   inspect the exported interface before treating a flag as a runtime input.
@@ -66,19 +68,26 @@ single self-contained `.onnx` file instead of spilling large initializers into a
   [Known Limitations](known_limitations.md) for the selection rules and tested
   accuracy limits.
 - `prng_mode` selects how the model generates [random numbers](#random-numbers).
-  Choose `"threefry"` to reproduce JAX's random bits from a key. The default
-  `"onnx"` uses ONNX random operators that ignore the key.
+  The default `"threefry"` reproduces JAX's random bits from a key. Choose
+  `"onnx"` for ONNX random operators, which ignore the key.
 - `inputs_as_nchw` / `outputs_as_nchw`: Adapt the external ONNX interface to NCHW while keeping the traced JAX computation in its original layout.
 - `input_names` / `output_names`: Apply stable user-facing names after conversion.
 - `state` / `allow_unused_state`: Export chosen arrays of the model as named inputs
   with saved defaults instead of anonymous constants. See
   [Model State as Inputs](state_inputs.md).
 
+## Errors To Expect
+
+`UnfaithfulExportError` is raised when the exported model would behave
+differently from the JAX callable. Its message names the operation, explains the
+difference and lists the choices to proceed; see
+[Faithful Inference](faithful_inference.md). It is a `NotImplementedError`, which
+the export also raises for a computation it does not support.
+
 ## Random Numbers
 
-To supply a different key at each inference call, expose the key's two
-`uint32` words as a model input. Use `jax.random.wrap_key_data` inside the
-function to reconstruct the typed key.
+To draw different numbers at each inference call, make the key an input. In the
+model it is a `uint32` tensor with the two words of the key:
 
 ```python
 import jax
@@ -89,32 +98,32 @@ import onnxruntime as ort
 from jax2onnx import to_onnx
 
 
-def sample(words):
-    key = jax.random.wrap_key_data(words)
+def sample(key):
     return jax.random.normal(key, (4,), dtype=jnp.float32)
 
 
-model = to_onnx(
-    sample,
-    [jax.ShapeDtypeStruct((2,), jnp.uint32)],
-    input_names=["key"],
-    prng_mode="threefry",
-    opset=26,
-)
+key = jax.random.key(42)
+model = to_onnx(sample, [key], input_names=["key"])
 session = ort.InferenceSession(
     model.SerializeToString(), providers=["CPUExecutionProvider"]
 )
-words = np.asarray(jax.random.key_data(jax.random.key(42)))
-(draw,) = session.run(None, {"key": words})
-np.testing.assert_allclose(draw, sample(words), rtol=1e-6, atol=1e-6)
+(draw,) = session.run(None, {"key": np.asarray(jax.random.key_data(key))})
+np.testing.assert_allclose(draw, sample(key), rtol=1e-6, atol=1e-6)
 ```
 
-In Threefry mode, the same key gives the same random bits as JAX. Floating
-samples can differ slightly due to rounding. `bits`, `split` and `fold_in`
-need opset 18 or later, and so do samplers such as `normal` and `uniform`.
-Both modes use Threefry for `split`. See
+The same key gives the same random bits as JAX. Floating samples can differ
+slightly due to rounding. Random numbers need opset 18 or later. See
 [Key-faithful random numbers](known_limitations.md#key-faithful-random-numbers)
-for generator, shape and runtime requirements.
+for generator and runtime requirements.
+
+`prng_mode="onnx"` uses ONNX random operators instead of JAX's generator where
+ONNX has one. The graph is smaller, but the samples do not follow the key.
+
+### Migration from v0.21
+
+Up to version 0.21 the default was `prng_mode="onnx"`. Models that draw random
+numbers now give the samples of JAX and contain more nodes. Pass
+`prng_mode="onnx"` to keep the previous operators.
 
 ## Dtypes and Precision
 

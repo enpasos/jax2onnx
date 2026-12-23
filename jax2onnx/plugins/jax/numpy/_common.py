@@ -55,12 +55,18 @@ def make_jnp_primitive(name: str) -> Primitive:
 
 
 def jnp_binding_specs(
-    prim: Primitive, func_name: str, *, store_attr: str = "__orig_impl__"
+    prim: Primitive,
+    func_name: str,
+    *,
+    store_attr: str = "__orig_impl__",
+    inexact_only: bool = False,
 ) -> list[AssignSpec | MonkeyPatchSpec]:
     """Return patch specs that bind ``jax.numpy.func_name`` to ``prim``.
 
     The monkey-patch stores the original callable on the primitive so that
     ``def_impl`` implementations can delegate without recursion concerns.
+    With ``inexact_only``, calls without a floating-point or complex operand
+    are traced from the original.
     """
 
     attr_name = f"{func_name}_p"
@@ -72,6 +78,8 @@ def jnp_binding_specs(
         setattr(prim, storage_slot, orig)
 
         def _bound(*args: Any, **kwargs: Any) -> Any:
+            if inexact_only and not jnp.issubdtype(jnp.result_type(*args), jnp.inexact):
+                raise NotImplementedError(f"jnp.{func_name} of integers")
             return prim.bind(*args, **kwargs)
 
         return _bound
@@ -102,3 +110,16 @@ def get_orig_impl(
     if orig is None:
         raise RuntimeError(f"Original implementation for jnp.{func_name} not captured")
     return orig
+
+
+def promote_for_matmul(*operands: Any) -> list[jax.Array]:
+    """Convert the operands of a matrix product to their common type.
+
+    ONNX ``MatMul`` and ``Einsum`` take neither booleans nor integers narrower
+    than 32 bits. JAX's own implementation reaches ``dot_general``, which
+    computes such a product in a wider type.
+    """
+    dtype = jnp.result_type(*operands)
+    if dtype == np.bool_ or (np.issubdtype(dtype, np.integer) and dtype.itemsize < 4):
+        raise NotImplementedError(f"No ONNX matrix product for {dtype}")
+    return [jnp.asarray(operand, dtype=dtype) for operand in operands]

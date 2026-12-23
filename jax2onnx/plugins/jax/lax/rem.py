@@ -11,6 +11,7 @@ import onnx_ir as ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins.jax.lax._integer_division import truncated_quotient
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -134,17 +135,15 @@ class RemPlugin(PrimitiveLeafPlugin):
             ctx.bind_value_for_var(out_var, result)
             return
 
-        div_val = cast(
-            ir.Value,
-            ctx.builder.Div(
-                x_val,
-                y_val,
-                _outputs=[ctx.fresh_name("rem_div")],
-            ),
+        # For a zero divisor the product below is zero and leaves ``x``, as in JAX.
+        div_val, _ = truncated_quotient(
+            ctx,
+            x_val,
+            y_val,
+            shape=out_shape,
+            y_shape=tuple(y_var.aval.shape),
+            name_hint="rem_div",
         )
-        div_val.type = ir.TensorType(x_dtype_enum)
-        _stamp_type_and_shape(div_val, out_shape)
-        _ensure_value_metadata(ctx, div_val)
 
         mul_val = cast(
             ir.Value,

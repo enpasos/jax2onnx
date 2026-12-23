@@ -62,9 +62,11 @@ per group raise `NotImplementedError` and need a static batch size.
 The exported ONNX model represents the traced callable behavior.
 
 For modules with dropout, batch normalization, mutable state, or RNG-dependent
-behavior, make the intended inference behavior explicit before export. Pass
-runtime flags as explicit inputs only when those flags should remain part of the
-ONNX model interface.
+behavior, make the intended inference behavior explicit before export. An export
+that would lose a state update stops with an explanation; see
+[Faithful Inference](faithful_inference.md), which also lists the inputs for
+which runtimes differ from JAX. Pass runtime flags as explicit inputs only when
+those flags should remain part of the ONNX model interface.
 
 ## Dtypes and Model Preparation
 
@@ -121,47 +123,36 @@ for the operator table, the checked numerical behaviour and the kernels.
 
 CPU ONNX Runtime 1.32.0 has no kernels for the opset-22 versions of
 `RandomUniform`, `RandomUniformLike`, `RandomNormal`, `RandomNormalLike`,
-`Bernoulli` and `Multinomial`. Exports that draw random numbers, for example
-through `jax.random.normal`, `jax.random.bernoulli`, `jax.random.bits` or
-`lax.rng_uniform`, are valid at the default opset 23 but fail to load there with
-`NOT_IMPLEMENTED`. Export them with `opset=21` to run on that runtime. For
-`jax.random`, `prng_mode="threefry"` uses none of these operators; see
-[Key-faithful random numbers](#key-faithful-random-numbers).
+`Bernoulli` and `Multinomial`. Exports that use them, through
+`prng_mode="onnx"` or `lax.rng_uniform`, are valid at the default opset 23 but
+fail to load there with `NOT_IMPLEMENTED`. Export them with `opset=21` to run on
+that runtime. The default `prng_mode="threefry"` uses none of these operators.
 
-In the default mode, `jax.random.uniform` builds its floats with
-`lax.bitcast_convert_type`; see [Bit Reinterpretation](#bit-reinterpretation-below-opset-26)
-for how that exports below opset 26.
+With `prng_mode="onnx"`, `jax.vmap` over `normal`, `bernoulli` or `categorical`
+raises `NotImplementedError`.
 
 ### Key-faithful random numbers
 
-In the default `prng_mode="onnx"`, ONNX random operators ignore the key and
-can return different samples on successive calls. `fold_in` passes the key
-through unchanged and `truncated_normal` exports as zeros. The `split`
-operation itself uses Threefry in both modes. In this mode, `jax.vmap` over
-`normal`, `bernoulli` or `categorical` raises `NotImplementedError`; use
-`prng_mode="threefry"` for that.
-
-In both modes, typed keys travel through the model as their `uint32` key
-data. A function can index or unpack the keys from `split`, use typed keys
-captured from closures or model state, carry keys through `scan`,
-`fori_loop` and `cond`, pass keys to an `@onnx_function` and return one
-from it.
-
-With [`prng_mode="threefry"`](api.md#random-numbers), the model computes
-JAX's Threefry-2x32 generator from the key using integer operators. The
-results of `jax.random.bits`, `split`, `fold_in` and `key` match JAX bit for
-bit. Pass a single key as a `uint32` input of shape `(2,)`. The traced
-function can also `vmap` over keys or seeds. Each Threefry evaluation adds
-about 120 nodes. Large draws generate counters with `Range` to avoid storing
+By default the model computes JAX's Threefry-2x32 generator from the key using
+integer operators. The results of `jax.random.bits`, `split`, `fold_in` and `key`
+match JAX bit for bit. Pass a key as a `uint32` input with its two words. The
+traced function can also `vmap` over keys or seeds, and the shape of a draw may
+contain symbolic dimensions. Each Threefry evaluation adds about 120 nodes.
+Large draws and symbolic shapes generate counters with `Range` to avoid storing
 a table in the model.
+
+Typed keys travel through the model as their `uint32` key data. A function can
+index or unpack the keys from `split`, use typed keys captured from closures or
+model state, carry keys through `scan`, `fori_loop` and `cond`, pass keys to an
+`@onnx_function` and return one from it.
 
 * Use `jax_threefry_partitionable=True`, the JAX default.
 * Use keys from JAX's default `threefry2x32` generator. A key from another
-  generator, such as `rbg` or `unsafe_rbg`, raises `NotImplementedError`.
+  generator, such as `rbg` or `unsafe_rbg`, raises `UnfaithfulExportError`.
 * `BitwiseXor` and `BitwiseOr` need opset 18. Below opset 18 the export raises
-  `NotImplementedError` and names the required opset.
-* `jax.random.split` uses the Threefry lowering in every mode, so the three
-  limits above also apply to it in the default mode.
+  `UnfaithfulExportError` and names the required opset.
+* `split`, `fold_in` and `key` use Threefry in every mode, so the three limits
+  above also apply to them with `prng_mode="onnx"`.
 * Samplers that build floats from random bits, such as `uniform`, `normal`,
   `truncated_normal`, `bernoulli` and `categorical`, work from opset 18. They
   give the same samples at every opset: below opset 26 the float is assembled
@@ -172,7 +163,6 @@ a table in the model.
   `truncated_normal`, and lacks bfloat16 arithmetic kernels. For this
   runtime, request `dtype=jnp.float32` explicitly when x64 is enabled.
   See also the [kernel gaps for `randint` on older runtimes](../about/dependencies.md#onnx-runtime-kernel-gaps).
-* Shapes passed to the samplers must be static.
 
 ### Cumulative Products from Opset 26
 

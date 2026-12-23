@@ -22,7 +22,8 @@ from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
-from jax2onnx.plugins.jax.lax.cumprod import CUMPROD_MIN_OPSET, require_cumprod_opset
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
+from jax2onnx.plugins.jax.lax.cumprod import CUMPROD_MIN_OPSET, running_product
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -32,6 +33,12 @@ from jax2onnx.plugins.plugin_system import (
 
 _CUMPROD_PRIM: Final = make_jnp_primitive("jax.numpy.cumprod")
 _JAX_CUMPROD_ORIG: Final = jnp.cumprod
+
+
+def _cumprod_loop(x: jax.Array, *, axis: int | None, dtype: np.dtype[Any]) -> jax.Array:
+    if axis is None:
+        x, axis = jax.lax.collapse(x, 0) if x.ndim else x.reshape(1), 0
+    return running_product(jax.lax.convert_element_type(x, dtype), axis=axis % x.ndim)
 
 
 @register_native_primitive(
@@ -119,7 +126,15 @@ class JnpCumProdPlugin(PrimitiveLeafPlugin):
         return ShapedArray(out_shape, out_dtype)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
-        require_cumprod_opset(ctx, "jnp.cumprod")
+        if ctx.opset < CUMPROD_MIN_OPSET:
+            lower_decomposition(
+                ctx,
+                eqn,
+                _cumprod_loop,
+                axis=eqn.params.get("axis"),
+                dtype=np.dtype(eqn.outvars[0].aval.dtype),
+            )
+            return
         (operand_var,) = eqn.invars
         (out_var,) = eqn.outvars
 

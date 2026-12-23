@@ -324,9 +324,10 @@ def test_generator_typed_by_an_attribute_is_rejected_below_its_opset() -> None:
     with pytest.raises(
         NotImplementedError, match=r"RandomNormal .*opset 21.*opset >= 22"
     ):
-        to_onnx(noisy, [x], opset=21)
+        to_onnx(noisy, [x], opset=21, prng_mode="onnx")
 
-    onnx.checker.check_model(to_onnx(noisy, [x], opset=22), full_check=True)
+    model = to_onnx(noisy, [x], opset=22, prng_mode="onnx")
+    onnx.checker.check_model(model, full_check=True)
 
 
 _NEGATIVE_INFINITY = np.array(-np.inf, dtype=BF16)

@@ -4,8 +4,6 @@ from __future__ import annotations
 from typing import Any, Callable, ClassVar, Final, Optional, Sequence, cast
 
 import numpy as np
-import jax
-import jax.numpy as jnp
 from flax import nnx
 
 import onnx_ir as ir
@@ -16,6 +14,14 @@ from jax2onnx.plugins.plugin_system import (
     register_native_primitive,
 )
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
+from jax2onnx.plugins.flax._pooling import (
+    PoolPadding,
+    is_valid_padding,
+    lowers_as_onnx_pool,
+    normalized_padding,
+    padding_attributes,
+    pooled_aval,
+)
 from jax2onnx.plugins._ir_shapes import (
     _stamp_type_and_shape,
     _dim_label_from_value_or_aval,
@@ -150,18 +156,8 @@ class MaxPoolPlugin(PrimitiveLeafPlugin):
         strides: Optional[Sequence[int]], window_shape: Sequence[int]
     ) -> tuple[int, ...]:
         if strides is None:
-            return tuple(int(s) for s in window_shape)
+            return (1,) * len(window_shape)
         return tuple(int(s) for s in strides)
-
-    @staticmethod
-    def _compute_output_dim(
-        length: object, window: int, stride: int, padding: str
-    ) -> object:
-        if isinstance(length, (int, np.integer)):
-            if padding.upper() == "SAME":
-                return int(np.ceil(length / stride))
-            return int(np.floor((length - window) / stride) + 1)
-        return length
 
     @staticmethod
     def abstract_eval(
@@ -169,20 +165,15 @@ class MaxPoolPlugin(PrimitiveLeafPlugin):
         *,
         window_shape: Sequence[int],
         strides: Optional[Sequence[int]],
-        padding: str,
+        padding: PoolPadding,
     ) -> ShapedArray:
-        strides = MaxPoolPlugin._normalize_stride(strides, window_shape)
-        padding = str(padding)
-        shape = list(x.shape)
-        if len(shape) <= 2:
-            return ShapedArray(tuple(shape), x.dtype)
-        spatial = shape[1:-1]
-        out_spatial = [
-            MaxPoolPlugin._compute_output_dim(dim, w, s, padding)
-            for dim, w, s in zip(spatial, window_shape, strides, strict=False)
-        ]
-        out_shape = (shape[0], *out_spatial, shape[-1])
-        return ShapedArray(tuple(out_shape), x.dtype)
+        return pooled_aval(
+            MaxPoolPlugin._ORIG_CALL,
+            x,
+            window_shape=tuple(window_shape),
+            strides=MaxPoolPlugin._normalize_stride(strides, window_shape),
+            padding=padding,
+        )
 
     # ---------------- lowering ----------------
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
@@ -196,7 +187,7 @@ class MaxPoolPlugin(PrimitiveLeafPlugin):
         strides = MaxPoolPlugin._normalize_stride(
             cast(Optional[Sequence[int]], params.get("strides")), window_shape
         )
-        padding = str(params.get("padding", "VALID"))
+        padding = cast(PoolPadding, params.get("padding", "VALID"))
 
         x_val = ctx.get_value_for_var(x_var, name_hint=ctx.fresh_name("x"))
         y_val = ctx.get_value_for_var(y_var, name_hint=ctx.fresh_name("out"))
@@ -245,7 +236,7 @@ class MaxPoolPlugin(PrimitiveLeafPlugin):
         spatial_out = y_aval_shape[1:-1]
         use_global_max_pool = (
             need_layout_convert
-            and padding.upper() == "VALID"
+            and is_valid_padding(padding)
             and len(window_shape) == len(spatial_in)
             and len(strides) == len(window_shape)
             and all(int(s) == 1 for s in strides)
@@ -276,7 +267,7 @@ class MaxPoolPlugin(PrimitiveLeafPlugin):
                     _outputs=[ctx.fresh_name("MaxPool")],
                     kernel_shape=tuple(int(v) for v in window_shape),
                     strides=tuple(int(v) for v in strides),
-                    auto_pad="SAME_UPPER" if padding.upper() == "SAME" else "VALID",
+                    **padding_attributes(padding),
                 ),
             )
 
@@ -345,14 +336,16 @@ class MaxPoolPlugin(PrimitiveLeafPlugin):
             *,
             window_shape: Sequence[int],
             strides: Optional[Sequence[int]] = None,
-            padding: str = "VALID",
+            padding: PoolPadding = "VALID",
         ) -> Any:
+            if orig is not None and not lowers_as_onnx_pool(x, window_shape, padding):
+                return orig(x, window_shape, strides=strides, padding=padding)
             strides_tuple = cls._normalize_stride(strides, window_shape)
             return cls._PRIM.bind(
                 x,
                 window_shape=tuple(int(v) for v in window_shape),
                 strides=strides_tuple,
-                padding=str(padding),
+                padding=normalized_padding(padding),
             )
 
         return patched_max_pool
@@ -363,43 +356,15 @@ class MaxPoolPlugin(PrimitiveLeafPlugin):
             cls._PRIM.def_abstract_eval(cls.abstract_eval)
             cls._ABSTRACT_EVAL_BOUND = True
 
-    # ---------------- eager impl ----------------
-    @staticmethod
-    def _call_max_pool_eager(
-        x: Any, *, window_shape: Sequence[int], strides: Sequence[int], padding: str
-    ) -> Any:
-        if MaxPoolPlugin._ORIG_CALL is not None:
-            return MaxPoolPlugin._ORIG_CALL(
-                x,
-                window_shape=window_shape,
-                strides=strides,
-                padding=padding,
-            )
-        # Basic fallback for NHWC rank-4 tensors
-        if x.ndim == 4:
-            pads = padding.upper()
-            ws = tuple(window_shape)
-            st = tuple(strides)
-            x_nchw = jnp.transpose(x, (0, 3, 1, 2))
-            y = jax.lax.reduce_window(
-                x_nchw,
-                -jnp.inf,
-                jax.lax.max,
-                (1, 1, *ws),
-                (1, 1, *st),
-                pads,
-            )
-            return jnp.transpose(y, (0, 2, 3, 1))
-        return x
-
 
 @MaxPoolPlugin._PRIM.def_impl
 def _impl_max_pool(
-    x: Any, *, window_shape: Sequence[int], strides: Sequence[int], padding: str
+    x: Any, *, window_shape: Sequence[int], strides: Sequence[int], padding: PoolPadding
 ) -> Any:
-    return MaxPoolPlugin._call_max_pool_eager(
+    assert MaxPoolPlugin._ORIG_CALL is not None
+    return MaxPoolPlugin._ORIG_CALL(
         x,
         window_shape=tuple(int(v) for v in window_shape),
         strides=tuple(int(v) for v in strides),
-        padding=str(padding),
+        padding=padding,
     )

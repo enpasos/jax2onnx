@@ -47,6 +47,7 @@ _CATEGORICAL_PRIM.multiple_results = False
     testcases=[
         {
             "testcase": "random_categorical_logits_batch",
+            "prng_mode": "onnx",
             "callable": lambda logits: jax.random.categorical(
                 jax.random.PRNGKey(0), logits
             ),
@@ -68,6 +69,7 @@ _CATEGORICAL_PRIM.multiple_results = False
         },
         {
             "testcase": "random_categorical_logits_batch_opset23",
+            "prng_mode": "onnx",
             "callable": lambda logits: jax.random.categorical(
                 jax.random.PRNGKey(0), logits
             ),
@@ -89,6 +91,7 @@ _CATEGORICAL_PRIM.multiple_results = False
         },
         {
             "testcase": "random_categorical_logits_rank3",
+            "prng_mode": "onnx",
             "callable": lambda logits: jax.random.categorical(
                 jax.random.PRNGKey(0), logits
             ),
@@ -125,6 +128,7 @@ _CATEGORICAL_PRIM.multiple_results = False
         },
         {
             "testcase": "random_categorical_logits_rank3_opset23",
+            "prng_mode": "onnx",
             "callable": lambda logits: jax.random.categorical(
                 jax.random.PRNGKey(0), logits
             ),
@@ -162,6 +166,7 @@ _CATEGORICAL_PRIM.multiple_results = False
         },
         {
             "testcase": "random_categorical_logits_symbolic_batch",
+            "prng_mode": "onnx",
             "callable": lambda logits: jax.random.categorical(
                 jax.random.PRNGKey(0), logits
             ),
@@ -183,6 +188,7 @@ _CATEGORICAL_PRIM.multiple_results = False
         },
         {
             "testcase": "random_categorical_logits_symbolic_batch_opset23",
+            "prng_mode": "onnx",
             "callable": lambda logits: jax.random.categorical(
                 jax.random.PRNGKey(0), logits
             ),

@@ -95,7 +95,10 @@ def _index_concrete_exponent(spec: MonkeyPatchSpec) -> MonkeyPatchSpec:
             try:
                 x2 = operator.index(x2)
             except TypeError:
-                pass
+                if not jnp.issubdtype(jnp.result_type(x1, x2), jnp.inexact):
+                    # ONNX Pow does not wrap integers on overflow; JAX
+                    # multiplies them, which does.
+                    raise NotImplementedError("jnp.power of integer arrays") from None
             return bound(x1, x2)
 
         return patched

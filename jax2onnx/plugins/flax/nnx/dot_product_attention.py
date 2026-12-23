@@ -6,6 +6,7 @@ from typing import Any, Callable, ClassVar, Final, Tuple, Union, cast
 
 import numpy as np
 from flax import nnx
+from flax.nnx.nn import dtypes as nnx_dtypes
 import onnx_ir as ir
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
@@ -15,9 +16,12 @@ from jax2onnx.plugins._ir_shapes import (
     _stamp_type_and_shape,
 )
 from jax2onnx.plugins._attention_utils import expand_grouped_kv_heads
+from jax2onnx.plugins._dropout import shared_mask_dropout
+from jax2onnx.plugins._runtime_flags import is_runtime_flag, runtime_flags
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._utils import cast_param_like
+from jax2onnx.plugins.jax.lax._index_utils import _builder_op
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     _DynamicParamWrapper,
@@ -263,8 +267,8 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
         *_: Any,
         **__: Any,
     ) -> ShapedArray:
-        del k, v
-        return ShapedArray(q.shape, q.dtype)
+        del k
+        return ShapedArray((*q.shape[:-1], v.shape[-1]), q.dtype)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         params_raw = dict(getattr(eqn, "params", {}) or {})
@@ -335,9 +339,12 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
         k_len_i: DimLike = k_len_v
         v_head_dim_i: DimLike = v_head_dim_v
 
-        call_param_values = getattr(ctx, "_call_param_value_by_name", {}) or {}
-        det_input = call_param_values.get("deterministic")
         dropout_rate = float(params.get("dropout_rate", 0.0) or 0.0)
+        det_input = (
+            ctx.ensure_external_flag("deterministic", None)
+            if dropout_rate and "deterministic" in runtime_flags()
+            else None
+        )
 
         use_native_attention = (
             _builder_opset(builder) >= 23
@@ -644,18 +651,27 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
                 name=ctx.fresh_name("dpa_dropout_ratio"),
                 value=np.asarray(dropout_rate, dtype=np.float32),
             )
-            dropped_weights = builder.Dropout(
-                weights,
-                ratio_val,
-                training_mode,
-                _outputs=[ctx.fresh_name("dpa_dropout_weights")],
-            )
-            dropped_weights.type = ir.TensorType(_dtype_enum_from_value(weights))
-            _stamp_type_and_shape(
-                dropped_weights, (batch_dim_i, q_num_heads_i, q_len_i, k_len_i)
-            )
-            _ensure_value_metadata(ctx, dropped_weights)
-            weights = dropped_weights
+            weights_shape = (batch_dim_i, q_num_heads_i, q_len_i, k_len_i)
+            weights_dtype = _dtype_enum_from_value(weights)
+            if params.get("broadcast_dropout", True):
+                # Flax shares one mask among the batch and the heads.
+                weights = shared_mask_dropout(
+                    ctx,
+                    weights,
+                    (batch_dim, q_num_heads_i, q_len, k_len),
+                    broadcast_dims=(0, 1),
+                    ratio=ratio_val,
+                    training=training_mode,
+                )
+            else:
+                weights = _builder_op(
+                    ctx,
+                    "Dropout",
+                    [weights, ratio_val, training_mode],
+                    name_hint="dpa_dropout_weights",
+                    dtype=weights_dtype,
+                    shape=weights_shape,
+                )
 
         v_expanded = expand_grouped_kv_heads(
             ctx,
@@ -710,31 +726,56 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
             cls._ORIG_CALL = orig
 
             def patched(
-                q: Any,
-                k: Any,
-                v: Any,
-                mask: Any | None = None,
+                query: Any,
+                key: Any,
+                value: Any,
                 bias: Any | None = None,
-                **kwargs: Any,
+                mask: Any | None = None,
+                *,
+                broadcast_dropout: bool = True,
+                dropout_rate: float = 0.0,
+                deterministic: Any = False,
+                dtype: Any | None = None,
+                dropout_rng: Any | None = None,
             ) -> Any:
-                operands = [q, k, v]
+                # Arguments missing above (is_causal, precision, module, ...)
+                # make the caller trace Flax's own implementation.
+                active = is_runtime_flag("deterministic", deterministic) or (
+                    not deterministic
+                )
+                if dropout_rate and active and "deterministic" not in runtime_flags():
+                    raise NotImplementedError("Dropout follows the JAX key")
+                if query.ndim != 4 or key.shape[-2] != value.shape[-2]:
+                    raise NotImplementedError("Only one batch axis is fused")
+                query, key, value = nnx_dtypes.promote_dtype(
+                    (query, key, value), dtype=dtype
+                )
+                operands = [query, key, value]
                 has_mask = mask is not None
                 has_bias = bias is not None
                 if has_mask:
                     operands.append(mask)
                 if has_bias:
                     operands.append(bias)
-                safe_kwargs = {}
-                for key, value in kwargs.items():
-                    if hasattr(value, "aval"):
-                        safe_kwargs[key] = _DynamicParamWrapper(value)
-                    else:
-                        safe_kwargs[key] = value
+                static_kwargs = {
+                    "broadcast_dropout": broadcast_dropout,
+                    "dropout_rate": dropout_rate,
+                    "deterministic": deterministic,
+                    "dropout_rng": dropout_rng,
+                }
                 return cls._PRIM.bind(
                     *operands,
                     has_mask=has_mask,
                     has_bias=has_bias,
-                    **safe_kwargs,
+                    **{
+                        name: (
+                            _DynamicParamWrapper(argument)
+                            if hasattr(argument, "aval")
+                            else argument
+                        )
+                        for name, argument in static_kwargs.items()
+                        if argument is not None
+                    },
                 )
 
             return patched

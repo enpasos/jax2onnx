@@ -57,6 +57,7 @@ nav:
   - Home: index.md
   - User Guide:
       - Getting Started: user_guide/getting_started.md
+      - Faithful Inference: user_guide/faithful_inference.md
       - Validation & Deployment Readiness: user_guide/validation.md
       - RL Policy Deployment: user_guide/rl_policy_deployment.md
       - Quantized Models (Q/DQ): user_guide/quantization_qdq.md

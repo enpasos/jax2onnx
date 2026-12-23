@@ -1,7 +1,7 @@
 # jax2onnx/plugins/flax/nnx/relu.py
 
 from __future__ import annotations
-from typing import Any, Final, cast
+from typing import Final, cast
 
 from jax2onnx._compat.jax import (
     JaxprEqn,
@@ -12,6 +12,7 @@ from flax import nnx
 from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
+from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -97,18 +98,16 @@ class ReluPlugin(PrimitiveLeafPlugin):
         )
 
     # ---------------- monkey patch binding ----------------
-    @staticmethod
-    def patch_info() -> dict[str, Any]:
-        """
-        Provide a small patch so `flax.nnx.relu` binds our primitive during tracing.
-        The converter machinery will enter/exit this patch via plugin_binding().
-        """
-
+    @classmethod
+    def binding_specs(cls) -> list[AssignSpec | MonkeyPatchSpec]:
         def _patched_relu(x: ArrayLike) -> ArrayLike:
             return cast(ArrayLike, nnx_relu_p.bind(x))
 
-        return {
-            "patch_targets": [nnx],
-            "target_attribute": "relu",
-            "patch_function": lambda _: _patched_relu,
-        }
+        return [
+            MonkeyPatchSpec(
+                target="flax.nnx",
+                attr="relu",
+                make_value=lambda _: _patched_relu,
+                delete_if_missing=False,
+            )
+        ]

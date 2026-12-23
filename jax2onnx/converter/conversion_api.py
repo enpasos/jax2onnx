@@ -42,10 +42,13 @@ from jax2onnx.plugins.plugin_system import (
 )
 from jax2onnx.plugins.jax._autodiff_utils import backfill_missing_transpose_rules
 from jax2onnx.plugins._ir_shapes import _as_ir_dim_label
+from jax2onnx.plugins._runtime_flags import runtime_flag_scope
+from jax2onnx.plugins.flax._state_updates import explain_state_updates
 from jax2onnx.plugins.jax.random._physicalize import physicalize_closed_jaxpr
 
 from .ir_context import IRContext
 from .bfloat16_legalization import legalize_bfloat16_operators
+from .runtime_types import use_supported_types
 from .ir_versions import raise_ir_version_for_dtypes
 from .ir_optimizations import optimize_graph
 from .state_inputs import StateInputs
@@ -446,6 +449,7 @@ def _build_and_finalize_ir_model(
     # Not an optimization: a failure here must stop the export instead of
     # leaving a model that the target opset rejects.
     legalize_bfloat16_operators(ir_model)
+    use_supported_types(ir_model)
 
     try:
         _finalize_model_value_shapes(ir_model)
@@ -642,8 +646,8 @@ def _trace_to_jaxpr(
     sds_list = _as_sds_list(inputs)
     native_specs = jax.eval_shape(lambda *values: values, *sds_list)
     for index, (spec, native_spec) in enumerate(zip(sds_list, native_specs)):
-        canonical = np.dtype(native_spec.dtype)
-        if canonical != np.dtype(spec.dtype):
+        canonical = native_spec.dtype
+        if canonical != spec.dtype:
             raise ValueError(
                 f"Input {index} dtype {spec.dtype} would be narrowed to {canonical}; "
                 "configure JAX first, for example with jax.enable_x64()."
@@ -653,7 +657,7 @@ def _trace_to_jaxpr(
     def _wrapped(*xs: Any) -> Any:
         return fn(*xs, **frozen_params)
 
-    with _activate_plugin_worlds():
+    with explain_state_updates(), _activate_plugin_worlds():
         closed = jax.make_jaxpr(_wrapped)(*sds_list)
     if os.environ.get("J2O_PRINT_JAXPR", "0") == "1":
         try:
@@ -723,33 +727,35 @@ def to_onnx(
     2) Lower to onnx_ir (plugins; function bodies allowed).
     3) Run a single IR-wide optimization pass (cross-node cleanups).
     """
-    trace = _trace_to_jaxpr(
-        fn=fn,
-        inputs=inputs,
-        input_params=input_params,
-        inputs_as_nchw=inputs_as_nchw,
-        outputs_as_nchw=outputs_as_nchw,
-        input_names=input_names,
-        output_names=output_names,
-    )
-    # Typed PRNG keys have no ONNX dtype; in every prng_mode they travel as
-    # their uint32 key data.
-    physical = physicalize_closed_jaxpr(trace.closed_jaxpr)
-    if physical is not trace.closed_jaxpr:
-        trace = replace(trace, closed_jaxpr=physical, jaxpr=physical.jaxpr)
-    ctx = _create_ir_context(
-        opset=opset,
-        normalization_mode=normalization_mode,
-        input_specs=trace.sds_list,
-        frozen_params=trace.frozen_params,
-        record_primitive_calls_file=record_primitive_calls_file,
-        state=state,
-    )
-    _bind_closed_jaxpr_constants(ctx, trace.jaxpr, trace.closed_jaxpr.consts)
-    _bind_jaxpr_inputs(ctx, trace.jaxpr, inputs_as_nchw=trace.inputs_as_nchw)
+    # Function bodies are traced while lowering, so the scope covers both.
+    with runtime_flag_scope(input_params or ()):
+        trace = _trace_to_jaxpr(
+            fn=fn,
+            inputs=inputs,
+            input_params=input_params,
+            inputs_as_nchw=inputs_as_nchw,
+            outputs_as_nchw=outputs_as_nchw,
+            input_names=input_names,
+            output_names=output_names,
+        )
+        # Typed PRNG keys have no ONNX dtype; in every prng_mode they travel as
+        # their uint32 key data.
+        physical = physicalize_closed_jaxpr(trace.closed_jaxpr)
+        if physical is not trace.closed_jaxpr:
+            trace = replace(trace, closed_jaxpr=physical, jaxpr=physical.jaxpr)
+        ctx = _create_ir_context(
+            opset=opset,
+            normalization_mode=normalization_mode,
+            input_specs=trace.sds_list,
+            frozen_params=trace.frozen_params,
+            record_primitive_calls_file=record_primitive_calls_file,
+            state=state,
+        )
+        _bind_closed_jaxpr_constants(ctx, trace.jaxpr, trace.closed_jaxpr.consts)
+        _bind_jaxpr_inputs(ctx, trace.jaxpr, inputs_as_nchw=trace.inputs_as_nchw)
 
-    _lower_jaxpr_equations(ctx, trace.jaxpr)
-    _bind_jaxpr_outputs(ctx, trace.jaxpr, outputs_as_nchw=trace.outputs_as_nchw)
+        _lower_jaxpr_equations(ctx, trace.jaxpr)
+        _bind_jaxpr_outputs(ctx, trace.jaxpr, outputs_as_nchw=trace.outputs_as_nchw)
 
     return _build_and_finalize_ir_model(
         ctx,

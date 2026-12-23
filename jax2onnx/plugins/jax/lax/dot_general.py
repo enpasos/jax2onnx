@@ -506,6 +506,18 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
             rhs_val = cast_value_to_dtype(
                 ctx, rhs_val, work_dtype, name_hint="dot_rhs_accumulate"
             )
+        elif not result_dtype.is_floating_point():
+            # MatMul takes integers from 32 bits. The wider product, reduced to
+            # the result type, wraps like JAX's narrow one; for booleans, a
+            # nonzero count of matches means true.
+            if result_dtype == ir.DataType.BOOL or result_dtype.bitwidth < 32:
+                work_dtype = ir.DataType.INT32
+            lhs_val = cast_value_to_dtype(
+                ctx, lhs_val, work_dtype, name_hint="dot_lhs_integer"
+            )
+            rhs_val = cast_value_to_dtype(
+                ctx, rhs_val, work_dtype, name_hint="dot_rhs_integer"
+            )
 
         work_spec = out_spec
         if work_dtype != result_dtype:
@@ -532,6 +544,21 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
             rhs_batch,
         )
         if result is None:
+            if work_dtype in (ir.DataType.UINT32, ir.DataType.UINT64):
+                # ONNX Runtime has no unsigned Einsum kernel. Signed 64-bit
+                # arithmetic has the same low bits.
+                work_dtype = ir.DataType.INT64
+                lhs_val = cast_value_to_dtype(
+                    ctx, lhs_val, work_dtype, name_hint="dot_lhs_integer"
+                )
+                rhs_val = cast_value_to_dtype(
+                    ctx, rhs_val, work_dtype, name_hint="dot_rhs_integer"
+                )
+                work_spec = ir.Value(
+                    name=ctx.fresh_name("dot_work"),
+                    type=ir.TensorType(work_dtype),
+                    shape=out_spec.shape,
+                )
             result = self._lower_via_einsum(
                 ctx,
                 lhs_var,

@@ -297,15 +297,22 @@ class JnpMeanPlugin(PrimitiveLeafPlugin):
                         axes_param = tuple(int(ax) for ax in axis)
                     else:
                         axes_param = (int(axis),)
+                if axes_param == () or (axis is None and jnp.ndim(a) == 0):
+                    # ONNX reads an empty axis list as "all axes", and vmap can
+                    # add axes that must stay.
+                    raise NotImplementedError("jnp.mean over no axis")
 
-                return cls._PRIM.bind(
-                    a,
-                    axes=axes_param,
-                    dtype=dtype,
-                    out=out,
-                    keepdims=keepdims,
-                    where=where,
+                x = jnp.asarray(a)
+                result = jax.eval_shape(lambda v: orig(v, dtype=dtype), x).dtype
+                if jnp.issubdtype(result, jnp.complexfloating):
+                    raise NotImplementedError("jnp.mean of complex values")
+                # JAX adds up half precision in float32, where a long axis
+                # neither overflows nor loses its small entries.
+                work = jnp.promote_types(result, jnp.float32)
+                mean = cls._PRIM.bind(
+                    x.astype(work), axes=axes_param, dtype=None, keepdims=keepdims
                 )
+                return mean.astype(result)
 
             return _patched
 

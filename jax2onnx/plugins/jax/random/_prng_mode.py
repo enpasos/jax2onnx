@@ -2,10 +2,10 @@
 
 """Export-wide choice of how ``jax.random`` is lowered.
 
-``"onnx"`` (default) keeps the existing lowering to ONNX ``Random*`` operators,
-which ignores the key. ``"threefry"`` lowers JAX's own Threefry-2x32 PRNG to
-integer ONNX operators, so the exported model reproduces ``jax.random`` for a
-given key.
+``"threefry"`` (default) lowers JAX's own Threefry-2x32 PRNG to integer ONNX
+operators, so the exported model reproduces ``jax.random`` for a given key.
+``"onnx"`` uses ONNX ``Random*`` operators, which ignore the key: the model draws
+from the same distributions, but it does not return JAX's numbers.
 """
 
 from __future__ import annotations
@@ -15,10 +15,14 @@ from contextvars import ContextVar
 from typing import Final, Iterator, Literal, cast
 
 PrngMode = Literal["onnx", "threefry"]
+DEFAULT_PRNG_MODE: Final[PrngMode] = "threefry"
+NATIVE_RANDOM_CHOICE: Final[str] = (
+    'pass prng_mode="onnx" to sample with ONNX random operators, which ignore the key'
+)
 VALID_PRNG_MODES: Final[frozenset[str]] = frozenset({"onnx", "threefry"})
 
 _PRNG_MODE: Final[ContextVar[PrngMode]] = ContextVar(
-    "jax2onnx_prng_mode", default="onnx"
+    "jax2onnx_prng_mode", default=DEFAULT_PRNG_MODE
 )
 
 

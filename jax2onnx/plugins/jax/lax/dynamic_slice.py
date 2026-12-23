@@ -6,6 +6,7 @@ import jax
 import numpy as np
 import onnx_ir as ir
 
+from jax2onnx._compat.jax import Literal
 from jax2onnx.converter.typing_support import (
     LoweringContextProtocol,
     SymbolicDimOrigin,
@@ -27,6 +28,17 @@ from jax2onnx.plugins.jax.lax._index_utils import (
     _cast_to_i64,
     _infer_rank,
 )
+
+
+def _static_start(ctx: LoweringContextProtocol, start_var: Any) -> int | None:
+    """Return a start index that is known while exporting."""
+    if isinstance(start_var, Literal):
+        return int(start_var.val)
+    value = ctx.lookup_value_for_var(start_var)
+    constant = None if value is None else ir.convenience.get_const_tensor(value)
+    if constant is None or constant.size != 1:
+        return None
+    return int(constant.numpy().item())
 
 
 @register_native_primitive(
@@ -53,6 +65,19 @@ from jax2onnx.plugins.jax.lax._index_utils import (
                         "inputs": {3: {"const": 0.0}},
                     }
                 ],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "dynamic_slice_start_clamped",
+            "callable": lambda x, i: jax.lax.dynamic_slice(x, (i, i // 9), (2, 3)),
+            "input_values": [
+                np.arange(24, dtype=np.float32).reshape(4, 6),
+                np.asarray(9, dtype=np.int32),
+            ],
+            "expected_output_shapes": [(2, 3)],
+            "post_check_onnx_graph": EG(
+                ["Concat:2 -> Max:2 -> Min:2 -> Slice:2x3"],
                 no_unused_inputs=True,
             ),
         },
@@ -149,34 +174,6 @@ class DynamicSlicePlugin(PrimitiveLeafPlugin):
                 f"dynamic_slice expected {rank} start indices but got {len(start_vars)}"
             )
 
-        starts_vec_parts = []
-        axes_const = _const_i64(ctx, [0], "dyn_slice_unsq_axis")
-
-        for start_var in start_vars:
-            start_val = ctx.get_value_for_var(
-                start_var, name_hint=ctx.fresh_name("dyn_slice_start")
-            )
-            cast_scalar = _cast_to_i64(ctx, start_val, "dyn_slice_start_i64")
-
-            unsqueezed = ctx.builder.Unsqueeze(
-                cast_scalar,
-                axes_const,
-                _outputs=[ctx.fresh_name("dyn_slice_unsq")],
-            )
-            unsqueezed.type = ir.TensorType(ir.DataType.INT64)
-            _stamp_type_and_shape(unsqueezed, (1,))
-            _ensure_value_metadata(ctx, unsqueezed)
-            starts_vec_parts.append(unsqueezed)
-
-        starts_concat = ctx.builder.Concat(
-            *starts_vec_parts,
-            axis=0,
-            _outputs=[ctx.fresh_name("dyn_slice_starts")],
-        )
-        starts_concat.type = ir.TensorType(ir.DataType.INT64)
-        _stamp_type_and_shape(starts_concat, (rank,))
-        _ensure_value_metadata(ctx, starts_concat)
-
         slice_sizes = eqn.params.get("slice_sizes", ())
         try:
             const_sizes = [int(v) for v in slice_sizes]
@@ -214,6 +211,75 @@ class DynamicSlicePlugin(PrimitiveLeafPlugin):
                     slice_sizes_val.type = ir.TensorType(ir.DataType.INT64)
                     _stamp_type_and_shape(slice_sizes_val, (len(slice_sizes),))
                     _ensure_value_metadata(ctx, slice_sizes_val)
+
+        # JAX moves a start index so that the slice stays inside the operand.
+        operand_dims = tuple(operand_var.aval.shape)
+        full_axes = [
+            dim is size or dim == size for dim, size in zip(operand_dims, slice_sizes)
+        ]
+        limits = [
+            (
+                int(dim) - int(size)
+                if isinstance(dim, (int, np.integer))
+                and isinstance(size, (int, np.integer))
+                else None
+            )
+            for dim, size in zip(operand_dims, slice_sizes)
+        ]
+        const_starts: list[int | None] = []
+        for start_var, full, limit in zip(start_vars, full_axes, limits):
+            start = 0 if full else _static_start(ctx, start_var)
+            if start is not None and limit is not None:
+                start = min(max(start, 0), limit)
+            elif start is not None and start > 0:
+                start = None  # The valid range is known only at run time.
+            const_starts.append(None if start is None else max(start, 0))
+
+        if all(start is not None for start in const_starts):
+            starts_concat = _const_i64(ctx, const_starts, "dyn_slice_starts")
+        else:
+            starts_vec_parts = []
+            axes_const = _const_i64(ctx, [0], "dyn_slice_unsq_axis")
+            for start_var, start in zip(start_vars, const_starts):
+                if start is not None:
+                    starts_vec_parts.append(
+                        _const_i64(ctx, [start], "dyn_slice_start_const")
+                    )
+                    continue
+                start_val = ctx.get_value_for_var(
+                    start_var, name_hint=ctx.fresh_name("dyn_slice_start")
+                )
+                unsqueezed = ctx.builder.Unsqueeze(
+                    _cast_to_i64(ctx, start_val, "dyn_slice_start_i64"),
+                    axes_const,
+                    _outputs=[ctx.fresh_name("dyn_slice_unsq")],
+                )
+                unsqueezed.type = ir.TensorType(ir.DataType.INT64)
+                _stamp_type_and_shape(unsqueezed, (1,))
+                _ensure_value_metadata(ctx, unsqueezed)
+                starts_vec_parts.append(unsqueezed)
+
+            def _vector(op_type: str, *inputs: ir.Value, **attributes: Any) -> ir.Value:
+                value: ir.Value = getattr(ctx.builder, op_type)(
+                    *inputs,
+                    _outputs=[ctx.fresh_name(f"dyn_slice_{op_type.lower()}")],
+                    **attributes,
+                )
+                value.type = ir.TensorType(ir.DataType.INT64)
+                _stamp_type_and_shape(value, (rank,))
+                _ensure_value_metadata(ctx, value)
+                return value
+
+            requested = _vector("Concat", *starts_vec_parts, axis=0)
+            upper = (
+                _const_i64(ctx, limits, "dyn_slice_limits")
+                if all(limit is not None for limit in limits)
+                else _vector(
+                    "Sub", _shape_vec_for(operand_val, rank - 1), slice_sizes_val
+                )
+            )
+            lower = _const_i64(ctx, [0] * rank, "dyn_slice_zeros")
+            starts_concat = _vector("Min", _vector("Max", requested, lower), upper)
 
         ends_val = ctx.builder.Add(
             starts_concat,

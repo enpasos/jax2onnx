@@ -450,6 +450,13 @@ class DensePlugin(PrimitiveLeafPlugin):
             return orig_fn(self, x)
 
         def patched(self: Any, x: Any) -> Any:
+            if any(
+                getattr(self, name, None) is not None
+                for name in ("dot_general", "dot_general_cls")
+            ):
+                # A caller-supplied contraction can compute anything.
+                return call_orig(self, x)
+
             # Access pre-initialized parameters directly from the module's scope
             # This avoids calling self.param() which would try to compute shapes
             # from traced inputs during JAX tracing.

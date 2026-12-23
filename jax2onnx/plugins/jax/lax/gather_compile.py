@@ -413,7 +413,9 @@ def reorder_gathered_indices(
 
     result = []
 
-    if indices_var_indices != list(range(len(indices_var_indices))):
+    # A component that belongs to a full-size window selects nothing.
+    components = gir_instr.get("indices_input_shape", index_shape)[-1]
+    if indices_var_indices and indices_var_indices != list(range(components)):
         result += index_lastdim_gather_to_gir(indices_var_indices, index_shape)
 
     result.append(gir_instr)

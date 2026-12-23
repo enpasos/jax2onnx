@@ -302,11 +302,23 @@ def _resolve_definitely_equal_shape() -> Callable[[Any, Any], bool]:
 definitely_equal_shape: Callable[[Any, Any], bool] = _resolve_definitely_equal_shape()
 
 
+def named_axis_size(name: object) -> Any:
+    """Return the size of a named ``vmap`` axis, which may be symbolic.
+
+    The public ``jax.lax.axis_size`` converts the size to a Python integer and
+    therefore fails for a symbolic batch.
+    """
+    from jax._src import core as jax_core_src
+
+    return jax_core_src.get_axis_env().axis_size(name)
+
+
 __all__ = [
     "AbstractToken",
     "AbstractValue",
     "ClosedJaxpr",
     "DropVar",
+    "named_axis_size",
     "InconclusiveDimensionOperation",
     "Jaxpr",
     "JaxprEqn",

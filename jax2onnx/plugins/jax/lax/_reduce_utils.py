@@ -12,6 +12,7 @@ import onnx_ir as ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
+from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.plugins.jax.lax._index_utils import (
     _builder_op,
@@ -147,6 +148,14 @@ def _integer_reduce_sum(
     return value
 
 
+def _reduction_work_dtype(op_type: str, dtype: ir.DataType) -> ir.DataType | None:
+    """Return a wider type for an integer type that the operator does not accept."""
+    narrow = {ir.DataType.INT16, ir.DataType.UINT16}
+    if op_type not in {"ReduceMax", "ReduceMin"}:
+        narrow |= {ir.DataType.INT8, ir.DataType.UINT8}
+    return ir.DataType.INT32 if dtype in narrow else None
+
+
 def lower_reduction(
     ctx: LoweringContextProtocol,
     eqn: JaxprEqn,
@@ -228,6 +237,11 @@ def lower_reduction(
         "ReduceSum",
         "ReduceSumSquare",
     }:
+        work_dtype = _reduction_work_dtype(op_type, out_dtype_enum)
+        if work_dtype is not None:
+            reduced_input = cast_value_to_dtype(
+                ctx, reduced_input, work_dtype, name_hint="reduce_work"
+            )
         result = builder_reduce_with_axes(
             ctx,
             reduced_input,
@@ -235,8 +249,16 @@ def lower_reduction(
             axes=axes_attr,
             keepdims=keepdims_attr,
             name_hint=op_type.lower(),
-            output_name=desired_name,
+            output_name=None if work_dtype is not None else desired_name,
         )
+        if work_dtype is not None:
+            result.type = ir.TensorType(work_dtype)
+            _stamp_type_and_shape(result, tuple(out_var.aval.shape))
+            # Modulo 2**32 contains modulo 2**8 and 2**16, so a wrapped product
+            # keeps the value that JAX computes in the narrow type.
+            result = cast_value_to_dtype(
+                ctx, result, out_dtype_enum, name_hint=op_type.lower()
+            )
     else:
         raise ValueError(f"Unsupported reduction op: {op_type}")
 

@@ -21,6 +21,7 @@ from jax2onnx.plugins._ir_shapes import _ensure_value_metadata
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax._batching_utils import broadcast_batcher_compat
+from jax2onnx.plugins.jax.lax._integer_division import truncated_quotient
 from jax2onnx.plugins.jax.numpy._common import (
     get_orig_impl,
     jnp_binding_specs,
@@ -184,14 +185,15 @@ class JnpFmodPlugin(PrimitiveLeafPlugin):
             ctx.bind_value_for_var(out_var, result)
             return
 
-        div_val = ctx.builder.Div(
+        # For a zero divisor the product below is zero and leaves ``x``, as in JAX.
+        div_val, _ = truncated_quotient(
+            ctx,
             x_ready,
             y_ready,
-            _outputs=[ctx.fresh_name("jnp_fmod_div")],
+            shape=tuple(out_var.aval.shape),
+            y_shape=tuple(y_var.aval.shape),
+            name_hint="jnp_fmod_div",
         )
-        div_val.type = x_ready.type
-        div_val.shape = getattr(out_spec, "shape", None)
-        _ensure_value_metadata(ctx, div_val)
 
         mul_val = ctx.builder.Mul(
             div_val,

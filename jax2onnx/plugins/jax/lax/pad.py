@@ -9,11 +9,13 @@ import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
 import onnx_ir as ir
+from jax import lax
 
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -24,6 +26,24 @@ def _flatten(seq: Iterable[int]) -> list[int]:
     return [int(v) for v in seq]
 
 
+def _pad_between_entries(
+    x: jax.Array, value: jax.Array, *, padding_config: tuple[tuple[int, int, int], ...]
+) -> jax.Array:
+    """Insert the interior padding, which ONNX Pad does not have."""
+    for axis, (_, _, interior) in enumerate(padding_config):
+        size = x.shape[axis]
+        if interior == 0 or (isinstance(size, int) and size < 2):
+            continue
+        # Append the padding to every entry, then drop it behind the last one.
+        gaps = [(0, 0, 0)] * (x.ndim + 1)
+        gaps[axis + 1] = (0, interior, 0)
+        spread = size * (interior + 1)
+        x = lax.pad(lax.expand_dims(x, [axis + 1]), value, gaps)
+        x = lax.reshape(x, (*x.shape[:axis], spread, *x.shape[axis + 2 :]))
+        x = lax.slice_in_dim(x, 0, spread - interior, axis=axis)
+    return lax.pad(x, value, [(low, high, 0) for low, high, _ in padding_config])
+
+
 @register_native_primitive(
     jaxpr_primitive=jax.lax.pad_p.name,
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.lax.pad.html",
@@ -32,6 +52,15 @@ def _flatten(seq: Iterable[int]) -> list[int]:
     context="primitives.lax",
     component="pad",
     testcases=[
+        {
+            "testcase": "pad_interior",
+            "callable": lambda x: jax.lax.pad(
+                x, jnp.asarray(-1.0, dtype=x.dtype), ((1, 0, 2), (0, -1, 1))
+            ),
+            "input_shapes": [("B", 3)],
+            "expected_output_shapes": [("3*B - 1", 4)],
+            "post_check_onnx_graph": EG(["Pad -> Reshape -> Slice"]),
+        },
         {
             "testcase": "pad_const_1d",
             "callable": lambda x: jax.lax.pad(
@@ -154,11 +183,11 @@ class PadPlugin(PrimitiveLeafPlugin):
         if padding_config is None:
             raise ValueError("padding_config parameter is required for lax.pad")
 
-        interiors = [int(interior) for (_, _, interior) in padding_config]
-        if any(v != 0 for v in interiors):
-            raise NotImplementedError(
-                "lax.pad with interior padding > 0 is not supported in ONNX Pad"
+        if any(interior != 0 for (_, _, interior) in padding_config):
+            lower_decomposition(
+                ctx, eqn, _pad_between_entries, padding_config=tuple(padding_config)
             )
+            return
 
         data_val = ctx.get_value_for_var(data_var, name_hint=ctx.fresh_name("pad_data"))
         pad_raw = ctx.get_value_for_var(const_var, name_hint=ctx.fresh_name("pad_cval"))

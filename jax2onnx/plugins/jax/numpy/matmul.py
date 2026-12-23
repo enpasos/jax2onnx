@@ -33,7 +33,11 @@ from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
-from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
+from jax2onnx.plugins.jax.numpy._common import (
+    get_orig_impl,
+    make_jnp_primitive,
+    promote_for_matmul,
+)
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins.plugin_system import (
@@ -449,6 +453,7 @@ class JnpMatmulPlugin(PrimitiveLeafPlugin):
                         preferred_element_type=preferred_element_type,
                         out_sharding=out_sharding,
                     )
+                a, b = promote_for_matmul(a, b)
                 params = {}
                 if precision is not None:
                     params["precision"] = precision

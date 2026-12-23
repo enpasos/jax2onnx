@@ -121,25 +121,12 @@ register_example(
                 dropout_key=with_prng_key(2),
             ),
             "input_shapes": [(30,)],
+            # The mask follows the dropout key, as in JAX.
             "post_check_onnx_graph": expect_graph(
-                [
-                    (
-                        "Reshape:1x30 -> Gemm:1x20 -> Reshape:20 -> LayerNormalization:20 -> Dropout:20 -> Gelu:20 -> Reshape:1x20 -> Gemm:1x10 -> Reshape:10",
-                        {"counts": {"Reshape": 4}},
-                    ),
-                    (
-                        "Dropout:20",
-                        {
-                            "inputs": {
-                                1: {"const": 0.2},
-                                2: {"const_bool": True},
-                            }
-                        },
-                    ),
-                ],
+                ["BitwiseXor", "LayerNormalization:20"],
+                must_absent=["Dropout", "RandomUniformLike"],
                 no_unused_inputs=True,
             ),
-            "skip_numeric_validation": True,
         },
         {
             "testcase": "mlp_inference_mode",
@@ -179,25 +166,12 @@ register_example(
                 dropout_key=with_prng_key(7),
             ),
             "input_shapes": [(8, 30)],
+            # The mask follows the dropout key, as in JAX.
             "post_check_onnx_graph": expect_graph(
-                [
-                    (
-                        "Gemm:8x20 -> LayerNormalization:8x20 -> Dropout:8x20 -> Gelu:8x20 -> Gemm:8x10",
-                        {"counts": {"Reshape": 0}},
-                    ),
-                    (
-                        "Dropout:8x20",
-                        {
-                            "inputs": {
-                                1: {"const": 0.2},
-                                2: {"const_bool": True},
-                            }
-                        },
-                    ),
-                ],
+                ["BitwiseXor", "LayerNormalization:8x20"],
+                must_absent=["Dropout", "RandomUniformLike"],
                 no_unused_inputs=True,
             ),
-            "skip_numeric_validation": True,
         },
     ],
 )

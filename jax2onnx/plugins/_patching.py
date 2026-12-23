@@ -1,12 +1,24 @@
 # jax2onnx/plugins/_patching.py
 
 from __future__ import annotations
-from dataclasses import dataclass
+
+import functools
+import inspect
+import logging
 from contextlib import contextmanager
+from dataclasses import dataclass
 from importlib import import_module
-from typing import Any, Callable, Final, Iterator, Union, Tuple
+from typing import Any, Callable, Final, Iterator, Tuple, Union
+
+from jax2onnx.converter.faithfulness import UnfaithfulExportError
+
+logger: logging.Logger = logging.getLogger(__name__)
 
 _MISSING: Final[object] = object()
+_POSITIONAL: Final = (
+    inspect.Parameter.POSITIONAL_ONLY,
+    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+)
 
 
 def _resolve(target: Union[str, Any]) -> Any:
@@ -37,6 +49,155 @@ class MonkeyPatchSpec:
 PatchSpec = Union[AssignSpec, MonkeyPatchSpec]
 
 
+def _signature(function: Callable[..., Any]) -> inspect.Signature | None:
+    try:
+        # A patch made with functools.wraps would report the signature it replaces.
+        return inspect.signature(function, follow_wrapped=False)
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_default(value: Any, parameter: inspect.Parameter) -> bool:
+    """Whether ``value`` is the default, without evaluating arrays or tracers."""
+    default = parameter.default
+    if value is default:
+        return True
+    plain = (bool, int, float, str, tuple, type(None))
+    return (
+        type(value) is type(default)
+        and isinstance(value, plain)
+        and bool(value == default)
+    )
+
+
+class _CallTranslator:
+    """Translate calls of an original function into calls of its patch.
+
+    A patch declares the parameters it lowers, sometimes under other names or
+    in another order. An argument it does not declare must neither be dropped
+    nor raise: the call is then traced from the original implementation.
+    """
+
+    def __init__(self, original: Callable[..., Any], patched: Callable[..., Any]):
+        self._original = _signature(original)
+        self._patched = _signature(patched)
+        self._names: dict[str, str] = {}
+        self._same_positions = False
+        if self._original is None or self._patched is None:
+            return
+        source = list(self._original.parameters.values())
+        target = list(self._patched.parameters.values())
+        source_names = {parameter.name for parameter in source}
+        accepted = {
+            parameter.name
+            for parameter in target
+            if parameter.kind
+            not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+        }
+        source_positional = [p.name for p in source if p.kind in _POSITIONAL]
+        target_positional = [p.name for p in target if p.kind in _POSITIONAL]
+        self._names = {name: name for name in source_names & accepted}
+        for old, new in zip(source_positional, target_positional):
+            # The patch may call the parameter at this position differently.
+            if old not in accepted and new not in source_names:
+                self._names[old] = new
+        self._same_positions = all(
+            self._names.get(old, old) == new
+            for old, new in zip(source_positional, target_positional)
+        )
+        self._collects_positional = any(
+            p.kind is inspect.Parameter.VAR_POSITIONAL for p in target
+        )
+        self._collects_keywords = any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in target
+        )
+
+    def translate(
+        self, args: tuple[Any, ...], kwargs: dict[str, Any]
+    ) -> tuple[tuple[Any, ...], dict[str, Any]] | None:
+        """Return the arguments for the patch, or ``None`` to use the original."""
+        if self._original is None or self._patched is None:
+            return args, kwargs
+        if self._same_positions or not args:
+            try:
+                self._patched.bind(*args, **kwargs)
+            except TypeError:
+                pass
+            else:
+                return args, kwargs
+        if self._collects_positional:
+            return args, kwargs
+        try:
+            bound = self._original.bind(*args, **kwargs)
+        except TypeError:
+            # Not a valid call of the original; let the patch report it.
+            return args, kwargs
+
+        values: dict[str, Any] = {}
+        for name, value in bound.arguments.items():
+            parameter = self._original.parameters[name]
+            if parameter.kind is inspect.Parameter.VAR_KEYWORD:
+                if value and not self._collects_keywords:
+                    return None
+                values.update(value)
+            elif parameter.kind is inspect.Parameter.VAR_POSITIONAL:
+                if value:
+                    return None
+            elif name in self._names:
+                values[self._names[name]] = value
+            elif self._collects_keywords:
+                values[name] = value
+            elif not _is_default(value, parameter):
+                return None
+
+        positional: list[Any] = []
+        for parameter in self._patched.parameters.values():
+            if parameter.kind not in _POSITIONAL or parameter.name not in values:
+                break
+            positional.append(values.pop(parameter.name))
+        try:
+            self._patched.bind(*positional, **values)
+        except TypeError:
+            return None
+        return tuple(positional), values
+
+
+def _wrap_patch(
+    original: Callable[..., Any], patched: Callable[..., Any]
+) -> Callable[..., Any]:
+    """Give ``patched`` the calling convention and attributes of ``original``.
+
+    ``patched`` may raise ``NotImplementedError`` for a call it cannot lower.
+    """
+    translator: _CallTranslator | None = None
+
+    @functools.wraps(original)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        nonlocal translator
+        if translator is None:
+            translator = _CallTranslator(original, patched)
+        translated = translator.translate(args, kwargs)
+        if translated is not None:
+            try:
+                return patched(*translated[0], **translated[1])
+            except UnfaithfulExportError:
+                raise
+            except NotImplementedError as refusal:
+                declined = refusal
+            # The patch has no ONNX equivalent for this call. The original
+            # implementation consists of simpler operations that may have one.
+            logger.debug("Tracing %r as it is: %s", original, declined)
+        return original(*args, **kwargs)
+
+    if not inspect.isroutine(original):
+        # Objects such as jnp.add keep methods (reduce, at, outer, ...) that a
+        # plain function lacks.
+        for name in dir(original):
+            if not name.startswith("_") and not hasattr(wrapper, name):
+                setattr(wrapper, name, getattr(original, name))
+    return wrapper
+
+
 @contextmanager
 def apply_patches(specs: list[PatchSpec]) -> Iterator[None]:
     applied: list[Tuple[Any, str, Any]] = []
@@ -48,6 +209,12 @@ def apply_patches(specs: list[PatchSpec]) -> Iterator[None]:
                 setattr(tgt, s.attr, s.value)
             else:  # MonkeyPatchSpec
                 new_val = s.make_value(None if orig is _MISSING else orig)
+                if (
+                    new_val is not orig
+                    and callable(orig)
+                    and inspect.isroutine(new_val)
+                ):
+                    new_val = _wrap_patch(orig, new_val)
                 setattr(tgt, s.attr, new_val)
             applied.append((tgt, s.attr, orig))
         yield

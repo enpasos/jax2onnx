@@ -24,7 +24,11 @@ from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
-from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
+from jax2onnx.plugins.jax.numpy._common import (
+    get_orig_impl,
+    make_jnp_primitive,
+    promote_for_matmul,
+)
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -253,6 +257,7 @@ class JnpDotPlugin(PrimitiveLeafPlugin):
                         out_sharding=out_sharding,
                     )
 
+                a_arr, b_arr = promote_for_matmul(a_arr, b_arr)
                 params: dict[str, Any] = {}
                 if precision is not None:
                     params["precision"] = precision

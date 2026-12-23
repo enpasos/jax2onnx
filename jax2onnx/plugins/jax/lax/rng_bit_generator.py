@@ -8,10 +8,15 @@ import jax
 import numpy as np
 import onnx_ir as ir
 
+from jax2onnx.converter.faithfulness import UnfaithfulExportError
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins.jax.random._prng_mode import (
+    NATIVE_RANDOM_CHOICE,
+    threefry_enabled,
+)
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -42,9 +47,10 @@ from jax2onnx.plugins.plugin_system import (
                 key, shape=(2, 3), dtype=np.uint32
             ),
             "input_values": [np.asarray([0, 1], dtype=np.uint32)],
+            "prng_mode": "onnx",
             "skip_numeric_validation": True,
             "post_check_onnx_graph": EG(
-                ["Identity", "RandomUniform -> Cast"],
+                ["Identity", "RandomUniform -> Mul -> Cast"],
                 no_unused_inputs=True,
             ),
             "run_only_f32_variant": True,
@@ -55,6 +61,17 @@ class RngBitGeneratorPlugin(PrimitiveLeafPlugin):
     """Lower ``lax.rng_bit_generator`` with stateless ONNX random generation."""
 
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
+        if threefry_enabled():
+            raise UnfaithfulExportError(
+                "jax.lax.rng_bit_generator",
+                "XLA generates these bits with an algorithm that depends on the "
+                "backend, so the exported model cannot reproduce them.",
+                [
+                    "use jax.random with a key of the default 'threefry2x32' "
+                    "generator, which exports exactly",
+                    NATIVE_RANDOM_CHOICE,
+                ],
+            )
         key_var = eqn.invars[0]
         out_key_var, out_bits_var = eqn.outvars
         params = dict(getattr(eqn, "params", {}) or {})
@@ -107,11 +124,24 @@ class RngBitGeneratorPlugin(PrimitiveLeafPlugin):
         _stamp_type_and_shape(unit, bits_shape)
         _ensure_value_metadata(ctx, unit)
 
+        # A uniform number in [0, 1) alone would truncate to zero.
+        scale = ctx.builder.add_initializer_from_scalar(
+            name=ctx.fresh_name("rngbg_scale"),
+            value=np.asarray(2.0 ** (8 * bits_np_dtype.itemsize), dtype=np.float32),
+        )
+        scaled = cast(
+            ir.Value,
+            ctx.builder.Mul(unit, scale, _outputs=[ctx.fresh_name("rngbg_scaled")]),
+        )
+        scaled.type = ir.TensorType(ir.DataType.FLOAT)
+        _stamp_type_and_shape(scaled, bits_shape)
+        _ensure_value_metadata(ctx, scaled)
+
         bits_name = getattr(out_bits_spec, "name", None) or ctx.fresh_name("rngbg_bits")
         bits_out = cast(
             ir.Value,
             ctx.builder.Cast(
-                unit,
+                scaled,
                 to=int(bits_dtype_enum.value),
                 _outputs=[bits_name],
             ),

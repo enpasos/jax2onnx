@@ -10,6 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
+from jax import lax
 from jax2onnx._compat.jax import (
     AbstractValue,
     JaxprEqn,
@@ -22,7 +23,11 @@ from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
-from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
+from jax2onnx.plugins.jax.numpy._common import (
+    get_orig_impl,
+    make_jnp_primitive,
+    promote_for_matmul,
+)
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.jax.lax.dot_general import lower_batched_matmul
 from jax2onnx.plugins.plugin_system import (
@@ -721,7 +726,7 @@ class JnpEinsumPlugin(PrimitiveLeafPlugin):
             "out_sharding",
         }
         # Allow out_sharding for compatibility, but ignore sharding hints during export.
-        bindable_kwargs = {"precision", "optimize", "_dot_general"}
+        bindable_kwargs = {"precision", "optimize"}
 
         def _make_value(
             orig: Callable[..., jax.Array] | None,
@@ -731,7 +736,7 @@ class JnpEinsumPlugin(PrimitiveLeafPlugin):
             setattr(cls._PRIM, storage_slot, orig)
 
             def _patched(
-                equation: str,
+                equation: Any,
                 *operands: ArrayLike,
                 **kwargs: Any,
             ) -> jax.Array:
@@ -741,6 +746,10 @@ class JnpEinsumPlugin(PrimitiveLeafPlugin):
                         f"Unsupported kwargs for jnp.einsum: {tuple(sorted(unknown))}"
                     )
 
+                if not isinstance(equation, str):
+                    return orig(equation, *operands, **kwargs)
+                if kwargs.get("_dot_general", lax.dot_general) is not lax.dot_general:
+                    raise NotImplementedError("The caller replaces dot_general")
                 given = {
                     key: kwargs[key]
                     for key in bindable_kwargs
@@ -756,7 +765,11 @@ class JnpEinsumPlugin(PrimitiveLeafPlugin):
                     return orig(
                         equation, *operands, preferred_element_type=requested, **given
                     )
-                return cls._PRIM.bind(*operands, equation=str(equation), **given)
+                arrays = promote_for_matmul(*operands)
+                if jnp.issubdtype(arrays[0].dtype, jnp.unsignedinteger):
+                    # ONNX Runtime has no unsigned kernel for Einsum, but for MatMul.
+                    raise NotImplementedError("Unsigned Einsum")
+                return cls._PRIM.bind(*arrays, equation=equation, **given)
 
             return _patched
 

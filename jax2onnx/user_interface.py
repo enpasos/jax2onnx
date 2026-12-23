@@ -80,6 +80,7 @@ import onnx_ir as ir
 from jax import core
 
 from jax2onnx._compat.jax import preserve_precision_globals
+from jax2onnx._operator_schemas import check_operators
 from jax2onnx.converter.conversion_api import (
     InputSpec,
     ShapeDimSpec,
@@ -88,10 +89,12 @@ from jax2onnx.converter.conversion_api import (
 )
 from jax2onnx.converter.four_bit_weights import orient_four_bit_weights
 from jax2onnx.converter.ir_postprocess import postprocess_ir_model
+from jax2onnx.converter.pytree_io import CallArguments, flat_values
 from jax2onnx.converter.state_inputs import StateInput, prepare_state_inputs
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins.plugin_system import onnx_function as onnx_function_impl
 from jax2onnx.plugins.jax.random._prng_mode import (
+    DEFAULT_PRNG_MODE,
     PrngMode,
     normalize_prng_mode,
     prng_mode_scope,
@@ -169,7 +172,19 @@ def _normalize_shape_tuple(candidate: Sequence[Any]) -> ShapeTupleSpec:
     return tuple(dims)
 
 
-def _normalize_input_specs(raw_inputs: Sequence[UserInputSpec]) -> List[InputSpec]:
+def _leaf_layout_indices(
+    arguments: CallArguments, indices: Optional[Sequence[int]]
+) -> Optional[Sequence[int]]:
+    """Translate argument positions into positions of model inputs."""
+    if indices is None:
+        return None
+    return [
+        arguments.leaf_index(index) if 0 <= index < len(arguments) else index
+        for index in indices
+    ]
+
+
+def _normalize_input_specs(raw_inputs: Sequence[Any]) -> List[InputSpec]:
     normalized: List[InputSpec] = []
     for item in raw_inputs:
         if isinstance(item, jax.ShapeDtypeStruct):
@@ -205,8 +220,8 @@ def _normalize_input_specs(raw_inputs: Sequence[UserInputSpec]) -> List[InputSpe
             continue
         raise TypeError(
             "Invalid 'inputs' entry. Expected a jax.ShapeDtypeStruct, "
-            "jax.core.ShapedArray, array-like object, or shape tuple/list. "
-            f"Received {type(item)}."
+            "jax.core.ShapedArray, array-like object, shape tuple/list, or a "
+            f"pytree of these. Received {type(item)}."
         )
     return normalized
 
@@ -529,7 +544,7 @@ def to_onnx(
     output_names: Optional[Sequence[str]] = None,
     export_mode: ExportMode = "standard",
     normalization_mode: NormalizationMode = "auto",
-    prng_mode: PrngMode = "onnx",
+    prng_mode: PrngMode = DEFAULT_PRNG_MODE,
     state: Optional[Sequence[StateInput]] = None,
     allow_unused_state: bool = False,
     **removed_options: Never,
@@ -549,7 +564,11 @@ def to_onnx(
             * any array-like object exposing `.shape` and `.dtype`
               (e.g. `jax.Array`, `np.ndarray`);
             * a tuple/list of ints/strs describing the desired shape.
-              Example: `[('B', 128), (1, 10)]` implies two inputs, the first with a dynamic batch dimension 'B' and fixed size 128.
+              Example: `[('B', 128), (1, 10)]` implies two inputs, the first with a dynamic batch dimension 'B' and fixed size 128;
+            * a pytree of the entries above, such as a dict or an `nnx.State`.
+              Each array in it becomes a model input named after its path,
+              for example `in_0.encoder.mean`. A typed PRNG key becomes a
+              `uint32` input with the words of the key.
         input_params: Keyword arguments supplied when tracing the callable,
             such as `"deterministic"` flags. These are normally fixed at export.
             Referenced values required by ONNX Functions may become graph inputs;
@@ -574,6 +593,7 @@ def to_onnx(
             transpose the NHWC output derived from JAX graph to NCHW before returning it.
         input_names: Optional sequence of names for positional model inputs.
             When provided, names are assigned by positional index (0-based) after conversion.
+            The name of a pytree input is the prefix of the names of its arrays.
             These names do not apply to entries supplied through `input_params`.
         output_names: Optional sequence of names for model outputs (0-based).
             Names are assigned after conversion in output order.
@@ -599,14 +619,14 @@ def to_onnx(
             LayerNorm with use_fast_variance=False traces JAX in every mode.
             `"force_decomposed"` selects the explicit graph. Runtime graph optimization is separate from
             the exported representation. See the user guide for tested limits.
-        prng_mode: The default `"onnx"` uses ONNX random operators that ignore
-            the key. `"threefry"` reproduces JAX's random bits for a given key
-            with `jax_threefry_partitionable=True` (the JAX default). Floating
-            samples can differ slightly due to rounding. Threefry `bits`,
-            `split` and `fold_in` need opset 18 or later. Both modes use
-            Threefry for `split`. Samplers that build floats from bits, such
-            as `uniform` and `normal`, use `BitCast` from opset 26 and an
-            exact arithmetic equivalent below it. Shapes must be static.
+        prng_mode: The default `"threefry"` reproduces JAX's random bits for a
+            given key with `jax_threefry_partitionable=True` (the JAX default).
+            Floating samples can differ slightly due to rounding. It needs opset
+            18 or later; samplers that build floats from bits, such as `uniform`
+            and `normal`, use `BitCast` from opset 26 and an exact arithmetic
+            equivalent below it. `"onnx"` asks for ONNX random operators, which
+            ignore the key and give other samples than JAX. `split`, `fold_in`
+            and `key` use Threefry in both modes.
         state: Optional sequence of `StateInput` entries. Each names one array
             that is a pytree leaf of `fn` and exports it as a graph input with
             the array as its saved default, instead of an anonymous constant.
@@ -624,6 +644,9 @@ def to_onnx(
         ValueError: If `return_mode` is "file" but `output_path` is not provided.
         ValueError: If `return_mode` is invalid.
         TypeError: If `input_params` keys are not strings.
+        UnfaithfulExportError: If the model would behave differently from JAX.
+            The message names the operation, explains the difference and lists
+            the choices to proceed.
 
     Example:
         ```python
@@ -660,16 +683,27 @@ def to_onnx(
         unexpected = next(iter(removed_options))
         raise TypeError(f"to_onnx() got an unexpected keyword argument {unexpected!r}")
 
+    # Formatted only when enabled: `inputs` can hold all arrays of a model.
     _LOGGER.info(
-        f"Converting JAX function to ONNX model with parameters: "
-        f"model_name={model_name}, opset={opset}, input_shapes={inputs}, "
-        f"input_params={input_params}, "
-        f"record_primitive_calls_file={record_primitive_calls_file}, "
-        f"return_mode={return_mode}, output_path={output_path}, "
-        f"inputs_as_nchw={inputs_as_nchw}, outputs_as_nchw={outputs_as_nchw}, "
-        f"input_names={input_names}, output_names={output_names}, "
-        f"export_mode={export_mode}, normalization_mode={normalization_mode}, "
-        f"prng_mode={prng_mode}"
+        "Converting JAX function to ONNX model with parameters: "
+        "model_name=%s, opset=%s, input_shapes=%s, input_params=%s, "
+        "record_primitive_calls_file=%s, return_mode=%s, output_path=%s, "
+        "inputs_as_nchw=%s, outputs_as_nchw=%s, input_names=%s, output_names=%s, "
+        "export_mode=%s, normalization_mode=%s, prng_mode=%s",
+        model_name,
+        opset,
+        inputs,
+        input_params,
+        record_primitive_calls_file,
+        return_mode,
+        output_path,
+        inputs_as_nchw,
+        outputs_as_nchw,
+        input_names,
+        output_names,
+        export_mode,
+        normalization_mode,
+        prng_mode,
     )
 
     # Determine the nature of the 'inputs' argument to prepare for to_onnx_impl
@@ -686,20 +720,25 @@ def to_onnx(
             )
         file_path = os.fspath(output_path)
 
-    normalized_inputs: List[InputSpec] = []
-    if inputs:
-        normalized_inputs = _normalize_input_specs(inputs)
+    # A pytree argument contributes one model input for each of its arrays.
+    arguments = CallArguments(inputs or ())
+    normalized_inputs: List[InputSpec] = _normalize_input_specs(arguments.leaves)
 
     normalized_input_names = _normalize_io_names(input_names, kind="input_names")
     normalized_output_names = _normalize_io_names(output_names, kind="output_names")
 
     if normalized_input_names is not None and len(normalized_input_names) != len(
-        normalized_inputs
+        arguments
     ):
         raise ValueError(
             f"input_names length ({len(normalized_input_names)}) must match "
-            f"the number of positional inputs ({len(normalized_inputs)})."
+            f"the number of positional inputs ({len(arguments)})."
         )
+    if arguments.structured:
+        normalized_input_names = arguments.names(
+            normalized_input_names or [f"in_{index}" for index in range(len(arguments))]
+        )
+        inputs_as_nchw = _leaf_layout_indices(arguments, inputs_as_nchw)
 
     param_map: Dict[str, object] = {}
     if input_params:
@@ -740,8 +779,9 @@ def to_onnx(
         data_input_count=len(normalized_inputs),
         reserved_names=reserved_state_names,
         allow_unused=allow_unused_state,
+        assemble=arguments.assemble,
     )
-    export_fn: Callable[..., Any] = fn
+    export_fn: Callable[..., Any] = arguments.flat_callable(fn)
     export_inputs: List[InputSpec] = normalized_inputs
     export_input_names = normalized_input_names
     if state_inputs is not None:
@@ -849,6 +889,7 @@ def to_onnx(
             result, positional[len(normalized_inputs) :]
         )
     orient_four_bit_weights(result.graph, protected)
+    check_operators(result)
     if normalized_mode == "ir":
         return result
 
@@ -1021,12 +1062,14 @@ def allclose(
         atol,
     )
 
-    xs = _validation_inputs_to_arrays(inputs)
+    arguments = CallArguments(inputs)
+    xs = _validation_inputs_to_arrays(arguments.leaves)
+    inputs_as_nchw = _leaf_layout_indices(arguments, inputs_as_nchw)
 
     params = dict(input_params or {})
     with preserve_precision_globals():
         return _run_allclose(
-            fn,
+            arguments.flat_callable(fn),
             onnx_model_path,
             xs,
             params,
@@ -1095,7 +1138,9 @@ def allclose_onnxruntime_web(
         ```
     """
 
-    xs = _validation_inputs_to_arrays(inputs)
+    arguments = CallArguments(inputs)
+    xs = _validation_inputs_to_arrays(arguments.leaves)
+    inputs_as_nchw = _leaf_layout_indices(arguments, inputs_as_nchw)
     params = dict(input_params or {})
 
     try:
@@ -1351,8 +1396,7 @@ def _run_allclose(
         return False, f"Failed to evaluate JAX function: {exc}"
 
     jax_host = jax.device_get(jax_result)
-    jax_flat, _ = jax.tree_util.tree_flatten(jax_host)
-    jax_outputs = [_to_numpy_output(val) for val in jax_flat]
+    jax_outputs = [_to_numpy_output(val) for val in flat_values(jax_host)]
 
     if len(jax_outputs) != len(ort_outputs):
         return (
@@ -1464,8 +1508,15 @@ def _build_ort_inputs(
     return feed
 
 
+def _key_words(value: Any) -> Any:
+    """Return the ``uint32`` words that stand for a typed key in a model."""
+    if jnp.issubdtype(getattr(value, "dtype", None), jax.dtypes.prng_key):
+        return jax.random.key_data(value)
+    return value
+
+
 def _to_numpy_input(value: Any, input_meta: Any) -> np.ndarray:
-    arr = cast(np.ndarray, np.asarray(value))
+    arr = cast(np.ndarray, np.asarray(_key_words(value)))
     expected_dtype = getattr(input_meta, "type", None)
 
     if isinstance(expected_dtype, str) and expected_dtype.startswith("tensor("):
@@ -1540,7 +1591,7 @@ def _to_jax_kwarg(value: Any) -> Any:
 def _to_numpy_output(value: Any) -> np.ndarray:
     if isinstance(value, np.ndarray):
         return value
-    return cast(np.ndarray, np.asarray(value))
+    return cast(np.ndarray, np.asarray(_key_words(value)))
 
 
 def _is_floating_dtype(arr: np.ndarray) -> bool:

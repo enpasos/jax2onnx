@@ -11,7 +11,7 @@ import onnx_ir as ir
 from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.ir_utils import ir_dtype_to_numpy, numpy_dtype_to_ir
+from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx._compat.jax import (
@@ -36,8 +36,8 @@ _BERNOULLI_PRIM.multiple_results = False
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.random.bernoulli.html",
     onnx=[
         {
-            "component": "Bernoulli",
-            "doc": "https://onnx.ai/onnx/operators/onnx__Bernoulli.html",
+            "component": "RandomUniformLike",
+            "doc": "https://onnx.ai/onnx/operators/onnx__RandomUniformLike.html",
         }
     ],
     since="0.12.1",
@@ -53,8 +53,9 @@ _BERNOULLI_PRIM.multiple_results = False
             "expected_output_shapes": [(2, 3)],
             "opset_version": 21,
             "run_only_f32_variant": True,
+            "prng_mode": "onnx",
             "post_check_onnx_graph": EG(
-                ["Bernoulli:2x3"],
+                ["RandomUniformLike:2x3 -> Less:2x3"],
                 no_unused_inputs=True,
             ),
         },
@@ -70,8 +71,9 @@ _BERNOULLI_PRIM.multiple_results = False
             "expected_output_shapes": [(2, 3)],
             "opset_version": 21,
             "run_only_f32_variant": True,
+            "prng_mode": "onnx",
             "post_check_onnx_graph": EG(
-                ["Bernoulli:2x3"],
+                ["RandomUniformLike:2x3 -> Less:2x3"],
                 no_unused_inputs=True,
             ),
         },
@@ -141,24 +143,18 @@ class RandomBernoulliPlugin(PrimitiveLeafPlugin):
             expanded.shape = ir.Shape(target_shape)
             p_input = expanded
 
-        # ORT Bernoulli currently produces inverted booleans relative to JAX.
-        # Feed (1 - p) so external semantics match jax.random.bernoulli.
-        p_dtype_enum = getattr(getattr(p_input, "type", None), "dtype", None)
-        one_dtype = ir_dtype_to_numpy(p_dtype_enum, default=None) or np.dtype(
-            np.float32
-        )
-        one_const = ctx.builder.add_initializer_from_scalar(
-            name=ctx.fresh_name("bernoulli_one"),
-            value=np.asarray(1.0, dtype=one_dtype),
-        )
-        prob_for_onnx = ctx.builder.Sub(
-            one_const,
+        # The text of the ONNX Bernoulli operator gives 1 with probability p, but
+        # its function definition, which ONNX Runtime executes, gives 1 with
+        # probability 1 - p. The comparison JAX uses has one meaning everywhere.
+        uniform = ctx.builder.RandomUniformLike(
             p_input,
-            _outputs=[ctx.fresh_name("bernoulli_prob_onnx")],
+            low=0.0,
+            high=1.0,
+            _outputs=[ctx.fresh_name("bernoulli_uniform")],
         )
-        prob_for_onnx.type = p_input.type
+        uniform.type = p_input.type
         if getattr(p_input, "shape", None) is not None:
-            prob_for_onnx.shape = p_input.shape
+            uniform.shape = p_input.shape
 
         desired_name = getattr(out_spec, "name", None) or ctx.fresh_name(
             "bernoulli_out"
@@ -167,12 +163,7 @@ class RandomBernoulliPlugin(PrimitiveLeafPlugin):
         if callable(producer) and producer() is not None:
             desired_name = ctx.fresh_name("bernoulli_out")
 
-        result = ctx.builder.Bernoulli(
-            prob_for_onnx,
-            _outputs=[desired_name],
-            dtype=int(ir.DataType.BOOL.value),
-            seed=0.0,
-        )
+        result = ctx.builder.Less(uniform, p_input, _outputs=[desired_name])
 
         if getattr(out_spec, "type", None) is not None:
             result.type = out_spec.type
@@ -181,8 +172,8 @@ class RandomBernoulliPlugin(PrimitiveLeafPlugin):
 
         if getattr(out_spec, "shape", None) is not None:
             result.shape = out_spec.shape
-        elif getattr(prob_for_onnx, "shape", None) is not None:
-            result.shape = prob_for_onnx.shape
+        elif getattr(p_input, "shape", None) is not None:
+            result.shape = p_input.shape
 
         ctx.bind_value_for_var(out_var, result)
 

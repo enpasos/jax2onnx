@@ -24,6 +24,8 @@ from jax2onnx.plugins._ir_shapes import (
 )
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax.lax._index_utils import (
+    _builder_op,
+    _cast_to_i64,
     _const_i64,
     _gather_int_scalar,
     _lower_i64_vector,
@@ -154,6 +156,118 @@ def _fill_value_array(fill_value: Any, dtype: ir.DataType) -> np.ndarray[Any, An
         return _default_fill_value(dtype)
     np_dtype = ir_dtype_to_numpy(dtype, default=np.dtype(np.float32))
     return cast(np.ndarray[Any, Any], np.asarray(fill_value, dtype=np_dtype))
+
+
+def _start_limits(eqn: Any) -> list[Any]:
+    """The largest start index per component that keeps a window inside."""
+    shape = eqn.invars[0].aval.shape
+    sizes = eqn.params["slice_sizes"]
+    return [
+        shape[axis] - sizes[axis]
+        for axis in eqn.params["dimension_numbers"].start_index_map
+    ]
+
+
+def _bound_start_indices(
+    ctx: LoweringContextProtocol,
+    indices: ir.Value,
+    eqn: Any,
+    limits: list[Any],
+    *,
+    need_inside: bool,
+) -> tuple[ir.Value, ir.Value | None]:
+    """Move start indices so that every window lies inside the operand.
+
+    The second result tells for each window whether it was inside already.
+    """
+    shape = tuple(eqn.invars[1].aval.shape)
+    starts = _cast_to_i64(ctx, indices, "gather_starts")
+    bounded = starts
+    for op_type, bound in (
+        ("Max", _const_i64(ctx, [0], "gather_first_start")),
+        ("Min", _lower_i64_vector(ctx, limits, "gather_last_start")),
+    ):
+        bounded = _builder_op(
+            ctx,
+            op_type,
+            [bounded, bound],
+            name_hint="gather_bounded_starts",
+            dtype=ir.DataType.INT64,
+            shape=shape,
+        )
+    if not need_inside:
+        return bounded, None
+    unchanged = _builder_op(
+        ctx,
+        "Equal",
+        [starts, bounded],
+        name_hint="gather_start_is_inside",
+        dtype=ir.DataType.BOOL,
+        shape=shape,
+    )
+    inside: ir.Value | None = None
+    for component in range(len(limits)):
+        part = _builder_op(
+            ctx,
+            "Gather",
+            [unchanged, _scalar_i64(ctx, component, "gather_start_component")],
+            name_hint="gather_start_is_inside",
+            dtype=ir.DataType.BOOL,
+            shape=shape[:-1],
+            attributes={"axis": len(shape) - 1},
+        )
+        inside = (
+            part
+            if inside is None
+            else _builder_op(
+                ctx,
+                "And",
+                [inside, part],
+                name_hint="gather_window_is_inside",
+                dtype=ir.DataType.BOOL,
+                shape=shape[:-1],
+            )
+        )
+    return bounded, inside
+
+
+def _fill_outside(
+    ctx: LoweringContextProtocol, result: ir.Value, eqn: Any, inside: ir.Value
+) -> ir.Value:
+    """Replace the windows that were not ``inside`` by the fill value."""
+    aval = eqn.outvars[0].aval
+    offset_dims = tuple(eqn.params["dimension_numbers"].offset_dims)
+    if offset_dims:
+        mask_shape = tuple(
+            1 if axis in offset_dims else dim for axis, dim in enumerate(aval.shape)
+        )
+        axes: dict[str, Any] = {}
+        inputs = [inside]
+        if ctx.opset >= 13:
+            inputs.append(_const_i64(ctx, offset_dims, "gather_window_axes"))
+        else:
+            axes["axes"] = list(offset_dims)
+        inside = _builder_op(
+            ctx,
+            "Unsqueeze",
+            inputs,
+            name_hint="gather_window_is_inside",
+            dtype=ir.DataType.BOOL,
+            shape=mask_shape,
+            attributes=axes,
+        )
+    dtype = _dtype_enum_from_value(result)
+    fill = ctx.bind_const_for_var(
+        object(), _fill_value_array(eqn.params.get("fill_value"), dtype)
+    )
+    return _builder_op(
+        ctx,
+        "Where",
+        [inside, result, fill],
+        name_hint="gather_filled",
+        dtype=dtype,
+        shape=tuple(aval.shape),
+    )
 
 
 @register_native_primitive(
@@ -400,12 +514,42 @@ class GatherPlugin(PrimitiveLeafPlugin):
         constant_indices_value = ctx.try_evaluate_const(indices_var)
 
         ctx.get_value_for_var(out_var, name_hint=ctx.fresh_name("gather_out"))
-
-        gir = compile_to_gir(eqn, constant_indices_value)
-
         current_indices_var = ctx.get_value_for_var(
             indices_var, name_hint=ctx.fresh_name("gather_indices")
         )
+
+        fills = _mode_name(mode) == "FILL_OR_DROP"
+        inside: ir.Value | None = None
+        limits = _start_limits(eqn)
+        if (
+            (fills or _mode_name(mode) == "CLIP")
+            and constant_indices_value is not None
+            and all(isinstance(limit, (int, np.integer)) for limit in limits)
+        ):
+            starts = np.asarray(constant_indices_value)
+            bounded = np.clip(starts, 0, np.asarray(limits, dtype=np.int64))
+            keep = np.all(bounded == starts, axis=-1)
+            if not keep.all():
+                constant_indices_value = bounded.astype(np.int64)
+                current_indices_var = ctx.bind_const_for_var(
+                    object(), constant_indices_value
+                )
+                if fills:
+                    inside = ctx.bind_const_for_var(object(), keep)
+            mode = lax.GatherScatterMode.PROMISE_IN_BOUNDS
+
+        gir = compile_to_gir(eqn, constant_indices_value)
+        if _mode_name(mode) in {"CLIP", "FILL_OR_DROP"} and not all(
+            instruction["op"] in {"ONNX_Gather", "transpose", "index_reshape"}
+            for instruction in gir
+        ):
+            # A single Gather bounds its own axis. Every other form reads
+            # windows or several axes, which JAX moves or drops as a whole.
+            current_indices_var, inside = _bound_start_indices(
+                ctx, current_indices_var, eqn, limits, need_inside=fills
+            )
+            mode = lax.GatherScatterMode.PROMISE_IN_BOUNDS
+
         current_data_var = ctx.get_value_for_var(
             data_var, name_hint=ctx.fresh_name("gather_data")
         )
@@ -453,6 +597,8 @@ class GatherPlugin(PrimitiveLeafPlugin):
             else:
                 raise RuntimeError(f"Unhandled internal op in Gather: {gir_instr}")
 
+        if inside is not None:
+            current_data_var = _fill_outside(ctx, current_data_var, eqn, inside)
         ctx.bind_value_for_var(out_var, current_data_var)
 
     def _emit_transpose_from_gir(

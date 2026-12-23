@@ -7,6 +7,7 @@ from typing import Any, Callable, ClassVar
 from flax import linen as nn
 
 from jax2onnx._compat.jax import Primitive
+from jax2onnx.plugins._dropout import uses_onnx_dropout
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.flax.nnx import dropout as nnx_dropout
 from jax2onnx.plugins.flax.test_utils import linen_to_nnx
@@ -80,12 +81,6 @@ class DropoutPlugin(nnx_dropout.DropoutPlugin):
     _ORIGINAL_CALL: ClassVar[Callable[..., Any] | None] = None
 
     @staticmethod
-    def _dropout(x: Any, deterministic: Any, *, rate: float, call_time: bool) -> Any:
-        return DropoutPlugin._PRIM.bind(
-            x, deterministic, rate=rate, call_time=call_time
-        )
-
-    @staticmethod
     def _make_patch(orig_fn: Callable[..., Any] | None) -> Callable[..., Any]:
         DropoutPlugin._ORIGINAL_CALL = orig_fn
         prim = DropoutPlugin._PRIM
@@ -100,7 +95,20 @@ class DropoutPlugin(nnx_dropout.DropoutPlugin):
                     raise RuntimeError("flax.linen.Dropout.__call__ is not available.")
                 return orig_fn(self, x, deterministic=deterministic, rng=rng)
             call_time = deterministic is not None
-            return prim.bind(x, det, rate=float(self.rate), call_time=call_time)
+            if orig_fn is not None and not uses_onnx_dropout(
+                "deterministic",
+                det,
+                call_time=call_time,
+                broadcast_dims=self.broadcast_dims,
+            ):
+                return orig_fn(self, x, deterministic=deterministic, rng=rng)
+            return prim.bind(
+                x,
+                det,
+                rate=float(self.rate),
+                call_time=call_time,
+                broadcast_dims=tuple(self.broadcast_dims),
+            )
 
         return patched
 
@@ -118,6 +126,13 @@ class DropoutPlugin(nnx_dropout.DropoutPlugin):
 
 
 @DropoutPlugin._PRIM.def_impl
-def _impl(x: Any, deterministic: Any, *, rate: float, call_time: bool = False) -> Any:
-    del deterministic, rate, call_time
+def _impl(
+    x: Any,
+    deterministic: Any,
+    *,
+    rate: float,
+    call_time: bool = False,
+    broadcast_dims: tuple[int, ...] = (),
+) -> Any:
+    del deterministic, rate, call_time, broadcast_dims
     return x

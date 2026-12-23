@@ -251,18 +251,6 @@ class ConvPlugin(nnx_conv.ConvPlugin):
             ),
         ]
 
-    @staticmethod
-    def patch_info() -> dict[str, Any]:
-        def _wrapper(orig: Callable[..., Any] | None) -> Callable[..., Any]:
-            return ConvPlugin._make_patch(orig)
-
-        return {
-            "patch_targets": [nn.Conv],
-            "patch_function": _wrapper,
-            "target_attribute": "__call__",
-            "extra_assignments": [("flax.linen", "conv_p", ConvPlugin._PRIM)],
-        }
-
 
 @ConvPlugin._PRIM.def_impl
 def _impl(
