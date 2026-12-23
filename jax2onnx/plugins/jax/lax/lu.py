@@ -5,18 +5,26 @@ from __future__ import annotations
 from typing import Any, cast
 
 import jax
+from jax import lax
 import numpy as np
 import onnx_ir as ir
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
     with_requested_dtype,
 )
+
+
+def _lu_of_each_matrix(x: jax.Array) -> list[jax.Array]:
+    batch = x.shape[:-2]
+    results = lax.map(lax.linalg.lu, x.reshape(-1, *x.shape[-2:]))
+    return [result.reshape(*batch, *result.shape[1:]) for result in results]
 
 
 def _stamp_like(value: Any, ref: Any) -> None:
@@ -222,6 +230,9 @@ class LuPlugin(PrimitiveLeafPlugin):
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
         (x_var,) = eqn.invars
         lu_var, pivots_var, perm_var = eqn.outvars
+        if len(x_var.aval.shape) > 2:
+            lower_decomposition(ctx, eqn, _lu_of_each_matrix)
+            return
 
         x = ctx.get_value_for_var(x_var, name_hint=ctx.fresh_name("lu_in"))
         lu_spec = ctx.get_value_for_var(lu_var, name_hint=ctx.fresh_name("lu_out"))

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import inspect
-import re
-from contextlib import contextmanager
 from collections.abc import Mapping
+from contextlib import contextmanager
+from functools import cache
+import importlib.util
+import inspect
+import os
 from typing import Final, Iterator, TypeVar
-
 
 from jax2onnx._compat.jax import (
     Jaxpr,
@@ -188,10 +189,24 @@ def primitive_recording_scope(ctx: ConverterContext) -> Iterator[None]:
             )
 
 
-_LIBRARY_FRAMES: Final = re.compile(
-    r"[/\\](jax|jaxlib|flax|equinox|jax2onnx)[/\\](?!plugins[/\\]examples)"
-)
+_LIBRARIES: Final[tuple[str, ...]] = ("jax", "jaxlib", "flax", "equinox", "jax2onnx")
 _SOURCE_NOTE: Final[str] = "The error belongs to the JAX operation"
+
+
+@cache
+def _library_directories() -> tuple[str, ...]:
+    specs = [importlib.util.find_spec(name) for name in _LIBRARIES]
+    return tuple(
+        os.path.join(directory, "")
+        for spec in specs
+        if spec is not None
+        for directory in spec.submodule_search_locations or ()
+    )
+
+
+def _is_library_file(path: str) -> bool:
+    is_example = f"plugins{os.sep}examples{os.sep}" in path
+    return path.startswith(_library_directories()) and not is_example
 
 
 def _note_source(error: Exception, eqn: JaxprEqn) -> None:
@@ -200,7 +215,7 @@ def _note_source(error: Exception, eqn: JaxprEqn) -> None:
         return  # An equation inside this one is more precise.
     frames = getattr(eqn.source_info.traceback, "frames", None) or ()
     for frame in frames:
-        if not _LIBRARY_FRAMES.search(frame.file_name):
+        if not _is_library_file(frame.file_name):
             error.add_note(
                 f"{_SOURCE_NOTE} '{eqn.primitive.name}' traced at "
                 f"{frame.file_name}:{frame.line_num} in {frame.function_name}."
@@ -321,10 +336,11 @@ def _lower_registered_equation(
             eqn_index=eqn_index,
         )
         form = complex_form(eqn)
-        if form is None:
-            entry.lower(ctx, eqn)
-        else:
+        if form is not None:
             lower_decomposition(ctx, eqn, form)
+        else:
+            entry.lower(ctx, eqn)
+            ctx.note_index_calculation(eqn)
         assert_eqn_outputs_bound(
             ctx,
             eqn,
@@ -351,7 +367,7 @@ def lower_jaxpr_with_plugins(
 ) -> None:
     """Lower equations through prepared ``(ctx, eqn) -> None`` plugins."""
     lowerings = prepared_lowerings(registry, converter)
-    with primitive_recording_scope(ctx), ctx._const_folder.producer_scope(jaxpr):
+    with primitive_recording_scope(ctx):
         for eqn_index, eqn in enumerate(jaxpr.eqns):
             primitive_name = eqn.primitive.name
             try:

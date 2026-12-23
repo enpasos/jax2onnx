@@ -96,7 +96,8 @@ def _inline_scalar_bias(
 
     # Route through builder so function-mode + duplicate policy apply.
     new_val: ir.Value = ctx.builder.add_initializer_from_array(
-        name=ctx.fresh_name("linear_bias_inline"), array=np.asarray(broadcast)
+        name=ctx.derived_name(const_input, "bias", "expanded"),
+        array=np.asarray(broadcast),
     )
     # Preserve the desired dtype metadata if available
     if new_type is not None:

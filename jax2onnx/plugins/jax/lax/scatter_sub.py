@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Any
 
 import jax
 import jax.numpy as jnp
-import onnx_ir as ir
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax.lax.scatter_utils import lower_scatter_common
+from jax2onnx.plugins.jax.lax.scatter_utils import lower_scatter
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -78,26 +77,4 @@ class ScatterSubPlugin(PrimitiveLeafPlugin):
     """Lower ``lax.scatter_sub`` via ``Neg`` + ``ScatterND(reduction='add')``."""
 
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
-        updates_var = eqn.invars[2]
-        updates_val = ctx.get_value_for_var(
-            updates_var,
-            name_hint=ctx.fresh_name("scatter_sub_updates"),
-        )
-        neg_updates = cast(
-            ir.Value,
-            ctx.builder.Neg(
-                updates_val,
-                _outputs=[ctx.fresh_name("scatter_sub_neg_updates")],
-            ),
-        )
-        if getattr(updates_val, "type", None) is not None:
-            neg_updates.type = updates_val.type
-        if getattr(updates_val, "shape", None) is not None:
-            neg_updates.shape = updates_val.shape
-
-        lower_scatter_common(
-            ctx,
-            eqn,
-            reduction="add",
-            updates_override=neg_updates,
-        )
+        lower_scatter(ctx, eqn, reduction="sub")

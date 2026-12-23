@@ -21,7 +21,11 @@ from jax2onnx.plugins.plugin_system import (
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.jax.nn._builder_utils import floating_like
 from jax2onnx.plugins.jax.nn.gelu import lower_gelu
-from jax2onnx.plugins._post_check_onnx_graph import expect_graph
+from jax2onnx.plugins._post_check_onnx_graph import (
+    expect_by_precision,
+    expect_graph,
+    float64_gelu,
+)
 
 
 def _make_gelu_checker(
@@ -34,6 +38,18 @@ def _make_gelu_checker(
 
     def _run(model: Any) -> bool:
         return graph_check(model) and _approx_attr_equals(model, approx)
+
+    if approx == "tanh":
+        shape = path.partition(":")[2]
+        return expect_by_precision(
+            _run,
+            expect_graph(
+                [float64_gelu(shape)],
+                symbols=symbols,
+                must_absent=["Gelu"],
+                no_unused_inputs=True,
+            ),
+        )
 
     return _run
 

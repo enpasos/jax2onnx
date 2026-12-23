@@ -277,7 +277,7 @@ class ConvPlugin(PrimitiveLeafPlugin):
                     ctx,
                     working_bias,
                     (bias_shape[0],),
-                    name_hint="eqx_conv_bias_inline",
+                    kind="bias",
                 )
                 if working_bias is not original_bias_val:
                     if input_dtype is not None:

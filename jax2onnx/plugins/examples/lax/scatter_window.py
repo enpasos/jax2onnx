@@ -53,7 +53,10 @@ register_example(
             "expected_output_dtypes": [np.float64],
             "run_only_f64_variant": True,
             "post_check_onnx_graph": EG(
-                ["ScatterND:5x266x266x1"],
+                [
+                    "Transpose:266x266x5x1 -> ScatterND:266x266x5x1 "
+                    "-> Transpose:5x266x266x1"
+                ],
                 no_unused_inputs=True,
             ),
         },

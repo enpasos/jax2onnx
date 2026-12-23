@@ -37,13 +37,13 @@ from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
 )
-from jax2onnx.plugins.jax.lax.scatter_utils import (
-    _ensure_value_metadata as _ensure_value_metadata,
+from jax2onnx.plugins._ir_shapes import _ensure_value_metadata
+from jax2onnx.plugins.jax.lax._index_utils import (
+    _builder_op,
     _gather_int_scalar,
     _scalar_i64,
     _shape_of,
 )
-from jax2onnx.plugins.jax.lax._index_utils import _builder_op
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 

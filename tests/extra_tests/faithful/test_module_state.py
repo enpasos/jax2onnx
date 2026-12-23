@@ -212,7 +212,7 @@ class _FunctionTraining(nnx.Module):
     ("kind", "operation", "difference"),
     [
         (_TrainingNorm, "nnx.BatchNorm at 'norm' in training mode", "statistics"),
-        (_TrainingDropout, "nnx.Dropout at 'dropout' in training mode", "random"),
+        (_TrainingDropout, "nnx.Dropout at 'dropout'", "random"),
         (_Cache, "_Cache", "assigns a new value to a Cache"),
         (_Attribute, "_Attribute", "changes its attribute 'calls'"),
         (

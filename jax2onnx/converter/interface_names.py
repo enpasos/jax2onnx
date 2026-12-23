@@ -64,17 +64,18 @@ def given_output_names(result: Any, given: Sequence[str]) -> list[str]:
 def _separate_outputs(graph: ir.Graph) -> None:
     """Give every output a value of its own, so that it can have its own name."""
     seen: set[ir.Value] = set(graph.inputs)
+    names = {node.name for node in graph}
+    count = 0
     for index, value in enumerate(list(graph.outputs)):
-        if value in seen:
-            node = ir.node(
-                "Identity",
-                [value],
-                outputs=[ir.Value(type=value.type, shape=value.shape)],
-            )
-            graph.append(node)
-            graph.outputs[index] = node.outputs[0]
-        else:
+        if value not in seen:
             seen.add(value)
+            continue
+        while (name := f"Identity_{count}") in names:
+            count += 1
+        names.add(name)
+        output = ir.Value(type=value.type, shape=value.shape)
+        graph.append(ir.node("Identity", [value], outputs=[output], name=name))
+        graph.outputs[index] = output
 
 
 def _defined_values(graph: ir.Graph) -> list[ir.Value]:

@@ -29,7 +29,7 @@ from jax2onnx.ir_utils import (
     tensor_attr,
 )
 from .ir_builder import IRBuilder
-from .ir_constants import ConstantFolder
+from .index_calculations import calculate, is_index_calculation
 from .lower_dimexpr import LowerDimExpr
 from .name_scopes import NameScope
 from .source_names import SourceNames
@@ -256,35 +256,37 @@ class IRContext:
         self._implicit_capture_parent: IRContext | None = None
         self._external_flag_resolver: Callable[[str], ir.Value] | None = None
         self._state_inputs: StateInputs | None = None
-        self._const_folder = ConstantFolder()
+        self._constants: dict[ir.Value, np.ndarray] = {}
         self._current_eqn: JaxprEqn | None = None
         self._primitive_call_records: list[RecordedPrimitiveCallLog] = []
         self._lowering_record_depth: int = 0
         self._lowering_record_owner: ConverterContext = self
 
-    def register_constant_evaluator(
-        self, primitive: Any, handler: Callable[..., Any] | None = None
-    ) -> None:
-        if isinstance(primitive, str):
-            prim_name: str = primitive
-        else:
-            prim_name_obj = getattr(primitive, "name", None)
-            if not isinstance(prim_name_obj, str):
-                raise TypeError(
-                    "register_constant_evaluator expects a primitive or primitive name"
-                )
-            prim_name = prim_name_obj
-        if handler is None:
-            bind = getattr(primitive, "bind", None)
-            if not callable(bind):
-                raise TypeError(
-                    "register_constant_evaluator requires a handler when primitive has no 'bind'"
-                )
-            handler = cast(Callable[..., Any], bind)
-        self._const_folder.register_handler(prim_name, handler)
-
     def try_evaluate_const(self, var: Any) -> Optional[NDArray[np.generic]]:
-        return self._const_folder.try_evaluate(var)
+        """The array that ``var`` holds, if it depends on no input of the model."""
+        if isinstance(var, _LITERAL_TYPES):
+            return cast(NDArray[np.generic], np.asarray(var.val, dtype=var.aval.dtype))
+        value = self.lookup_value_for_var(var)
+        return None if value is None else self._constants.get(value)
+
+    def note_index_calculation(self, eqn: JaxprEqn) -> None:
+        """Remember the results of ``eqn`` if they depend on no input of the model.
+
+        The nodes of ``eqn`` stay. They disappear from the finished model if only
+        operators that know their indices use the results.
+        """
+        if not is_index_calculation(eqn):
+            return
+        operands = []
+        for atom in eqn.invars:
+            operand = self.try_evaluate_const(atom)
+            if operand is None:
+                return
+            operands.append(operand)
+        for var, result in zip(eqn.outvars, calculate(eqn, operands) or ()):
+            value = self.lookup_value_for_var(var)
+            if value is not None:
+                self._constants[value] = result
 
     @property
     def opset(self) -> int:
@@ -482,46 +484,6 @@ class IRContext:
         )
         return self.builder.op("Identity", [value], output=captured)
 
-    def ensure_training_mode(self, flag_name: str, var: Any) -> ir.Value:
-        """
-        Return a BOOL[] Value for `training_mode`.
-        - Inside a function: if `var` is a JAX literal (has a `.val`), fold to a constant
-          training_mode = not(var.val) and feed Dropout directly (NO Not).
-        - Otherwise: route the flag through a Not: flag → Not → training_mode.
-          (Top-level uses a single graph input named `flag_name`; function uses the local wire.)
-        """
-        # If we're inside a function body and the flag is a literal, fold now.
-        if self._inside_function_scope:
-            lit_obj = _maybe_literal_value(var)
-            # accept native bool, np.bool_, scalar array etc.
-            if lit_obj is not None:
-                lit = bool(np.asarray(lit_obj).item())
-                return ir.Value(
-                    name=self.builder.fresh_name("training_mode"),
-                    type=ir.TensorType(ir.DataType.BOOL),
-                    shape=ir.Shape(()),
-                    const_value=ir.tensor(np.array(not lit, dtype=np.bool_)),
-                )
-            det_val = self.get_value_for_var(var, name_hint=flag_name)
-        else:
-            det_val = self.ensure_external_flag(flag_name, var)
-
-        # Dynamic path: build Not(det_val) → training_mode
-        tm = ir.Value(
-            name=self.builder.fresh_name("training_mode"),
-            type=ir.TensorType(ir.DataType.BOOL),
-            shape=ir.Shape(()),
-        )
-        node = ir.Node(
-            op_type="Not",
-            domain="",
-            inputs=[det_val],
-            outputs=[tm],
-            name=self.builder.fresh_name("Not"),
-        )
-        self.add_node(node)
-        return tm
-
     def add_node(
         self,
         node: ir.Node,
@@ -606,8 +568,6 @@ class IRContext:
             aval_dtype = traced_dtype
         if array.dtype != aval_dtype:
             array = array.astype(aval_dtype)
-        self._const_folder.register_const(var, array)
-
         payload = array
         payload_dtype = numpy_dtype_to_ir(array.dtype)
         if payload_dtype in (ir.DataType.COMPLEX64, ir.DataType.COMPLEX128):
@@ -643,6 +603,7 @@ class IRContext:
         else:
             self.builder.initializers.append(value)
 
+        self._constants[value] = array
         try:
             self.builder._var2val[var] = value
         except TypeError:
@@ -669,7 +630,6 @@ class IRContext:
                 continue
             known = self._captured_values.get(path)
             if known is not None and known.dtype == numpy_dtype_to_ir(payload.dtype):
-                self._const_folder.register_const(var, payload)
                 self.bind_value_for_var(var, known)
                 continue
             value = self.bind_const_for_var(
@@ -677,6 +637,19 @@ class IRContext:
             )
             self._captured_values[path] = value
             self._captured_paths[value] = path
+
+    def captured_indices(self, indices: np.ndarray) -> ir.Value | None:
+        """The named array of the exported callable that holds ``indices``, if any."""
+        for value in self._captured_paths:
+            array = self._constants.get(value)
+            if (
+                array is not None
+                and array.dtype in (np.int32, np.int64)
+                and array.shape == indices.shape
+                and np.array_equal(array, indices)
+            ):
+                return value
+        return None
 
     def name_value(self, value: ir.Value, name: str) -> ir.Value:
         """Give ``value`` a name that the JAX program chose, in the current scope.
@@ -699,6 +672,16 @@ class IRContext:
             value.name = name
         self._named_values.add(value)
         return value
+
+    def derived_name(self, source: ir.Value, kind: str, change: str) -> str:
+        """Name a constant that a lowering computes from the constant ``source``.
+
+        An array of the exported callable passes on its name, for example to
+        ``dense.kernel_2d``. For other constants, ``kind`` takes its place.
+        """
+        if source in self._captured_paths:
+            return self.builder.reserve_name(f"{source.name}_{change}")
+        return self.fresh_name(f"{kind}_{change}")
 
     def name_capture(
         self, value: ir.Value, outer: ir.Value, parent: ConverterContext

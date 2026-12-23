@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, cast
+from typing import Any, cast
 
 import jax
 import jax.numpy as jnp
@@ -41,9 +41,6 @@ from .gather_helpers import get_gir_output_shape
 from .gather_compile import compile_to_gir
 
 
-_CONST_HANDLERS_REGISTERED: bool = False
-
-
 def _as_value(value: Any) -> ir.Value:
     return cast(ir.Value, value)
 
@@ -51,51 +48,6 @@ def _as_value(value: Any) -> ir.Value:
 def _as_dim_tuple(dims: tuple[Any, ...] | list[Any]) -> tuple[DimInput, ...]:
     dim_tuple: tuple[DimInput, ...] = tuple(dims)
     return dim_tuple
-
-
-def _ensure_constant_folders_registered(ctx: LoweringContextProtocol) -> None:
-    global _CONST_HANDLERS_REGISTERED
-    if _CONST_HANDLERS_REGISTERED:
-        return
-
-    register = getattr(ctx, "register_constant_evaluator", None)
-    if not callable(register):
-        _CONST_HANDLERS_REGISTERED = True
-        return
-
-    from jax import lax
-
-    def _bind(primitive: Any) -> Callable[..., Any]:
-        return lambda *args, **kwargs: primitive.bind(*args, **kwargs)
-
-    primitive_names = [
-        "broadcast_in_dim_p",
-        "reshape_p",
-        "squeeze_p",
-        "dynamic_slice_p",
-        "slice_p",
-        "concatenate_p",
-        "add_p",
-        "sub_p",
-        "mul_p",
-        "min_p",
-        "max_p",
-        "transpose_p",
-        "rev_p",
-        "broadcasted_iota_p",
-        "convert_element_type_p",
-    ]
-
-    for name in primitive_names:
-        primitive = getattr(lax, name, None)
-        if primitive is None:
-            continue
-        try:
-            register(primitive, _bind(primitive))
-        except Exception:
-            continue
-
-    _CONST_HANDLERS_REGISTERED = True
 
 
 def _is_integer_dtype(dtype: Any) -> bool:
@@ -434,10 +386,7 @@ def _fill_outside(
             "post_check_onnx_graph": EG(
                 [
                     "Slice -> Squeeze",
-                    {
-                        "path": "Transpose:50xBx256 -> Gather:Bx256",
-                        "inputs": {1: {"const": 0.0}},
-                    },
+                    {"path": "Gather:Bx256", "inputs": {1: {"const": 0.0}}},
                 ],
                 mode="any",
                 symbols={"B": None},
@@ -510,7 +459,6 @@ class GatherPlugin(PrimitiveLeafPlugin):
             self.lower(ctx, physical_eqn)
             ctx.bind_value_for_var(out_var, ctx.require_value_for_var(physical_out))
             return
-        _ensure_constant_folders_registered(ctx)
         constant_indices_value = ctx.try_evaluate_const(indices_var)
 
         ctx.get_value_for_var(out_var, name_hint=ctx.fresh_name("gather_out"))
@@ -1261,12 +1209,8 @@ class GatherPlugin(PrimitiveLeafPlugin):
     def _emit_constant_index(
         self, ctx: LoweringContextProtocol, gir_instr: dict[str, Any]
     ) -> ir.Value:
-        index_val = _const_i64(
-            ctx,
-            np.asarray(gir_instr["value"], dtype=np.int64),
-            "gather_constant_index_base",
-        )
-        return index_val
+        indices = np.asarray(gir_instr["value"], dtype=np.int64)
+        return ctx.captured_indices(indices) or _const_i64(ctx, indices, "indices")
 
 
 def _masked_gather_trig_local(data: Any, indices: Any) -> Any:

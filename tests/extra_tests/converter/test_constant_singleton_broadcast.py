@@ -267,24 +267,11 @@ def test_scatter_constant_indices_remain_known(
         )
     assert not any(node.op_type in ("NonZero", "Gather") for node in model.graph.node)
     (scatter,) = [node for node in model.graph.node if node.op_type == "ScatterND"]
-    producers = {output: node for node in model.graph.node for output in node.output}
-    reshape = producers[scatter.input[1]]
-    assert reshape.op_type == "Reshape"
-    cast = producers[reshape.input[0]]
-    assert cast.op_type == "Cast"
-    assert (
-        next(attr.i for attr in cast.attribute if attr.name == "to")
-        == onnx.TensorProto.INT64
-    )
     indices = next(
-        item for item in model.graph.initializer if item.name == cast.input[0]
+        item for item in model.graph.initializer if item.name == scatter.input[1]
     )
-    assert indices.data_type == onnx.TensorProto.INT32
-    np.testing.assert_array_equal(numpy_helper.to_array(indices), [index])
-    assert (
-        sum(node.op_type == "Unsqueeze" for node in model.graph.node)
-        == int(len(shape) == 2) + 2
-    )
+    assert indices.data_type == onnx.TensorProto.INT64
+    assert numpy_helper.to_array(indices).ravel().tolist() == [index]
     x = np.arange(np.prod(shape), dtype=dtype).reshape(shape)
     expected = x.copy()
     if add:

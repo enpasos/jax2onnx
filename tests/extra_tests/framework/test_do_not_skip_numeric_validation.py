@@ -59,11 +59,6 @@ _ALLOWED_SKIP_CASES: set[tuple[str, str, str]] = {
         "random_categorical",
         "random_categorical_logits_symbolic_batch_opset23",
     ),
-    (
-        "primitives.lax",
-        "dynamic_update_slice",
-        "dus_tensorscatter_axis1_opset24",
-    ),
     # ONNX RandomUniform is intentionally stochastic and this lowering does not
     # reproduce JAX key-based RNG bit-for-bit yet.
     ("primitives.lax", "rng_uniform", "rng_uniform_f32"),

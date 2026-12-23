@@ -14,9 +14,9 @@ from onnx_ir import serde
 from jax2onnx import to_onnx
 from jax2onnx.converter.ir_optimizations import (
     optimize_graph,
-    propagate_unary_shapes_ir,
     remove_redundant_reshape_pairs_ir,
 )
+from jax2onnx.converter.value_metadata import complete_value_metadata
 
 
 def _const_vector(name: str, values: list[int]) -> tuple[ir.Value, ir.Node]:
@@ -305,7 +305,7 @@ def test_custom_domain_castlike_shape_is_not_reinterpreted() -> None:
     castlike_out.shape = ir.Shape((1, 1, 3))
 
     remove_redundant_reshape_pairs_ir(model.graph)
-    propagate_unary_shapes_ir(model.graph)
+    complete_value_metadata(model.graph)
 
     remaining = _node_list(model.graph)
     assert [node.name for node in remaining] == ["reshape1", "castlike"]

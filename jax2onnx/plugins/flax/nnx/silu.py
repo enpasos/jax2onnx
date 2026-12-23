@@ -7,7 +7,10 @@ from typing import Any
 from flax import nnx
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.plugins._post_check_onnx_graph import expect_graph
+from jax2onnx.plugins._post_check_onnx_graph import (
+    expect_by_precision,
+    expect_graph,
+)
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -37,9 +40,15 @@ from jax2onnx.plugins.plugin_system import (
             "callable": lambda x: nnx.silu(x),
             "input_shapes": [(2, 5)],
             "opset_version": 23,
-            "post_check_onnx_graph": expect_graph(
-                ["Sigmoid:2x5 -> Mul:2x5"],
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                expect_graph(
+                    ["Sigmoid:2x5 -> Mul:2x5"],
+                    no_unused_inputs=True,
+                ),
+                expect_graph(
+                    ["Neg:2x5 -> Exp:2x5 -> Add:2x5 -> Reciprocal:2x5 -> Mul:2x5"],
+                    no_unused_inputs=True,
+                ),
             ),
         },
         {

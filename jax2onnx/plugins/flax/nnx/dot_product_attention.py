@@ -18,7 +18,7 @@ from jax2onnx.plugins._ir_shapes import (
     _stamp_type_and_shape,
 )
 from jax2onnx.plugins._attention_utils import expand_grouped_kv_heads
-from jax2onnx.plugins._dropout import shared_mask_dropout
+from jax2onnx.plugins._dropout import active_dropout
 from jax2onnx.plugins._runtime_flags import is_runtime_flag, runtime_flags
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
@@ -665,31 +665,16 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
             training_mode.type = ir.TensorType(ir.DataType.BOOL)
             _stamp_type_and_shape(training_mode, ())
             _ensure_value_metadata(ctx, training_mode)
-            ratio_val = ctx.builder.add_initializer_from_scalar(
-                name=ctx.fresh_name("dpa_dropout_ratio"),
-                value=np.asarray(dropout_rate, dtype=np.float32),
+            # Flax shares one mask among the batch and the heads by default.
+            shared = params.get("broadcast_dropout", True)
+            weights = active_dropout(
+                ctx,
+                weights,
+                (batch_dim, q_num_heads_i, q_len, k_len),
+                rate=dropout_rate,
+                training=training_mode,
+                broadcast_dims=(0, 1) if shared else (),
             )
-            weights_shape = (batch_dim_i, q_num_heads_i, q_len_i, k_len_i)
-            weights_dtype = _dtype_enum_from_value(weights)
-            if params.get("broadcast_dropout", True):
-                # Flax shares one mask among the batch and the heads.
-                weights = shared_mask_dropout(
-                    ctx,
-                    weights,
-                    (batch_dim, q_num_heads_i, q_len, k_len),
-                    broadcast_dims=(0, 1),
-                    ratio=ratio_val,
-                    training=training_mode,
-                )
-            else:
-                weights = _builder_op(
-                    ctx,
-                    "Dropout",
-                    [weights, ratio_val, training_mode],
-                    name_hint="dpa_dropout_weights",
-                    dtype=weights_dtype,
-                    shape=weights_shape,
-                )
 
         v_expanded = expand_grouped_kv_heads(
             ctx,

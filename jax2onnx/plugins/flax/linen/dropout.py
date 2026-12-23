@@ -7,7 +7,7 @@ from typing import Any, Callable, ClassVar
 from flax import linen as nn
 
 from jax2onnx._compat.jax import Primitive
-from jax2onnx.plugins._dropout import uses_onnx_dropout
+from jax2onnx.plugins._dropout import register_dropout_primitive, uses_onnx_dropout
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.flax.nnx import dropout as nnx_dropout
 from jax2onnx.plugins.flax.test_utils import linen_to_nnx
@@ -125,14 +125,4 @@ class DropoutPlugin(nnx_dropout.DropoutPlugin):
         ]
 
 
-@DropoutPlugin._PRIM.def_impl
-def _impl(
-    x: Any,
-    deterministic: Any,
-    *,
-    rate: float,
-    call_time: bool = False,
-    broadcast_dims: tuple[int, ...] = (),
-) -> Any:
-    del deterministic, rate, call_time, broadcast_dims
-    return x
+register_dropout_primitive(DropoutPlugin._PRIM)

@@ -9,11 +9,16 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 import functools
-from typing import Any
+from typing import Any, Final
 
 import jax
 
 from .source_names import SourceNames, active_source_names
+
+# The variables of a Flax Linen module are in collections, which name no module.
+_LINEN_COLLECTIONS: Final[frozenset[str]] = frozenset(
+    {"params", "batch_stats", "cache", "intermediates"}
+)
 
 # Path of the module whose call is being traced.
 _CALLED_MODULE: ContextVar[str] = ContextVar("jax2onnx_called_module", default="")
@@ -112,9 +117,13 @@ class NameScope:
 
     def enter(self, scopes: Sequence[str], array_paths: Iterable[str]) -> NameScope:
         """Return the scope of an equation inside this one."""
-        # Equinox enters a scope with the type of a layer, which names no layer.
-        added = tuple(scope for scope in scopes if not scope.startswith("eqx."))
-        return NameScope((*self.parts, *added))._at_module(_common_module(array_paths))
+        parts = list(self.parts)
+        for scope in scopes:
+            # Equinox enters a scope with the type of a layer, which names no layer.
+            # A module that calls the method of its base class enters its scope twice.
+            if not scope.startswith("eqx.") and scope not in parts[-1:]:
+                parts.append(scope)
+        return NameScope(tuple(parts))._at_module(_common_module(array_paths))
 
     def _at_module(self, module: str) -> NameScope:
         if not module:
@@ -125,7 +134,8 @@ class NameScope:
                 rest = _relative(module, entered)
                 return NameScope((*self.parts, rest)) if rest else self
         # A Linen scope has the name of a module but not the path of its arrays.
-        if self.parts and module.endswith(f".{self.parts[-1]}"):
+        name = module.rsplit(".", 1)[-1]
+        if self.parts and (name == self.parts[-1] or name in _LINEN_COLLECTIONS):
             return self
         return NameScope((*self.parts, module))
 

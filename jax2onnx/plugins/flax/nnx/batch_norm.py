@@ -411,6 +411,7 @@ class BatchNormPlugin(PrimitiveLeafPlugin):
                     _outputs=[ctx.fresh_name("BatchNormOut")],
                 ),
             )
+            _stamp_type_and_shape(bn_out, nchw_dims)
             nhwc_dims = tuple(_label_from_meta(x_val, x_shape, i) for i in range(rank))
             # Stamp BOTH meta and TensorType so graph.output keeps symbols like 'B'
             _stamp_type_and_shape(y_val, nhwc_dims)

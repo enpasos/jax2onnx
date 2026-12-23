@@ -16,7 +16,7 @@ from jax import lax
 import jax.numpy as jnp
 import numpy as np
 
-from jax2onnx._compat.jax import ClosedJaxpr, JaxprEqn, Literal, jaxpr_as_fun
+from jax2onnx._compat.jax import ClosedJaxpr, Jaxpr, JaxprEqn, Literal, jaxpr_as_fun
 
 _ALIASES: Final[dict[str, str]] = {
     "maximum": "max",
@@ -81,22 +81,27 @@ def starts_with_identity(name: str, eqn: JaxprEqn) -> bool:
     )
 
 
-def array_reducer(eqn: JaxprEqn) -> Callable[..., Sequence[jax.Array]]:
-    """The function that ``eqn`` applies to scalars, for arrays."""
-    if eqn.params["jaxpr"].constvars and "consts" not in eqn.params:
-        raise NotImplementedError("The reducer uses arrays from its environment")
-    scalar_reducer = jaxpr_as_fun(
-        ClosedJaxpr(eqn.params["jaxpr"], eqn.params.get("consts", ()))
-    )
+def elementwise(
+    jaxpr: Jaxpr, consts: Sequence[Any]
+) -> Callable[..., Sequence[jax.Array]]:
+    """The function of scalars that ``jaxpr`` describes, for arrays."""
+    if len(jaxpr.constvars) != len(consts):
+        raise NotImplementedError("The function uses arrays from its environment")
+    of_scalars = jaxpr_as_fun(ClosedJaxpr(jaxpr, consts))
 
-    def reduce_arrays(*operands: jax.Array) -> Sequence[jax.Array]:
-        function = scalar_reducer
+    def of_arrays(*operands: jax.Array) -> Sequence[jax.Array]:
+        function = of_scalars
         for _ in range(operands[0].ndim):
             function = jax.vmap(function)
         results: Sequence[jax.Array] = function(*operands)
         return results
 
-    return reduce_arrays
+    return of_arrays
+
+
+def array_reducer(eqn: JaxprEqn) -> Callable[..., Sequence[jax.Array]]:
+    """The function that ``eqn`` reduces with, for arrays."""
+    return elementwise(eqn.params["jaxpr"], eqn.params.get("consts", ()))
 
 
 def fold(

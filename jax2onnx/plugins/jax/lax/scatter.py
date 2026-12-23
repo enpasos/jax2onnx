@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import jax
@@ -10,7 +11,10 @@ import numpy as np
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax.lax.scatter_utils import lower_scatter_common
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
+from jax2onnx.plugins.jax.lax._known_positions import updates_every_position_once
+from jax2onnx.plugins.jax.lax._reducers import elementwise
+from jax2onnx.plugins.jax.lax.scatter_utils import lower_scatter
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -20,6 +24,75 @@ from jax2onnx.plugins.plugin_system import (
 def _invert_permutation(perm: jax.Array) -> jax.Array:
     positions = jnp.arange(perm.shape[0], dtype=perm.dtype)
     return jnp.zeros_like(perm).at[perm].set(positions, unique_indices=True)
+
+
+def _function_of(eqn: Any) -> dict[str, Any]:
+    jaxpr = eqn.params["update_jaxpr"]
+    old, unused = jaxpr.invars
+    if unused in jaxpr.outvars or any(unused in inner.invars for inner in jaxpr.eqns):
+        raise NotImplementedError("A scatter operation with a function of two values")
+    function = elementwise(jaxpr, eqn.params["update_consts"])
+    return {
+        "function": lambda x: function(x, x)[0],
+        "numbers": eqn.params["dimension_numbers"],
+        "mode": eqn.params["mode"],
+    }
+
+
+def _apply_to_windows(
+    operand: jax.Array,
+    indices: jax.Array,
+    updates: jax.Array,
+    *,
+    function: Callable[[jax.Array], jax.Array],
+    numbers: jax.lax.ScatterDimensionNumbers,
+    mode: Any,
+) -> jax.Array:
+    removed = {*numbers.inserted_window_dims, *numbers.operand_batching_dims}
+    window = iter(updates.shape[axis] for axis in numbers.update_window_dims)
+    windows = jax.lax.gather(
+        operand,
+        indices,
+        jax.lax.GatherDimensionNumbers(
+            offset_dims=numbers.update_window_dims,
+            collapsed_slice_dims=numbers.inserted_window_dims,
+            start_index_map=numbers.scatter_dims_to_operand_dims,
+            operand_batching_dims=numbers.operand_batching_dims,
+            start_indices_batching_dims=numbers.scatter_indices_batching_dims,
+        ),
+        [1 if axis in removed else next(window) for axis in range(operand.ndim)],
+        mode=mode,
+    )
+    return jax.lax.scatter(operand, indices, function(windows), numbers, mode=mode)
+
+
+def _apply_repeatedly(
+    operand: jax.Array,
+    indices: jax.Array,
+    updates: jax.Array,
+    *,
+    function: Callable[[jax.Array], jax.Array],
+    numbers: jax.lax.ScatterDimensionNumbers,
+    mode: Any,
+) -> jax.Array:
+    """Apply ``function`` to a position as often as ``indices`` name it."""
+    counts = jax.lax.scatter_add(
+        jnp.zeros(operand.shape, jnp.int32),
+        indices,
+        jnp.ones(updates.shape, jnp.int32),
+        numbers,
+        mode=mode,
+    )
+
+    def apply_once(state: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
+        values, counts = state
+        return jnp.where(counts > 0, function(values), values), counts - 1
+
+    result: jax.Array
+    result, _ = jax.lax.while_loop(
+        lambda state: jnp.any(state[1] > 0), apply_once, (operand, counts)
+    )
+    return result
 
 
 @register_native_primitive(
@@ -119,7 +192,7 @@ def _invert_permutation(perm: jax.Array) -> jax.Array:
                 np.array([10.0, 20.0], dtype=np.float32),
             ],
             "post_check_onnx_graph": EG(
-                ["ScatterElements"],
+                ["Cast:2x1 -> ScatterND:5"],
                 no_unused_inputs=True,
             ),
         },
@@ -259,7 +332,13 @@ def _invert_permutation(perm: jax.Array) -> jax.Array:
                 np.ones((5, 256, 256, 1), dtype=np.float64),
             ],
             "run_only_f64_variant": True,
-            "post_check_onnx_graph": EG(["ScatterND"]),
+            "post_check_onnx_graph": EG(
+                [
+                    "Slice:5x256x266x1 -> Slice:5x256x5x1 -> Concat:5x256x266x1 "
+                    "-> Concat:5x266x266x1"
+                ],
+                must_absent=["ScatterND"],
+            ),
         },
         {
             "testcase": "scatter_depth2_fp64_type_mismatch",
@@ -275,7 +354,9 @@ def _invert_permutation(perm: jax.Array) -> jax.Array:
             ),
             "input_shapes": [],
             "run_only_f64_variant": True,
-            "post_check_onnx_graph": EG(["ScatterND"], no_unused_inputs=True),
+            "post_check_onnx_graph": EG(
+                ["ConstantOfShape:2x3x4x5"], must_absent=["ScatterND"]
+            ),
         },
         {
             "testcase": "scatter_clip_2d_window_at_edge",
@@ -292,7 +373,9 @@ def _invert_permutation(perm: jax.Array) -> jax.Array:
             ),
             "input_shapes": [],
             "run_only_f32_variant": True,
-            "post_check_onnx_graph": EG(["ScatterND"], no_unused_inputs=True),
+            "post_check_onnx_graph": EG(
+                ["Reshape:1x2 -> Concat:1x5"], no_unused_inputs=True
+            ),
         },
         {
             "testcase": "scatter_simple_2d_window_out_of_bounds",
@@ -308,7 +391,9 @@ def _invert_permutation(perm: jax.Array) -> jax.Array:
             ),
             "input_shapes": [],
             "run_only_f32_variant": True,
-            "post_check_onnx_graph": EG(["ScatterND"], no_unused_inputs=True),
+            "post_check_onnx_graph": EG(
+                ["ConstantOfShape:5x5"], must_absent=["ScatterND"]
+            ),
         },
         {
             "testcase": "scatter_depth2_mixed_dtypes_fp_mismatch_f64",
@@ -353,7 +438,9 @@ def _invert_permutation(perm: jax.Array) -> jax.Array:
                     dtype=np.int32,
                 )
             ],
-            "post_check_onnx_graph": EG(["ScatterND:2x5"], no_unused_inputs=True),
+            "post_check_onnx_graph": EG(
+                ["Pad:3x6 -> ScatterND:3x6 -> Slice:2x5"], no_unused_inputs=True
+            ),
         },
         {
             # Each column of updates is one window: rows 1 and 2 must become
@@ -374,7 +461,7 @@ def _invert_permutation(perm: jax.Array) -> jax.Array:
                 np.array([[1, 2], [3, 4], [5, 6]], dtype=np.float32),
             ],
             "post_check_onnx_graph": EG(
-                ["Transpose:2x3 -> Reshape -> ScatterND:4x3"],
+                ["Transpose:2x3 -> ScatterND:4x3"],
                 no_unused_inputs=True,
             ),
         },
@@ -397,7 +484,7 @@ def _invert_permutation(perm: jax.Array) -> jax.Array:
                 np.arange(1, 7, dtype=np.float32).reshape(2, 3),
             ],
             "post_check_onnx_graph": EG(
-                ["Max -> Min -> ScatterND:4x3"],
+                ["ScatterND:4x3"],
                 no_unused_inputs=True,
             ),
         },
@@ -407,4 +494,10 @@ class ScatterPlugin(PrimitiveLeafPlugin):
     """IR-first lowering for ``lax.scatter`` (element-wise variant)."""
 
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
-        lower_scatter_common(ctx, eqn, reduction="none")
+        # ``x.at[indices].apply(function)`` has a function instead of new values.
+        if eqn.params["update_jaxpr"] is None:
+            lower_scatter(ctx, eqn, reduction="none")
+        elif updates_every_position_once(ctx, eqn):
+            lower_decomposition(ctx, eqn, _apply_to_windows, **_function_of(eqn))
+        else:
+            lower_decomposition(ctx, eqn, _apply_repeatedly, **_function_of(eqn))

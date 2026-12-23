@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Callable
+from typing import Any, Callable
 
 import equinox as eqx
 import jax
-from jax2onnx.plugins._post_check_onnx_graph import expect_graph
+from jax2onnx.plugins._post_check_onnx_graph import (
+    expect_by_precision,
+    expect_graph,
+    float64_gelu,
+)
 from jax2onnx.plugins.plugin_system import (
     construct_and_call,
     register_example,
@@ -103,6 +107,28 @@ def _inference_ctor(
     return ctor
 
 
+def _inference_check(gelu: str) -> Callable[[Any], bool]:
+    return expect_graph(
+        [
+            (
+                "Reshape:1x30 -> Gemm:1x20 -> Reshape:20 -> LayerNormalization:20 -> "
+                f"Dropout:20 -> {gelu} -> Reshape:1x20 -> Gemm:1x10 -> Reshape:10",
+                {"counts": {"Reshape": 4}},
+            ),
+            (
+                "Dropout:20",
+                {
+                    "inputs": {
+                        1: {"const": 0.2},
+                        2: {"const_bool": False},
+                    }
+                },
+            ),
+        ],
+        no_unused_inputs=True,
+    )
+
+
 register_example(
     component="MlpExample",
     description="A simple Equinox MLP (converter pipeline).",
@@ -137,23 +163,8 @@ register_example(
                 linear2_key=with_prng_key(4),
             ),
             "input_shapes": [(30,)],
-            "post_check_onnx_graph": expect_graph(
-                [
-                    (
-                        "Reshape:1x30 -> Gemm:1x20 -> Reshape:20 -> LayerNormalization:20 -> Dropout:20 -> Gelu:20 -> Reshape:1x20 -> Gemm:1x10 -> Reshape:10",
-                        {"counts": {"Reshape": 4}},
-                    ),
-                    (
-                        "Dropout:20",
-                        {
-                            "inputs": {
-                                1: {"const": 0.2},
-                                2: {"const_bool": False},
-                            }
-                        },
-                    ),
-                ],
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                _inference_check("Gelu:20"), _inference_check(float64_gelu("20"))
             ),
         },
         {

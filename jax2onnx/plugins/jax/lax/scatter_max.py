@@ -9,7 +9,7 @@ import jax.numpy as jnp
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax.lax.scatter_utils import lower_scatter_common
+from jax2onnx.plugins.jax.lax.scatter_utils import lower_scatter
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -103,7 +103,7 @@ from jax2onnx.plugins.plugin_system import (
             ),
             "run_only_f64_variant": True,
             "post_check_onnx_graph": EG(
-                ["Cast:2x2 -> Reshape:?x2 -> ScatterND:4x3"],
+                ["ConstantOfShape:4x3 -> ScatterND:4x3"],
                 no_unused_inputs=True,
             ),
         },
@@ -121,7 +121,7 @@ from jax2onnx.plugins.plugin_system import (
             ),
             "run_only_f64_variant": True,
             "post_check_onnx_graph": EG(
-                ["Cast:2x2 -> Reshape:?x2 -> ScatterND:2x3x4x5"],
+                ["ConstantOfShape:2x3x4x5 -> ScatterND:2x3x4x5"],
                 no_unused_inputs=True,
             ),
         },
@@ -131,4 +131,4 @@ class ScatterMaxPlugin(PrimitiveLeafPlugin):
     """IR-first lowering for ``lax.scatter_max`` (element-wise variant)."""
 
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
-        lower_scatter_common(ctx, eqn, reduction="max")
+        lower_scatter(ctx, eqn, reduction="max")

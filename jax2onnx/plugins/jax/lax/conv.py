@@ -22,6 +22,7 @@ from jax2onnx.plugins._ir_shapes import (
     _is_static_int,
     _stamp_type_and_shape,
 )
+from jax2onnx.plugins._post_check_onnx_graph import expect_by_precision
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.lax._index_utils import _builder_op, _const_i64
@@ -1044,16 +1045,24 @@ def _conv_transpose_kernel(
             )(x, kernels),
             "input_shapes": [("B", 4, 6, 6), ("B", 3, 3, 1, 4)],
             "run_only_dynamic": True,
-            "post_check_onnx_graph": EG(
-                [
-                    {
-                        "path": "Pad -> Slice -> Mul -> Sum",
-                        "counts": {"Slice": 18, "Sum": 1},
-                    }
-                ],
-                symbols={"B": None},
-                must_absent=["Conv"],
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                EG(
+                    [
+                        {
+                            "path": "Pad -> Slice -> Mul -> Sum",
+                            "counts": {"Slice": 18, "Sum": 1},
+                        }
+                    ],
+                    symbols={"B": None},
+                    must_absent=["Conv"],
+                    no_unused_inputs=True,
+                ),
+                EG(
+                    ["Pad -> Gather -> Pad -> Gather -> Einsum"],
+                    symbols={"B": None},
+                    must_absent=["Conv"],
+                    no_unused_inputs=True,
+                ),
             ),
         },
         {
@@ -1071,16 +1080,24 @@ def _conv_transpose_kernel(
             )(x, kernels),
             "input_shapes": [("B", 7, 8, 3), ("B", 3, 1, 2, 3)],
             "run_only_dynamic": True,
-            "post_check_onnx_graph": EG(
-                [
-                    {
-                        "path": "Pad -> Slice -> Mul -> Sum",
-                        "counts": {"Slice": 12, "Sum": 1},
-                    }
-                ],
-                symbols={"B": None},
-                must_absent=["Conv"],
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                EG(
+                    [
+                        {
+                            "path": "Pad -> Slice -> Mul -> Sum",
+                            "counts": {"Slice": 12, "Sum": 1},
+                        }
+                    ],
+                    symbols={"B": None},
+                    must_absent=["Conv"],
+                    no_unused_inputs=True,
+                ),
+                EG(
+                    ["Pad -> Gather -> Pad -> Gather -> Einsum"],
+                    symbols={"B": None},
+                    must_absent=["Conv"],
+                    no_unused_inputs=True,
+                ),
             ),
         },
     ],

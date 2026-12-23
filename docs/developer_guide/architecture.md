@@ -65,10 +65,14 @@ primitive-specific lowering policy such as how `lax.conv_general_dilated`,
 | `jax2onnx/converter/lowering_registry.py` | Original plugin identities and prepared canonical calls, including legacy registration adapters. |
 | `jax2onnx/converter/output_binding.py` | Native input/output assertions and legacy returned-value binding. |
 | `jax2onnx/converter/ir_context.py` | Plugin-facing context: var-to-value map, constants, graph IO, symbolic dim origins, function registry. |
+| `jax2onnx/converter/index_calculations.py` | Computes the results of integer calculations on constants, so that lowerings know indices that no input changes. |
+| `jax2onnx/converter/source_names.py`, `name_scopes.py`, `interface_names.py` | Names of weights, nodes, values, inputs and outputs, taken from the exported program. |
+| `jax2onnx/converter/faithfulness.py` | Stops an export that would change the behavior of the JAX program. |
 | `jax2onnx/converter/ir_builder.py` | Thin wrapper around `onnx_ir` tape builder with project-specific naming, initializer, and metadata behavior. |
 | `jax2onnx/converter/function_scope.py` | Child context used to stage ONNX Function bodies. |
 | `jax2onnx/converter/ir_optimizations.py` | IR-only optimizer pass registry. |
 | `jax2onnx/converter/bfloat16_legalization.py` | Keeps bfloat16 nodes inside the ONNX schemas of the target opset: float32 work casts, or a rejection. |
+| `jax2onnx/converter/runtime_types.py`, `float64_fusions.py` | Avoid types and float64 patterns for which ONNX Runtime has no kernel. |
 | `jax2onnx/converter/ir_postprocess.py` | Export preparation: loosen intermediate shapes while preserving input/output types and shapes. |
 | `jax2onnx/plugins/plugin_system.py` | Plugin registry, tracing-time patch activation, `PrimitiveLeafPlugin`, and `@onnx_function`. |
 | `jax2onnx/plugins/` | Primitive and framework-specific lowering implementations plus generated-test metadata. |
@@ -101,7 +105,7 @@ Raw onnx_ir graph
     | - attach ONNX Function bodies
     | - run IR optimizer
     | - apply late attribute overrides and compatibility fixes
-    | - legalize bfloat16 operators for the target opset
+    | - replace types without support in the target opset or runtime
     | - normalize value shapes and symbolic dims
     v
 Precise-shape onnx_ir.Model
@@ -185,6 +189,8 @@ After graph outputs are bound, `IRBuilder.to_ir_model(...)` creates the
 - runs `optimize_graph`;
 - applies late attribute overrides and fills missing `Concat(axis=0)` attributes;
 - legalizes bfloat16 operators with `legalize_bfloat16_operators`;
+- replaces types and float64 patterns that ONNX Runtime cannot run, with
+  `use_supported_types` and `avoid_unsupported_float64_fusions`;
 - normalizes value shapes so symbolic dimensions are represented as
   `ir.SymbolicDim` objects where needed.
 

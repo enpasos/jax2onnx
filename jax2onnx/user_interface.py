@@ -11,7 +11,8 @@ Key Functions:
 
 - **to_onnx**: Convert a JAX function or Flax module to an ONNX model.
 - **onnx_function**: Decorator to mark a function or class as an ONNX function node.
-- **allclose**: Validate numerical equivalence between JAX and ONNX Runtime outputs.
+- **allclose**: Validate numerical equivalence between JAX and ONNX Runtime outputs,
+  on the CPU, in Node.js or in a browser.
 - **allclose_onnxruntime_web**: Validate ONNX Runtime Web/WASM output against
   Python ONNX Runtime CPU output.
 
@@ -44,12 +45,7 @@ Example:
 """
 
 import logging
-import importlib
-import json
 import os
-import subprocess
-import tempfile
-from pathlib import Path
 from contextlib import contextmanager
 from typing import (
     Iterator,
@@ -72,14 +68,26 @@ from typing import (
 )
 
 import jax
-import jax.numpy as jnp
 import numpy as np
 import onnx
 import onnx_ir as ir
 from jax import core
 
+from jax2onnx._comparison import (
+    ModelRunError,
+    Runtime,
+    compare_outputs,
+    cpu_session,
+    example_arrays,
+    jax_arguments,
+    jax_outputs,
+    model_inputs,
+    run_model,
+    session_inputs,
+)
 from jax2onnx._compat.jax import preserve_precision_globals
 from jax2onnx._operator_schemas import check_operators
+from jax2onnx._web import WebRuntimeError
 from jax2onnx.converter.conversion_api import (
     InputSpec,
     ShapeDimSpec,
@@ -88,7 +96,7 @@ from jax2onnx.converter.conversion_api import (
 )
 from jax2onnx.converter.four_bit_weights import orient_four_bit_weights
 from jax2onnx.converter.ir_postprocess import postprocess_ir_model
-from jax2onnx.converter.pytree_io import CallArguments, flat_values
+from jax2onnx.converter.pytree_io import CallArguments
 from jax2onnx.converter.state_inputs import StateInput, prepare_state_inputs
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins.plugin_system import onnx_function as onnx_function_impl
@@ -867,6 +875,8 @@ def allclose(
     *,
     inputs_as_nchw: Optional[Sequence[int]] = None,
     outputs_as_nchw: Optional[Sequence[int]] = None,
+    runtime: Runtime = "cpu",
+    optimize: bool = False,
     **removed_options: Never,
 ) -> Tuple[bool, str]:
     """
@@ -879,6 +889,16 @@ def allclose(
         input_params: Optional keyword arguments applied to both call sites.
         rtol: Relative tolerance for floating-point comparisons.
         atol: Absolute tolerance for floating-point comparisons.
+        inputs_as_nchw: Positions of image inputs exported in the NCHW layout.
+            Pass the images themselves in the layout of ``fn`` (NHWC).
+        outputs_as_nchw: Positions of image outputs exported in the NCHW layout.
+        runtime: Where the model runs: ``"cpu"`` for ONNX Runtime in this process,
+            ``"node"`` for ONNX Runtime Web in Node.js, or ``"chromium"``,
+            ``"firefox"`` or ``"webkit"`` for ONNX Runtime Web in that browser.
+            The web runtimes need Node.js and the npm package ``onnxruntime-web``
+            in the working directory or above it. Browsers also need ``playwright``.
+        optimize: Whether ONNX Runtime optimizes the graph, which is its default in
+            an application. Otherwise every node runs as it was exported.
 
     Returns:
         `(is_match, message)` where `is_match` indicates success and `message`
@@ -930,21 +950,34 @@ def allclose(
     )
 
     arguments = CallArguments(inputs)
-    xs = _validation_inputs_to_arrays(arguments.leaves)
-    inputs_as_nchw = _leaf_layout_indices(arguments, inputs_as_nchw)
-
-    params = dict(input_params or {})
+    values = example_arrays(arguments.leaves)
+    parameters = input_params or {}
+    session = cpu_session(onnx_model_path, optimize=optimize)
+    feeds = model_inputs(
+        session_inputs(session),
+        values,
+        parameters,
+        _leaf_layout_indices(arguments, inputs_as_nchw) or (),
+    )
+    try:
+        outputs = run_model(onnx_model_path, session, feeds, runtime, optimize=optimize)
+    except (ModelRunError, WebRuntimeError) as error:
+        return False, str(error)
+    args, kwargs = jax_arguments(values, parameters)
     with preserve_precision_globals():
-        return _run_allclose(
-            arguments.flat_callable(fn),
-            onnx_model_path,
-            xs,
-            params,
-            rtol=rtol,
-            atol=atol,
-            inputs_as_nchw=inputs_as_nchw,
-            outputs_as_nchw=outputs_as_nchw,
-        )
+        try:
+            result = arguments.flat_callable(fn)(*args, **kwargs)
+        except Exception as exc:
+            return False, f"Failed to evaluate JAX function: {exc}"
+        expected = jax_outputs(result)
+    problem = compare_outputs(
+        expected,
+        outputs,
+        rtol=rtol,
+        atol=atol,
+        outputs_as_nchw=outputs_as_nchw or (),
+    ).problem
+    return problem is None, problem or "Outputs match within tolerance."
 
 
 def allclose_onnxruntime_web(
@@ -957,16 +990,15 @@ def allclose_onnxruntime_web(
     inputs_as_nchw: Optional[Sequence[int]] = None,
     node_command: str = "node",
     runner: Optional[str] = None,
+    npm_directory: Optional[PathLikeStr] = None,
 ) -> Tuple[bool, str]:
     """
     Validate that `onnxruntime-web/wasm` matches Python ONNX Runtime CPU output.
 
-    This helper is intended for deployment-readiness checks. It executes the
-    serialized model once with Python `onnxruntime` on `CPUExecutionProvider`,
-    then executes the same model and feeds through `onnxruntime-web/wasm`.
-    The default runner is Node.js; pass `runner="chrome"` or set
-    `JAX2ONNX_ONNXRUNTIME_WEB_RUNNER=chrome` to validate in a real browser via
-    Playwright/Chromium.
+    This helper needs no JAX function. It executes the serialized model once with
+    Python `onnxruntime` on `CPUExecutionProvider`, then executes the same model
+    and feeds through `onnxruntime-web/wasm`. Use `allclose(..., runtime="node")`
+    to compare the Web output with JAX.
 
     Args:
         onnx_model_path: Path to a serialized ONNX model, typically produced with
@@ -979,12 +1011,16 @@ def allclose_onnxruntime_web(
         inputs_as_nchw: Optional sequence of input indices that should be
             transposed from NHWC validation arrays to NCHW ONNX feeds.
         node_command: Node.js executable used to run the Web/WASM validator.
-        runner: Optional runtime selector. Use `"node"` for Node.js WASM
-            validation or `"chrome"`/`"browser"` for Playwright Chromium.
+        runner: `"node"` for Node.js, or `"chromium"`, `"firefox"` or `"webkit"`
+            for a browser started by Playwright. If omitted, the environment
+            variable `JAX2ONNX_ONNXRUNTIME_WEB_RUNNER` is used, or else `"node"`.
+            `"chrome"` and `"browser"` are other names of `"chromium"`.
+        npm_directory: Directory with the npm packages `onnxruntime-web` and, for
+            a browser, `playwright`. The working directory if omitted.
 
     Returns:
         `(is_match, message)` where `is_match` indicates success and `message`
-        contains the Web runner result or failure details.
+        contains the largest difference or failure details.
 
     Example:
         ```python
@@ -1006,464 +1042,33 @@ def allclose_onnxruntime_web(
     """
 
     arguments = CallArguments(inputs)
-    xs = _validation_inputs_to_arrays(arguments.leaves)
-    inputs_as_nchw = _leaf_layout_indices(arguments, inputs_as_nchw)
-    params = dict(input_params or {})
-
     try:
-        ort = cast(Any, importlib.import_module("onnxruntime"))
-    except ImportError as exc:
-        return False, f"onnxruntime is required for CPU reference execution: {exc}"
+        session = cpu_session(onnx_model_path)
+        feeds = model_inputs(
+            session_inputs(session),
+            example_arrays(arguments.leaves),
+            input_params or {},
+            _leaf_layout_indices(arguments, inputs_as_nchw) or (),
+        )
+        expected = run_model(onnx_model_path, session, feeds)
+    except Exception as exc:
+        return False, f"Failed to run the model in ONNX Runtime on the CPU: {exc}"
 
-    sess_options = ort.SessionOptions()
-    sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
-    sess_options.enable_mem_pattern = False
-    sess_options.intra_op_num_threads = 1
-    sess_options.inter_op_num_threads = 1
-
+    if runner is None:
+        runner = os.getenv("JAX2ONNX_ONNXRUNTIME_WEB_RUNNER", "node")
     try:
-        session = ort.InferenceSession(
+        outputs = run_model(
             onnx_model_path,
-            sess_options=sess_options,
-            providers=["CPUExecutionProvider"],
+            session,
+            feeds,
+            runner,
+            node_command=node_command,
+            npm_directory=npm_directory,
         )
-    except Exception as exc:  # pragma: no cover - defensive aid
-        return False, f"Failed to create CPU ONNX Runtime session: {exc}"
-
-    ort_xs = list(xs)
-    if inputs_as_nchw:
-        nhwc_to_nchw = [0, 3, 1, 2]
-        for idx in inputs_as_nchw:
-            if 0 <= idx < len(ort_xs):
-                val = ort_xs[idx]
-                if hasattr(val, "ndim") and val.ndim == 4:
-                    ort_xs[idx] = np.transpose(val, nhwc_to_nchw)
-
-    try:
-        ort_inputs = _build_ort_inputs(session, ort_xs, params)
-        expected_outputs = session.run(None, ort_inputs)
-    except Exception as exc:  # pragma: no cover - defensive aid
-        return False, f"Failed to run CPU ONNX Runtime reference: {exc}"
-
-    output_names = [output_meta.name for output_meta in session.get_outputs()]
-    if len(output_names) != len(expected_outputs):
-        return (
-            False,
-            f"Output metadata mismatch (names={len(output_names)} outputs={len(expected_outputs)})",
-        )
-
-    try:
-        spec = {
-            "modelPath": str(Path(onnx_model_path).resolve()),
-            "rtol": float(rtol),
-            "atol": float(atol),
-            "inputs": [
-                _array_to_onnxruntime_web_tensor(name, value)
-                for name, value in ort_inputs.items()
-            ],
-            "outputs": [
-                _array_to_onnxruntime_web_tensor(name, value)
-                for name, value in zip(output_names, expected_outputs, strict=True)
-            ],
-        }
-    except TypeError as exc:
-        return False, str(exc)
-
-    configured_runner = (
-        runner
-        if runner is not None
-        else os.getenv("JAX2ONNX_ONNXRUNTIME_WEB_RUNNER", "node")
-    )
-    runner_name = configured_runner.strip().lower()
-    if runner_name == "node":
-        script_name = "validate_onnxruntime_web.mjs"
-    elif runner_name in {"browser", "chrome"}:
-        script_name = "validate_onnxruntime_web_chrome.mjs"
-        runner_name = "chrome"
-    else:
-        return (
-            False,
-            "Unsupported onnxruntime-web runner "
-            f"'{runner_name}'. Use 'node' or 'chrome'.",
-        )
-
-    script_path = Path(__file__).resolve().parent.parent / "scripts" / script_name
-    if not script_path.is_file():
-        return (
-            False,
-            f"onnxruntime-web/{runner_name} validation script not found: {script_path}",
-        )
-
-    with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".json", encoding="utf-8", delete=False
-    ) as tmp:
-        spec_path = Path(tmp.name)
-        json.dump(spec, tmp, allow_nan=False)
-
-    try:
-        completed = subprocess.run(
-            [node_command, str(script_path), str(spec_path)],
-            cwd=str(script_path.parent.parent),
-            text=True,
-            capture_output=True,
-            check=False,
-            env=os.environ.copy(),
-        )
-    except FileNotFoundError:
-        return False, f"Node.js command not found: {node_command}"
-    finally:
-        try:
-            spec_path.unlink()
-        except OSError:
-            pass
-
-    if completed.returncode != 0:
-        stderr = completed.stderr.strip()
-        stdout = completed.stdout.strip()
-        details = stderr or stdout or f"exit code {completed.returncode}"
-        return False, f"onnxruntime-web/{runner_name} validation failed: {details}"
-
-    summary = (
-        completed.stdout.strip() or f"onnxruntime-web/{runner_name} outputs match."
-    )
-    return True, summary
-
-
-def _validation_inputs_to_arrays(inputs: Sequence[Any]) -> List[Any]:
-    def _is_shape(x: Any) -> bool:
-        return isinstance(x, (tuple, list)) and all(
-            isinstance(dim, (int, str)) for dim in x
-        )
-
-    if all(_is_shape(x) for x in inputs):
-        return [
-            np.random.rand(*[d if isinstance(d, int) else 2 for d in shape]).astype(
-                np.float32
-            )
-            for shape in inputs
-        ]
-    return list(inputs)
-
-
-def _array_to_onnxruntime_web_tensor(name: str, value: Any) -> Dict[str, Any]:
-    arr = np.asarray(value)
-    tensor_type = _onnxruntime_web_tensor_type(arr.dtype)
-    if arr.dtype == np.dtype(np.float16):
-        data: list[Any] = (
-            np.ascontiguousarray(arr).view(np.uint16).reshape(-1).astype(int).tolist()
-        )
-    else:
-        data = [_json_safe_scalar(item, arr.dtype) for item in arr.reshape(-1)]
-    return {
-        "name": name,
-        "type": tensor_type,
-        "dims": [int(dim) for dim in arr.shape],
-        "data": data,
-    }
-
-
-def _onnxruntime_web_tensor_type(dtype: np.dtype[Any]) -> str:
-    np_dtype = np.dtype(dtype)
-    dtype_map = {
-        np.dtype(np.float16): "float16",
-        np.dtype(np.float32): "float32",
-        np.dtype(np.float64): "float64",
-        np.dtype(np.uint8): "uint8",
-        np.dtype(np.int8): "int8",
-        np.dtype(np.uint16): "uint16",
-        np.dtype(np.int16): "int16",
-        np.dtype(np.uint32): "uint32",
-        np.dtype(np.int32): "int32",
-        np.dtype(np.uint64): "uint64",
-        np.dtype(np.int64): "int64",
-        np.dtype(np.bool_): "bool",
-    }
-    mapped = dtype_map.get(np_dtype)
-    if mapped is not None:
-        return mapped
-    if np_dtype.kind in ("U", "S"):
-        return "string"
-    raise TypeError(f"onnxruntime-web validation does not support dtype {np_dtype}.")
-
-
-def _json_safe_scalar(value: Any, dtype: np.dtype[Any]) -> Any:
-    np_dtype = np.dtype(dtype)
-    if np_dtype.kind == "b":
-        return bool(value)
-    if np_dtype.kind in ("i", "u"):
-        as_int = int(value)
-        if np_dtype.itemsize >= 8:
-            return str(as_int)
-        return as_int
-    if np_dtype.kind == "f":
-        as_float = float(value)
-        if np.isnan(as_float):
-            return "NaN"
-        if np.isposinf(as_float):
-            return "Infinity"
-        if np.isneginf(as_float):
-            return "-Infinity"
-        return as_float
-    if np_dtype.kind in ("U", "S"):
-        return str(value)
-    raise TypeError(f"Cannot serialize dtype {np_dtype} for onnxruntime-web.")
-
-
-def _run_allclose(
-    fn: Callable[..., Any],
-    model_path: str,
-    xs: List[Any],
-    params: Dict[str, Any],
-    *,
-    rtol: float,
-    atol: float,
-    inputs_as_nchw: Optional[Sequence[int]] = None,
-    outputs_as_nchw: Optional[Sequence[int]] = None,
-) -> Tuple[bool, str]:
-    ort = cast(Any, importlib.import_module("onnxruntime"))
-
-    # Use single-threaded ORT to reduce nondeterminism across runs.
-    sess_options = ort.SessionOptions()
-    # Disable ORT graph rewrites (e.g., QuickGelu fusion) that may not support
-    # float64 and can break validation for otherwise valid models.
-    sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
-    # Avoid buffer re-use across dynamic shapes (Range/If) that can trigger ORT
-    # shape mismatch errors during validation.
-    sess_options.enable_mem_pattern = False
-
-    sess_options.intra_op_num_threads = 1
-    sess_options.inter_op_num_threads = 1
-    session = ort.InferenceSession(
-        model_path,
-        sess_options=sess_options,
-        providers=["CPUExecutionProvider"],
-    )
-
-    # Prepare ORT inputs (handling potential NCHW transposition)
-    ort_xs = list(xs)
-    if inputs_as_nchw:
-        nhwc_to_nchw = [0, 3, 1, 2]
-        for idx in inputs_as_nchw:
-            if 0 <= idx < len(ort_xs):
-                # Transpose input to NCHW for ORT
-                # Assumes input is 4D (NHWC)
-                val = ort_xs[idx]
-                if hasattr(val, "ndim") and val.ndim == 4:
-                    ort_xs[idx] = np.transpose(val, nhwc_to_nchw)
-
-    ort_inputs = _build_ort_inputs(session, ort_xs, params)
-    ort_outputs = session.run(None, ort_inputs)
-
-    jax_args = [_to_jax_array(x) for x in xs]
-    jax_kwargs = {k: _to_jax_kwarg(v) for k, v in params.items()}
-
-    try:
-        jax_result = fn(*jax_args, **jax_kwargs)
-    except Exception as exc:  # pragma: no cover - defensive aid
-        return False, f"Failed to evaluate JAX function: {exc}"
-
-    jax_host = jax.device_get(jax_result)
-    jax_outputs = [_to_numpy_output(val) for val in flat_values(jax_host)]
-
-    if len(jax_outputs) != len(ort_outputs):
-        return (
-            False,
-            f"Output count mismatch (JAX={len(jax_outputs)} vs ORT={len(ort_outputs)})",
-        )
-
-    for idx, (expected, got) in enumerate(zip(jax_outputs, ort_outputs)):
-        expected_arr = np.asarray(expected)
-        got_arr = np.asarray(got)
-
-        # Handle NCHW output transposition if needed
-        if outputs_as_nchw and idx in outputs_as_nchw:
-            # ORT output is NCHW, JAX is NHWC. Transpose ORT back to NHWC.
-            nchw_to_nhwc = [0, 2, 3, 1]
-            if got_arr.ndim == 4:
-                got_arr = np.transpose(got_arr, nchw_to_nhwc)
-
-        if np.issubdtype(expected_arr.dtype, np.complexfloating) and (
-            np.issubdtype(got_arr.dtype, np.floating)
-            or got_arr.dtype.name == "bfloat16"
-        ):
-            if (
-                got_arr.ndim == expected_arr.ndim + 1
-                and got_arr.shape[:-1] == expected_arr.shape
-                and got_arr.shape[-1] == 2
-            ):
-                got_unpacked = (
-                    got_arr.astype(np.float32)
-                    if got_arr.dtype.name == "bfloat16"
-                    else got_arr
-                )
-                got_arr = got_unpacked[..., 0] + 1j * got_unpacked[..., 1]
-                got_arr = got_arr.astype(expected_arr.dtype, copy=False)
-
-        if expected_arr.shape != got_arr.shape:
-            return (
-                False,
-                "Output {} shape mismatch (JAX {} vs ORT {})".format(
-                    idx, expected_arr.shape, got_arr.shape
-                ),
-            )
-
-        if _is_floating_dtype(expected_arr) or _is_floating_dtype(got_arr):
-            expected_cmp = (
-                expected_arr.astype(np.float32)
-                if expected_arr.dtype.name == "bfloat16"
-                else expected_arr
-            )
-            got_cmp = (
-                got_arr.astype(np.float32)
-                if got_arr.dtype.name == "bfloat16"
-                else got_arr
-            )
-            if not np.issubdtype(got_cmp.dtype, np.complexfloating) or np.issubdtype(
-                expected_cmp.dtype, np.complexfloating
-            ):
-                got_cmp = got_cmp.astype(expected_cmp.dtype, copy=False)
-            if not np.allclose(
-                expected_cmp,
-                got_cmp,
-                rtol=rtol,
-                atol=atol,
-                equal_nan=True,
-            ):
-                diff = np.abs(expected_cmp - got_cmp)
-                max_diff = float(diff.max()) if diff.size else 0.0
-                return (
-                    False,
-                    f"Output {idx} mismatch (max abs diff {max_diff}, rtol={rtol}, atol={atol})",
-                )
-        else:
-            if not np.array_equal(
-                expected_arr, got_arr.astype(expected_arr.dtype, copy=False)
-            ):
-                return (False, f"Output {idx} mismatch (non-floating tensors differ)")
-
-    return True, "Outputs match within tolerance."
-
-
-def _build_ort_inputs(
-    session: Any,
-    xs: List[Any],
-    params: Dict[str, Any],
-) -> Dict[str, np.ndarray]:
-    feed: Dict[str, np.ndarray] = {}
-    positional_iter = iter(xs)
-
-    for input_meta in session.get_inputs():
-        name = input_meta.name
-        if name in params:
-            feed[name] = _to_numpy_input(params[name], input_meta)
-        else:
-            try:
-                value = next(positional_iter)
-            except StopIteration as exc:  # pragma: no cover - defensive
-                raise ValueError(
-                    f"Not enough positional inputs provided for ORT (missing value for '{name}')"
-                ) from exc
-            feed[name] = _to_numpy_input(value, input_meta)
-
-    try:
-        next(positional_iter)
-    except StopIteration:
-        pass
-    else:  # pragma: no cover - defensive
-        raise ValueError("Too many positional inputs supplied for ORT session")
-
-    return feed
-
-
-def _key_words(value: Any) -> Any:
-    """Return the ``uint32`` words that stand for a typed key in a model."""
-    if jnp.issubdtype(getattr(value, "dtype", None), jax.dtypes.prng_key):
-        return jax.random.key_data(value)
-    return value
-
-
-def _to_numpy_input(value: Any, input_meta: Any) -> np.ndarray:
-    arr = cast(np.ndarray, np.asarray(_key_words(value)))
-    expected_dtype = getattr(input_meta, "type", None)
-
-    if isinstance(expected_dtype, str) and expected_dtype.startswith("tensor("):
-        dtype_name = expected_dtype[len("tensor(") : -1]
-        bfloat16_type = jnp.dtype("bfloat16").type
-        dtype_map = {
-            "float": np.float32,
-            "double": np.float64,
-            "float16": np.float16,
-            "bf16": bfloat16_type,
-            "bfloat16": bfloat16_type,
-            "int64": np.int64,
-            "int32": np.int32,
-            "int16": np.int16,
-            "int8": np.int8,
-            "uint64": np.uint64,
-            "uint32": np.uint32,
-            "uint16": np.uint16,
-            "uint8": np.uint8,
-            "bool": np.bool_,
-        }
-        target_dtype = dtype_map.get(dtype_name)
-        if target_dtype is not None:
-            if np.issubdtype(arr.dtype, np.complexfloating) and (
-                np.issubdtype(target_dtype, np.floating)
-                or np.dtype(target_dtype).name == "bfloat16"
-            ):
-                expected_shape = getattr(input_meta, "shape", None)
-                if expected_shape is not None and len(expected_shape) == arr.ndim + 1:
-                    last_dim = expected_shape[-1]
-                    last_dim_as_int: int | None
-                    try:
-                        last_dim_as_int = int(last_dim)
-                    except (TypeError, ValueError):
-                        last_dim_as_int = None
-                    if last_dim_as_int is not None and last_dim_as_int != 2:
-                        raise ValueError(
-                            "Expected trailing dimension of size 2 to pack complex input."
-                        )
-                    packed = np.stack([arr.real, arr.imag], axis=-1).astype(
-                        target_dtype
-                    )
-                    return cast(np.ndarray, packed)
-                raise ValueError(
-                    "Cannot map complex input to expected real tensor without trailing dimension of size 2."
-                )
-            if arr.dtype != target_dtype:
-                arr = arr.astype(target_dtype)
-
-    return arr
-
-
-def _to_jax_array(value: Any) -> jax.Array:
-    if isinstance(value, (np.ndarray, np.generic)):
-        array = jnp.asarray(value, dtype=value.dtype)
-        if np.dtype(array.dtype) != value.dtype:
-            raise ValueError(
-                f"Reference input dtype {value.dtype} would be narrowed to {array.dtype}; configure JAX as for export"
-            )
-        return cast(jax.Array, array)
-    return cast(jax.Array, jnp.asarray(value))
-
-
-def _to_jax_kwarg(value: Any) -> Any:
-    if isinstance(value, (np.ndarray, np.generic)):
-        return _to_jax_array(value)
-    if isinstance(value, (list, tuple)):
-        return jnp.asarray(value)
-    return value
-
-
-def _to_numpy_output(value: Any) -> np.ndarray:
-    if isinstance(value, np.ndarray):
-        return value
-    return cast(np.ndarray, np.asarray(_key_words(value)))
-
-
-def _is_floating_dtype(arr: np.ndarray) -> bool:
-    return (
-        arr.dtype.name == "bfloat16"
-        or np.issubdtype(arr.dtype, np.floating)
-        or np.issubdtype(arr.dtype, np.complexfloating)
+    except (ModelRunError, WebRuntimeError, TypeError, ValueError) as error:
+        return False, f"onnxruntime-web/{runner} validation failed: {error}"
+    comparison = compare_outputs(list(expected.values()), outputs, rtol=rtol, atol=atol)
+    return comparison.problem is None, comparison.problem or (
+        f"onnxruntime-web/{runner} outputs match "
+        f"(max abs diff {comparison.largest_error})."
     )

@@ -184,10 +184,12 @@ def check_operators(model: ir.Model) -> None:
 
     Checked are the operator, its attributes, the number of inputs and outputs
     and their types at the opset of the model. Operators of other domains are
-    left to the runtime that provides them.
+    left to the runtime that provides them, and so are opsets that the installed
+    ONNX package does not know.
     """
+    newest = onnx.defs.onnx_opset_version()
     for node, opset in _nodes(model):
-        if node.domain not in _STANDARD_DOMAINS:
+        if node.domain not in _STANDARD_DOMAINS or opset > newest:
             continue
         problem = _problem(node, opset)
         if problem is not None:

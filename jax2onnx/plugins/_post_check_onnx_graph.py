@@ -23,8 +23,11 @@ from collections import deque
 import numpy as np
 import onnx_ir as ir
 
+from jax2onnx.converter.float64_fusions import MATMUL_EQUATIONS
+
 # Optional ONNX helper (disabled; kept for API compatibility without importing onnx)
 _onnx_numpy_helper: Final[Any | None] = None
+_TENSOR_DOUBLE: Final[int] = int(ir.DataType.DOUBLE)
 
 ShapeDim = Optional[Union[int, str]]
 ShapeTuple = Tuple[ShapeDim, ...]
@@ -273,6 +276,27 @@ def _strip_numeric_suffix(op: str) -> str:
     return _NUMERIC_SUFFIX.sub("", op)
 
 
+def _op_type(node: Any) -> str:
+    """The operator of ``node``; a matrix product written as ``Einsum`` is ``MatMul``.
+
+    Float64 models use this form, see ``converter/float64_fusions.py``.
+    """
+    op_type = str(getattr(node, "op_type", ""))
+    if op_type == "Einsum" and any(
+        _attr_value_matches(_node_attribute(node, "equation"), equation)
+        for equation in MATMUL_EQUATIONS
+    ):
+        return "MatMul"
+    return op_type
+
+
+def _is_operator(expected: str, node: Any) -> bool:
+    """Whether ``node`` is ``expected``; the matrix products of ``Einsum`` are both."""
+    return _op_matches(expected, str(node.op_type)) or _op_matches(
+        expected, _op_type(node)
+    )
+
+
 def _op_matches(expected: str, actual: str) -> bool:
     if expected == actual:
         return True
@@ -371,7 +395,7 @@ class _GraphView:
             for idx, n in enumerate(nodes):
                 if live is not None and idx not in live:
                     continue
-                current = getattr(n, "op_type", "")
+                current = _op_type(n)
                 if _op_matches(op_type, current):
                     c += 1
         return c
@@ -393,7 +417,7 @@ class _GraphView:
             for idx, n in enumerate(nodes):
                 if live is not None and idx not in live:
                     continue
-                current = getattr(n, "op_type", "")
+                current = _op_type(n)
                 if _op_matches(op_type, current):
                     out.append((gname, idx))
         return out
@@ -528,7 +552,7 @@ class _GraphView:
             if attrs:
                 attr_issue = None
                 for op, reqs in attrs.items():
-                    nodes_for_op = [n for n in _nodes(g) if n.op_type == op]
+                    nodes_for_op = [n for n in _nodes(g) if _op_type(n) == op]
                     if not nodes_for_op:
                         attr_issue = (
                             f"[{gname}] operator '{op}' not found for attribute check"
@@ -891,9 +915,9 @@ def _match_path_on_graph(
     consumer_map = _build_consumer_map(nodes)
     # Try all starting candidates
     start_op = steps[0][0]
-    starts = [i for i, n in enumerate(nodes) if _op_matches(start_op, n.op_type)]
+    starts = [i for i, n in enumerate(nodes) if _is_operator(start_op, n)]
     if not starts:
-        present = sorted({_strip_numeric_suffix(n.op_type) for n in nodes})
+        present = sorted({_strip_numeric_suffix(_op_type(n)) for n in nodes})
         show = ", ".join(present[:10])
         return (
             False,
@@ -933,7 +957,7 @@ def _path_from(
 ) -> Tuple[bool, str]:
     matched_local: List[int] = []
     i = i0
-    if not _op_matches(steps[0][0], nodes[i].op_type):
+    if not _is_operator(steps[0][0], nodes[i]):
         return False, "start mismatch"
     matched_local.append(i)
 
@@ -942,13 +966,13 @@ def _path_from(
     if sh is not None:
         outs = _outputs_of(nodes[i])
         if not outs:
-            return False, f"no outputs on first node {nodes[i].op_type}"
+            return False, f"no outputs on first node {_op_type(nodes[i])}"
         # check ONLY first output (main data tensor)
         a0 = _shape_of_output(outs[0], shape_index)
         if not _unify_shape(sh, a0, env):
             return (
                 False,
-                f"shape mismatch after {nodes[i].op_type}: expected {sh}, actual_first={a0}",
+                f"shape mismatch after {_op_type(nodes[i])}: expected {sh}, actual_first={a0}",
             )
 
     # walk adjacency by “shares an output → input”; allow passthrough ops
@@ -958,19 +982,19 @@ def _path_from(
         if next_idx is None:
             return (
                 False,
-                f"could not reach '{want_op}' from '{nodes[i].op_type}'"
+                f"could not reach '{want_op}' from '{_op_type(nodes[i])}'"
                 + (f" (chain: {' -> '.join(trace)})" if trace else ""),
             )
         if want_shape is not None:
             outs = _outputs_of(nodes[next_idx])
             if not outs:
-                return False, f"no outputs on node {nodes[next_idx].op_type}"
+                return False, f"no outputs on node {_op_type(nodes[next_idx])}"
             # check ONLY first output (main data tensor)
             a0 = _shape_of_output(outs[0], shape_index)
             if not _unify_shape(want_shape, a0, env):
                 return (
                     False,
-                    f"shape mismatch after {nodes[next_idx].op_type}: expected {want_shape}, actual_first={a0}",
+                    f"shape mismatch after {_op_type(nodes[next_idx])}: expected {want_shape}, actual_first={a0}",
                 )
         i = next_idx
         matched_local.append(i)
@@ -1090,7 +1114,7 @@ def _extract_constant_array(
     producer = _find_producer_node(nodes, value)
     if producer is None:
         return None
-    op_type = getattr(producer, "op_type", "")
+    op_type = _op_type(producer)
     if op_type == "Constant":
         tensor = _constant_attr_tensor(producer)
         return _tensor_to_numpy(tensor)
@@ -1327,7 +1351,7 @@ def _is_constant_value(
             continue
         node_idx, _ = prod
         node = nodes[node_idx]
-        if getattr(node, "op_type", "") == "Constant":
+        if _op_type(node) == "Constant":
             return True
     return False
 
@@ -1407,7 +1431,7 @@ def _summarize_graph_primary_paths(
         parts = []
         for node, produced in chain:
             shape = _shape_of_output(produced, shape_index)
-            parts.append(_format_step(getattr(node, "op_type", ""), shape, symtab))
+            parts.append(_format_step(_op_type(node), shape, symtab))
         spec = " -> ".join(parts)
         if spec and spec not in seen:
             seen.add(spec)
@@ -1462,6 +1486,28 @@ def auto_expect_graph_spec(
     if include_no_unused_inputs and not gv.unused_graph_inputs():
         result["no_unused_inputs"] = True
     return result
+
+
+def expect_by_precision(
+    float32: Callable[[Any], bool], float64: Callable[[Any], bool]
+) -> Callable[[Any], bool]:
+    """Check a model with a float64 input by ``float64``, any other by ``float32``.
+
+    ONNX Runtime has no float64 kernel for some operators. A float64 model computes
+    them from others.
+    """
+
+    def check(model: Any) -> bool:
+        types = [value.type.tensor_type.elem_type for value in model.graph.input]
+        return (float64 if _TENSOR_DOUBLE in types else float32)(model)
+
+    return check
+
+
+def float64_gelu(shape: str) -> str:
+    """The path of the tanh approximation of Gelu in a float64 model."""
+    operators = ("Pow", "Mul", "Add", "Mul", "Tanh", "Add", "Mul", "Mul")
+    return " -> ".join(f"{operator}:{shape}" for operator in operators)
 
 
 def expect_graph_from_spec(spec: Dict[str, Any]) -> Callable[[Any], bool]:
@@ -1537,15 +1583,15 @@ def _walk_to_op(
 
     # Prioritise direct matches before broader search.
     for cand in candidates:
-        if _op_matches(target_op, nodes[cand].op_type):
-            return cand, [nodes[cand].op_type]
+        if _is_operator(target_op, nodes[cand]):
+            return cand, [_op_type(nodes[cand])]
 
     queue: deque[Tuple[int, List[str]]] = deque()
     visited: Set[int] = set()
     best_trace: List[str] = []
 
     for cand in candidates:
-        op = nodes[cand].op_type
+        op = _op_type(nodes[cand])
         if op in passthrough_ops:
             queue.append((cand, [op]))
             visited.add(cand)
@@ -1557,9 +1603,9 @@ def _walk_to_op(
         if len(trace) >= 64:
             continue
         for nxt in _consumer_indices(nodes, idx, consumer_map):
-            op = nodes[nxt].op_type
+            op = _op_type(nodes[nxt])
             new_trace = trace + [op]
-            if _op_matches(target_op, op):
+            if _is_operator(target_op, nodes[nxt]):
                 return nxt, new_trace
             if op in passthrough_ops and nxt not in visited:
                 visited.add(nxt)
@@ -1607,7 +1653,7 @@ def _compute_live_node_indices(g: Any) -> Set[int]:
         # Special-case known ops with control-like inputs (e.g., Dropout.training_mode at idx 2)
         n = nodes[pidx]
         ins = list(_inputs_of(n))
-        if getattr(n, "op_type", "") == "Dropout":
+        if _op_type(n) == "Dropout":
             if len(ins) > 2 and _value_name(ins[2]):
                 ins = ins[:3]
             else:

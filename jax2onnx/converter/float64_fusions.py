@@ -52,6 +52,12 @@ def _matmul_equation(left: int, right: int) -> str:
     return f"{left_batch}{rows}j,{right_batch}j{columns}->{batch}{rows}{columns}"
 
 
+# All equations that replace a ``MatMul``.
+MATMUL_EQUATIONS: Final[frozenset[str]] = frozenset(
+    _matmul_equation(left, right) for left in range(1, 9) for right in range(1, 9)
+)
+
+
 def _use_einsum(node: ir.Node, names: FreshNames) -> None:
     left, right = node.inputs
     if left is None or right is None or left.shape is None or right.shape is None:

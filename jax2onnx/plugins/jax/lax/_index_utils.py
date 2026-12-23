@@ -165,39 +165,18 @@ def _builder_op(
     attributes: Dict[str, Any] | None = None,
     output: ir.Value | None = None,
 ) -> ir.Value:
-    """Invoke a builder op while preserving optional dtype/shape metadata."""
-
-    builder = getattr(ctx, "builder", None)
-    if builder is None:
-        raise AttributeError("IR build context missing builder")
-
-    attrs = dict(attributes or {})
-    method = getattr(builder, op_type, None)
-
-    if output is not None:
-        if not getattr(output, "name", None):
-            ir.convenience.rename_values(output, ctx.fresh_name(name_hint))
-        result = builder.op(
-            op_type,
-            list(inputs),
-            attrs,
-            output=output,
-            name=output.name,
-        )
-    else:
-        out_name = ctx.fresh_name(name_hint)
-        if callable(method):
-            result = method(*inputs, _outputs=[out_name], **attrs)
-        else:
-            result = builder.op(op_type, list(inputs), attrs, name=out_name)
-
-    result_value = cast(ir.Value, result)
+    """Emit a node with one output, which can have a type and a shape."""
+    if output is None:
+        output = ir.Value(name=ctx.fresh_name(name_hint))
+    elif not output.name:
+        output.name = ctx.fresh_name(name_hint)
+    result: ir.Value = ctx.builder.op(op_type, list(inputs), attributes, output=output)
     if dtype is not None:
-        result_value.type = ir.TensorType(dtype)
+        result.type = ir.TensorType(dtype)
     if shape is not None:
-        _stamp_type_and_shape(result_value, tuple(shape))
-    _ensure_value_metadata(ctx, result_value)
-    return result_value
+        _stamp_type_and_shape(result, tuple(shape))
+    _ensure_value_metadata(ctx, result)
+    return result
 
 
 def _lower_i64_vector(

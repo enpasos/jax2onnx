@@ -78,13 +78,11 @@ def _maybe_cast_value(
     ctx: LoweringContextProtocol,
     value: ir.Value,
     target_enum: ir.DataType | None,
-    *,
-    force: bool = False,
 ) -> ir.Value:
     if target_enum is None:
         return value
     current_enum = getattr(getattr(value, "type", None), "dtype", None)
-    if not force and (current_enum is None or current_enum == target_enum):
+    if current_enum is None or current_enum == target_enum:
         return value
     cast_val = builder_cast(
         ctx,
@@ -934,7 +932,7 @@ class ScanPlugin(PrimitiveLeafPlugin):
             target_enum = _dtype_enum_for_var(out_var)
             if target_enum is None:
                 continue
-            casted = _maybe_cast_value(loop_ctx, value, target_enum, force=True)
+            casted = _maybe_cast_value(loop_ctx, value, target_enum)
             if casted is not value:
                 body_outputs[carry_outputs_start + rel_idx] = casted
                 loop_ctx.bind_value_for_var(out_var, casted)
@@ -954,7 +952,7 @@ class ScanPlugin(PrimitiveLeafPlugin):
         for rel_idx, out_var in enumerate(jaxpr.outvars[num_carry:]):
             value = body_outputs[outputs_start_no_xs + rel_idx]
             target_enum = _dtype_enum_for_var(out_var)
-            casted = _maybe_cast_value(loop_ctx, value, target_enum, force=True)
+            casted = _maybe_cast_value(loop_ctx, value, target_enum)
             if casted is not value:
                 body_outputs[outputs_start_no_xs + rel_idx] = casted
                 loop_ctx.bind_value_for_var(out_var, casted)
@@ -1360,7 +1358,7 @@ class ScanPlugin(PrimitiveLeafPlugin):
             target_enum = _dtype_enum_for_var(out_var)
             if target_enum is None:
                 continue
-            casted = _maybe_cast_value(loop_ctx, value, target_enum, force=True)
+            casted = _maybe_cast_value(loop_ctx, value, target_enum)
             if casted is not value:
                 body_outputs[carry_outputs_start + rel_idx] = casted
                 loop_ctx.bind_value_for_var(out_var, casted)
@@ -1388,7 +1386,7 @@ class ScanPlugin(PrimitiveLeafPlugin):
         for rel_idx, out_var in enumerate(jaxpr.outvars[num_carry:]):
             value = body_outputs[outputs_start_with_seq + rel_idx]
             target_enum = _dtype_enum_for_var(out_var)
-            casted = _maybe_cast_value(loop_ctx, value, target_enum, force=True)
+            casted = _maybe_cast_value(loop_ctx, value, target_enum)
             if casted is not value:
                 body_outputs[outputs_start_with_seq + rel_idx] = casted
                 loop_ctx.bind_value_for_var(out_var, casted)

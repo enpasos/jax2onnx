@@ -13,6 +13,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
+import pytest
 
 import jax2onnx
 from jax2onnx.converter.conversion_api import to_onnx
@@ -37,7 +38,7 @@ from jax2onnx.plugins.plugin_system import (
     import_all_plugins,
     onnx_function,
 )
-from jax2onnx.user_interface import _is_floating_dtype, _run_allclose, _to_numpy_input
+from jax2onnx._comparison import compare_outputs, model_inputs, session_inputs
 
 
 class _DummyVar:
@@ -74,97 +75,45 @@ def test_inputs_as_nchw_preserves_low_precision_dtypes() -> None:
         assert ir_model.graph.outputs[0].type.dtype == expected_ir_dtype
 
 
-def test_user_interface_bfloat16_and_unsigned_int_helpers() -> None:
-    bf16_arr = np.asarray([1.0, 2.0], dtype=jnp.dtype("bfloat16"))
-    assert _is_floating_dtype(bf16_arr)
-
-    meta_bf16 = SimpleNamespace(type="tensor(bfloat16)", shape=(2,))
-    meta_bf16_alias = SimpleNamespace(type="tensor(bf16)", shape=(2,))
-    meta_bf16_complex = SimpleNamespace(type="tensor(bfloat16)", shape=(2, 2))
-    meta_u16 = SimpleNamespace(type="tensor(uint16)", shape=(2,))
-    meta_u32 = SimpleNamespace(type="tensor(uint32)", shape=(2,))
-    meta_u64 = SimpleNamespace(type="tensor(uint64)", shape=(2,))
-
-    out_bf16 = _to_numpy_input(np.asarray([1.0, 2.0], dtype=np.float32), meta_bf16)
-    out_bf16_alias = _to_numpy_input(
-        np.asarray([1.0, 2.0], dtype=np.float32), meta_bf16_alias
-    )
-    assert out_bf16.dtype.name == "bfloat16"
-    assert out_bf16_alias.dtype.name == "bfloat16"
-
-    packed_complex_bf16 = _to_numpy_input(
-        np.asarray([1.0 + 2.0j, 3.0 - 4.0j], dtype=np.complex64),
-        meta_bf16_complex,
-    )
-    assert packed_complex_bf16.dtype.name == "bfloat16"
-    assert packed_complex_bf16.shape == (2, 2)
-
-    assert _to_numpy_input(np.asarray([1, 2]), meta_u16).dtype == np.uint16
-    assert _to_numpy_input(np.asarray([1, 2]), meta_u32).dtype == np.uint32
-    assert _to_numpy_input(np.asarray([1, 2]), meta_u64).dtype == np.uint64
-
-
-def test_run_allclose_complex_and_bfloat16_preserves_imaginary_part(
-    monkeypatch: Any,
+@pytest.mark.parametrize(
+    ("element_type", "expected"),
+    [
+        ("float", "float32"),
+        ("double", "float64"),
+        ("bfloat16", "bfloat16"),
+        ("bf16", "bfloat16"),
+        ("uint16", "uint16"),
+        ("bool", "bool"),
+    ],
+)
+def test_arguments_take_the_element_type_of_the_model_input(
+    element_type: str, expected: str
 ) -> None:
-    bf16_dtype = jnp.dtype("bfloat16")
+    entry = SimpleNamespace(name="x", type=f"tensor({element_type})")
+    inputs = session_inputs(SimpleNamespace(get_inputs=lambda: [entry]))
+    converted = model_inputs(inputs, [np.asarray([0, 1])], {})["x"]
+    assert converted.dtype.name == expected
+    np.testing.assert_array_equal(converted, [0, 1])
 
-    class _FakeSession:
-        def __init__(self, outputs: list[np.ndarray]) -> None:
-            self._outputs = outputs
 
-        def get_inputs(self) -> list[Any]:
-            return [SimpleNamespace(name="x", type="tensor(float)", shape=(1,))]
+def test_complex_arguments_become_pairs_of_real_numbers() -> None:
+    values = np.asarray([1.0 + 2.0j, 3.0 - 4.0j], dtype=np.complex64)
+    pairs = model_inputs({"x": jnp.dtype("bfloat16")}, [values], {})["x"]
+    assert pairs.dtype.name == "bfloat16"
+    np.testing.assert_array_equal(pairs, [[1, 2], [3, -4]])
 
-        def run(self, _output_names: Any, _ort_inputs: Any) -> list[np.ndarray]:
-            return self._outputs
 
-    class _FakeORT:
-        class GraphOptimizationLevel:
-            ORT_DISABLE_ALL = 0
+def test_comparison_keeps_the_imaginary_part_of_complex_outputs() -> None:
+    bfloat16 = jnp.dtype("bfloat16")
+    expected = [np.asarray([1.0 + 2.0j], dtype=np.complex64)]
+    pairs = {"y": np.asarray([[1.0, 2.0]], dtype=bfloat16)}
+    assert compare_outputs(expected, pairs, rtol=1e-2, atol=1e-2).problem is None
 
-        class SessionOptions:
-            def __init__(self) -> None:
-                self.graph_optimization_level = 0
-                self.enable_mem_pattern = True
-                self.intra_op_num_threads = 1
-                self.inter_op_num_threads = 1
-
-        current_outputs: list[np.ndarray] = []
-
-        @classmethod
-        def InferenceSession(cls, *args: Any, **kwargs: Any) -> _FakeSession:
-            return _FakeSession(cls.current_outputs)
-
-    monkeypatch.setattr(
-        "jax2onnx.user_interface.importlib.import_module",
-        lambda name: _FakeORT if name == "onnxruntime" else __import__(name),
+    real = compare_outputs(
+        expected, {"y": np.asarray([1.0], dtype=bfloat16)}, rtol=1e-2, atol=1e-2
     )
-
-    # 1) Same-shape bfloat16 output must NOT discard imaginary part of complex JAX output.
-    _FakeORT.current_outputs = [np.asarray([1.0], dtype=bf16_dtype)]
-    ok, msg = _run_allclose(
-        lambda x: jnp.asarray([1.0 + 2.0j], dtype=jnp.complex64),
-        "dummy.onnx",
-        [np.asarray([1.0], dtype=np.float32)],
-        {},
-        rtol=1e-2,
-        atol=1e-2,
-    )
-    assert not ok
-    assert "mismatch" in msg
-
-    # 2) Packed (..., 2) bfloat16 output must unpack to complex and match.
-    _FakeORT.current_outputs = [np.asarray([[1.0, 2.0]], dtype=bf16_dtype)]
-    ok_packed, _ = _run_allclose(
-        lambda x: jnp.asarray([1.0 + 2.0j], dtype=jnp.complex64),
-        "dummy.onnx",
-        [np.asarray([1.0], dtype=np.float32)],
-        {},
-        rtol=1e-2,
-        atol=1e-2,
-    )
-    assert ok_packed
+    assert real.problem is not None and "Output 0 (y) mismatch" in real.problem
+    assert real.largest_error == 2.0
 
 
 def test_graph_connectivity_and_optimizer_fast_paths() -> None:

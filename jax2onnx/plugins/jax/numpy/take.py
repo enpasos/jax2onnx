@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, ClassVar, Final, TypeAlias, cast
+from typing import Any, ClassVar, Final, TypeAlias
 
 import jax
 import jax.numpy as jnp
@@ -27,6 +27,7 @@ from jax2onnx.plugins._ir_shapes import (
     _stamp_type_and_shape,
 )
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
+from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx.plugins.jax._autodiff_utils import register_jvp_rule
 from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
@@ -42,13 +43,11 @@ from jax2onnx.plugins.plugin_system import (
 _TAKE_PRIM: Final = make_jnp_primitive("jax.numpy.take")
 
 
-def _known_to_be_outside(indices: ir.Value, size: DimInput) -> bool:
+def _known_to_be_outside(indices: np.ndarray[Any, Any] | None, size: DimInput) -> bool:
     """Whether a constant index lies outside an axis of a known size."""
-    constant = ir.convenience.get_const_tensor(indices)
-    if constant is None or indices.is_graph_input() or not isinstance(size, int):
+    if indices is None or not isinstance(size, int):
         return False
-    values = constant.numpy()
-    return bool(np.any((values < -size) | (values >= size)))
+    return bool(np.any((indices < -size) | (indices >= size)))
 
 
 class _ArangeTakeModule(nnx.Module):
@@ -77,33 +76,6 @@ def _canonical_axis(axis: int, rank: int) -> int:
     return axis_norm
 
 
-def _as_int64(
-    ctx: LoweringContextProtocol,
-    value: ir.Value,
-    shape: tuple[DimInput, ...],
-    name_hint: str,
-) -> ir.Value:
-    current_type = getattr(value, "type", None)
-    current_dtype = getattr(current_type, "dtype", None)
-    if current_dtype == ir.DataType.INT64:
-        _stamp_type_and_shape(value, shape)
-        _ensure_value_metadata(ctx, value)
-        return value
-
-    cast_val = cast(
-        ir.Value,
-        ctx.builder.Cast(
-            value,
-            _outputs=[ctx.fresh_name(name_hint)],
-            to=int(ir.DataType.INT64.value),
-        ),
-    )
-    cast_val.type = ir.TensorType(ir.DataType.INT64)
-    _stamp_type_and_shape(cast_val, shape)
-    _ensure_value_metadata(ctx, cast_val)
-    return cast_val
-
-
 @register_native_primitive(
     jaxpr_primitive=_TAKE_PRIM.name,
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.numpy.take.html",
@@ -130,7 +102,7 @@ def _as_int64(
             "input_dtypes": [jnp.float32],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
-                ["Range:10 -> Cast:10 -> Gather:Bx16"],
+                ["Range:10 -> Gather:Bx16"],
                 symbols={"B": None},
             ),
         },
@@ -210,12 +182,9 @@ class JnpTakePlugin(PrimitiveLeafPlugin):
         if not np.issubdtype(indices_dtype, np.integer):
             raise TypeError("jnp.take indices must be integer typed")
 
-        indices_shape: tuple[DimInput, ...] = tuple(
-            getattr(indices_var.aval, "shape", ())
-        )
         arr_shape = tuple(getattr(arr_var.aval, "shape", ()))
         axis = _canonical_axis(int(axis_param), len(arr_shape))
-        if _known_to_be_outside(indices_val, arr_shape[axis]):
+        if _known_to_be_outside(ctx.try_evaluate_const(indices_var), arr_shape[axis]):
             # JAX marks these entries as invalid, for instance with NaN. At run
             # time ONNX Runtime reports an index outside the array instead.
             original = get_orig_impl(self._PRIM, self._FUNC_NAME)
@@ -223,7 +192,10 @@ class JnpTakePlugin(PrimitiveLeafPlugin):
                 ctx, eqn, lambda arr, indices: original(arr, indices, axis=axis)
             )
             return
-        indices_val = _as_int64(ctx, indices_val, indices_shape, "take_indices_int64")
+        if indices_val.dtype not in (ir.DataType.INT32, ir.DataType.INT64):
+            indices_val = cast_value_to_dtype(
+                ctx, indices_val, ir.DataType.INT64, name_hint="take_indices"
+            )
 
         result = ctx.builder.Gather(
             arr_val,

@@ -28,7 +28,6 @@ if TYPE_CHECKING:
     from jax2onnx.utils.debug import RecordedPrimitiveCallLog
     from .function_scope import FunctionRegistry
     from .ir_context import IRContext
-    from .ir_constants import ConstantFolder
 
 ResolverFn = Callable[[object], object | None]
 
@@ -223,6 +222,8 @@ class NativeLoweringContext(SymbolicDimTracker, Protocol):
 
     def fresh_name(self, base: str) -> str: ...
 
+    def derived_name(self, source: ir.Value, kind: str, change: str) -> str: ...
+
     def add_node(
         self,
         node: ir.Node,
@@ -290,8 +291,11 @@ class ConverterContext(NativeLoweringContext, Protocol):
     @property
     def builder(self) -> IRBuilderProtocol: ...
 
-    @property
-    def _const_folder(self) -> ConstantFolder: ...
+    def note_index_calculation(self, eqn: JaxprEqn) -> None: ...
+
+    def captured_indices(
+        self, indices: np.ndarray[Any, np.dtype[Any]]
+    ) -> ir.Value | None: ...
 
     @property
     def _var2val(self) -> dict[Any, ir.Value]: ...

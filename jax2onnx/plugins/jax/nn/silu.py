@@ -17,6 +17,7 @@ from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
+from jax2onnx.plugins._post_check_onnx_graph import expect_by_precision
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax._autodiff_utils import register_jvp_rule
 from jax2onnx.plugins.jax.nn._builder_utils import (
@@ -59,28 +60,47 @@ _JAX_SILU_ORIG: Final = jax.nn.silu
             "testcase": "jaxnn_silu",
             "callable": lambda x: jax.nn.silu(x),
             "input_shapes": [(2, 5)],
-            "post_check_onnx_graph": EG(
-                ["Sigmoid:2x5 -> Mul:2x5"],
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                EG(
+                    ["Sigmoid:2x5 -> Mul:2x5"],
+                    no_unused_inputs=True,
+                ),
+                EG(
+                    ["Neg:2x5 -> Exp:2x5 -> Add:2x5 -> Reciprocal:2x5 -> Mul:2x5"],
+                    no_unused_inputs=True,
+                ),
             ),
         },
         {
             "testcase": "jaxnn_silu_dynamic",
             "callable": lambda x: jax.nn.silu(x),
             "input_shapes": [("B", 4)],
-            "post_check_onnx_graph": EG(
-                ["Sigmoid:Bx4 -> Mul:Bx4"],
-                symbols={"B": None},
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                EG(
+                    ["Sigmoid:Bx4 -> Mul:Bx4"],
+                    symbols={"B": None},
+                    no_unused_inputs=True,
+                ),
+                EG(
+                    ["Neg:Bx4 -> Exp:Bx4 -> Add:Bx4 -> Reciprocal:Bx4 -> Mul:Bx4"],
+                    symbols={"B": None},
+                    no_unused_inputs=True,
+                ),
             ),
         },
         {
             "testcase": "jaxnn_swish_alias",
             "callable": lambda x: jax.nn.swish(x),
             "input_shapes": [(3, 4)],
-            "post_check_onnx_graph": EG(
-                ["Sigmoid:3x4 -> Mul:3x4"],
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                EG(
+                    ["Sigmoid:3x4 -> Mul:3x4"],
+                    no_unused_inputs=True,
+                ),
+                EG(
+                    ["Neg:3x4 -> Exp:3x4 -> Add:3x4 -> Reciprocal:3x4 -> Mul:3x4"],
+                    no_unused_inputs=True,
+                ),
             ),
         },
         {

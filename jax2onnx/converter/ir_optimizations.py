@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import (
     Callable,
@@ -24,7 +24,6 @@ from onnx_ir import AttributeType as IRAttrType
 from onnx_ir.passes import common as common_passes
 from jax2onnx.ir_utils import (
     const_value_to_numpy,
-    iter_ir_functions,
     tensor_to_numpy,
 )
 from .optimizer_graph_utils import (
@@ -39,6 +38,7 @@ from .optimizer_graph_utils import (
 )
 from .conv_transpose_bias_folding import fold_conv_transpose_constant_bias
 from .sub_byte_loop_state import carry_sub_byte_loop_state_as_bytes
+from .value_metadata import complete_value_metadata
 from .dequantize_placement import (
     move_dequantize_below_layout_ops,
     dequantize_in_loop_bodies,
@@ -109,20 +109,6 @@ ELEMENTWISE_BINARY_OPS: Set[str] = {
     "Max",
     "Min",
     "Clip",
-}
-
-# Unary ops that do not change data shape/dtype (used for propagation)
-UNARY_DATAFLOW_OPS: Set[str] = {
-    "Gelu",
-    "Relu",
-    "Sigmoid",
-    "Swish",
-    "Tanh",
-    "Dropout",
-    "LeakyRelu",
-    "Identity",
-    "Cast",
-    "CastLike",
 }
 
 DEBUG: bool = bool(int(os.getenv("JAX2ONNX_IROPT_DEBUG", "0")))
@@ -742,122 +728,22 @@ def _is_scalar_const_value(val: Optional[ir.Value]) -> bool:
 
 
 def _is_elementwise_node(node: ir.Node) -> bool:
-    return (
+    return node.domain == "" and (
         node.op_type in ELEMENTWISE_UNARY_OPS or node.op_type in ELEMENTWISE_BINARY_OPS
     )
 
 
-def _elementwise_shape_source(
-    inputs: Sequence[Optional[ir.Value]],
-) -> Optional[ir.Value]:
-    first_value: Optional[ir.Value] = None
-    for iv in inputs:
-        if iv is None:
-            continue
-        if first_value is None:
-            first_value = iv
-        if not _is_scalar_const_value(iv):
-            return iv
-    return first_value
+def _permute_result_shapes(nodes: Iterable[ir.Node], perm: Sequence[int]) -> None:
+    """Reorder the dimensions of results from which a Transpose was removed.
 
-
-def _dim_token(dim: Any) -> Tuple[str, Any]:
-    if isinstance(dim, (int, np.integer)):
-        return ("int", int(dim))
-    if isinstance(dim, ir.SymbolicDim):
-        return ("value", dim.value)
-    return ("repr", repr(dim))
-
-
-def _broadcast_shape_dims(
-    shapes: Sequence[Tuple[Any, ...]],
-) -> Optional[Tuple[Any, ...]]:
-    if not shapes:
-        return None
-
-    max_rank = max(len(shape) for shape in shapes)
-    if max_rank == 0:
-        return ()
-
-    padded_shapes: List[Tuple[Any, ...]] = []
-    for shape in shapes:
-        if len(shape) < max_rank:
-            shape = (1,) * (max_rank - len(shape)) + shape
-        padded_shapes.append(shape)
-
-    result: List[Any] = []
-    for axis in range(max_rank):
-        resolved: Any = 1
-        for shape in padded_shapes:
-            dim = shape[axis]
-            if isinstance(dim, (int, np.integer)):
-                dim_int = int(dim)
-                if dim_int == 1:
-                    continue
-                if isinstance(resolved, (int, np.integer)):
-                    resolved_int = int(resolved)
-                    if resolved_int == 1:
-                        resolved = dim_int
-                        continue
-                    if resolved_int != dim_int:
-                        return None
-                    continue
-                # Keep concrete dimensions over symbolic ones when available.
-                resolved = dim_int
-                continue
-
-            # Symbolic/unknown dimension.
-            if isinstance(resolved, (int, np.integer)):
-                if int(resolved) == 1:
-                    resolved = dim
-                # If resolved is a concrete non-1 dim, keep it.
-                continue
-            if _dim_token(resolved) != _dim_token(dim):
-                return None
-        result.append(int(resolved) if isinstance(resolved, np.integer) else resolved)
-
-    return tuple(result)
-
-
-def _refresh_elementwise_output_shape(node: ir.Node) -> None:
-    if node.domain != "":
-        return
-    outs = _node_outputs(node)
-    if not outs:
-        return
-    ins = _node_inputs(node)
-    if node.op_type == "CastLike":
-        # CastLike's second input supplies only the target dtype. It does not
-        # participate in broadcasting, so the output shape is always the shape
-        # of the data input.
-        if ins:
-            _copy_shape_only(outs[0], ins[0])
-        return
-    src = _elementwise_shape_source(ins)
-    if src is None:
-        return
-    if node.op_type in {"Cast", "CastLike", "Not"}:
-        # These ops can change dtype; keep existing dtype metadata untouched.
-        _copy_shape_only(outs[0], src)
-    else:
-        _copy_shape_dtype(outs[0], src)
-    candidate_shapes: List[Tuple[Any, ...]] = []
-    for iv in ins:
-        if iv is None:
-            continue
-        if _is_scalar_const_value(iv):
-            continue
-        dims = _shape_dims_seq(iv.shape)
-        if dims is None:
-            continue
-        candidate_shapes.append(dims)
-    merged = _broadcast_shape_dims(candidate_shapes)
-    if merged is None:
-        return
-    out = outs[0]
-    if _shape_dims_key(out.shape) == _shape_dims_key(merged):
-        return
-    out.shape = ir.Shape(merged)
+    ``perm`` is the permutation of the removed Transpose that followed ``nodes``.
+    Shapes of the operands would not do: they can be unknown.
+    """
+    for node in nodes:
+        for value in node.outputs:
+            shape = value.shape
+            if shape is not None and len(shape) == len(perm):
+                value.shape = ir.Shape([shape[axis] for axis in perm])
 
 
 def _collect_transpose_elementwise_chain(
@@ -1095,7 +981,7 @@ def remove_redundant_transpose_reduce_ir(graph: ir.Graph) -> None:
             reducer_out = _node_output(reducer)
             if t2_out is None or reducer_out is None:
                 continue
-            _copy_shape_dtype(reducer_out, t2_out)
+            _permute_result_shapes([reducer], perm2)
             ir.convenience.replace_all_uses_with(
                 t2_out, reducer_out, replace_graph_outputs=True
             )
@@ -1221,7 +1107,7 @@ def remove_redundant_transpose_add_forests_ir(graph: ir.Graph) -> None:
             match = _collect_add_transpose_forest(graph, start)
             if match is None:
                 continue
-            add_nodes, perm_fwd, _perm_inv, input_transposes, output_transposes = match
+            add_nodes, perm_fwd, perm_inv, input_transposes, output_transposes = match
 
             # Rewrite Add inputs from Transpose(perm_fwd)(x) to x.
             for add_node in add_nodes:
@@ -1236,7 +1122,7 @@ def remove_redundant_transpose_add_forests_ir(graph: ir.Graph) -> None:
                     src = _first_input(prod)
                     if isinstance(src, ir.Value):
                         add_node.replace_input_with(idx, src)
-                _refresh_elementwise_output_shape(add_node)
+            _permute_result_shapes(add_nodes, perm_inv)
 
             # Remove output Transpose(perm_inv) wrappers.
             for out_transpose in output_transposes:
@@ -1404,7 +1290,7 @@ def remove_redundant_transpose_pairs_ir(graph: ir.Graph) -> None:
                     if src is None:
                         continue
                     node.replace_input_with(idx, src)
-                _refresh_elementwise_output_shape(node)
+            _permute_result_shapes(add_chain, perm_inv)
 
             # Remove inverse transposes on outputs of the chain.
             to_remove: Set[ir.Node] = set()
@@ -1501,7 +1387,7 @@ def remove_redundant_transpose_pairs_ir(graph: ir.Graph) -> None:
                 for idx, iv in enumerate(ins):
                     if iv in trans_in_map:
                         node.replace_input_with(idx, trans_in_map[iv])
-                _refresh_elementwise_output_shape(node)
+            _permute_result_shapes(elem_nodes, perm2)
 
             # Remove inverse transposes on outputs of the DAG.
             for t_out_node in output_transposes:
@@ -1582,9 +1468,7 @@ def remove_redundant_transpose_pairs_ir(graph: ir.Graph) -> None:
                 for idx, iv in enumerate(ins):
                     if iv is t1_out:
                         node.replace_input_with(idx, t1_in)
-            for node in nodes:
-                if node in elem_nodes:
-                    _refresh_elementwise_output_shape(node)
+            _permute_result_shapes(elem_nodes, perm2)
             t2_out = _node_output(t2_node)
             if t2_out is None:
                 continue
@@ -1663,6 +1547,7 @@ def remove_redundant_transpose_pairs_ir(graph: ir.Graph) -> None:
                     ir.convenience.replace_all_uses_with(
                         t1_out, t1_in, replace_graph_outputs=True
                     )
+                    _permute_result_shapes(allowed_nodes, perm2)
                     new_src = _node_output(last_allowed) or t1_in
                 else:
                     new_src = t1_in
@@ -1833,7 +1718,9 @@ def remove_redundant_reshape_pairs_ir(graph: ir.Graph) -> None:
                     t1_out, src, replace_graph_outputs=True
                 )
                 for node in allowed_fwd:
-                    _refresh_elementwise_output_shape(node)
+                    out = _node_output(node)
+                    if out is not None and src.shape is not None:
+                        out.shape = ir.Shape(src.shape)
                 new_src = _node_output(last_allowed) or src
             else:
                 new_src = src
@@ -1910,97 +1797,6 @@ def remove_identity_reshapes_ir(graph: ir.Graph) -> None:
             changed = True
             break
     return
-
-
-# ---------------- Shape propagation helpers ----------------
-
-
-def _copy_shape_only(dst: Optional[ir.Value], src: Optional[ir.Value]) -> bool:
-    """Copy shape metadata from src → dst when dst is missing/unknown."""
-    if dst is None or src is None:
-        return False
-
-    s_shp = src.shape
-    if s_shp is None:
-        return False
-
-    d_shp = dst.shape
-
-    s_key = _shape_dims_key(s_shp)
-    d_key = _shape_dims_key(d_shp) if d_shp is not None else None
-
-    if s_key is None:
-        return False
-    if d_key == s_key:
-        return False
-
-    cloned = ir.Shape(s_shp)
-
-    # We can assign shape directly
-    dst.shape = cloned
-    return True
-
-
-def _copy_shape_dtype(dst: Optional[ir.Value], src: Optional[ir.Value]) -> bool:
-    """
-    Copy shape & dtype from src -> dst if present; return True if anything changed.
-    """
-    if dst is None or src is None:
-        return False
-
-    changed = False
-    s_shp = src.shape
-    d_shp = dst.shape
-
-    if s_shp is not None:
-        s_key = _shape_dims_key(s_shp)
-        d_key = _shape_dims_key(d_shp) if d_shp is not None else None
-        if s_key is not None and s_key != d_key:
-            dst.shape = ir.Shape(s_shp)
-            changed = True
-
-    s_ty = src.type
-    d_ty = dst.type
-
-    if s_ty is not None and s_ty is not d_ty:
-        dst.type = s_ty
-        changed = True
-
-    return changed
-
-
-def propagate_unary_shapes_ir(graph: ir.Graph) -> None:
-    """
-    For known unary dataflow ops, set the first output's shape & dtype = first input's,
-    when output metadata is missing/unknown. This helps preserve batch symbols across
-    elementwise ops (e.g., BxN through Dropout/Gelu/etc.).
-    """
-    nodes = list(graph)
-    if not nodes:
-        return
-    for n in nodes:
-        op = n.op_type
-        if op not in UNARY_DATAFLOW_OPS or n.domain != "":
-            continue
-        ins = _node_inputs(n)
-        outs = _node_outputs(n)
-        if not ins or not outs:
-            continue
-        if op in {"Cast", "CastLike"}:
-            _copy_shape_only(outs[0], ins[0])
-            continue
-        _copy_shape_dtype(outs[0], ins[0])
-    return
-
-
-def propagate_elementwise_shapes_ir(graph: ir.Graph) -> None:
-    """Refresh output shapes for binary elementwise operators from current inputs."""
-    nodes = list(graph)
-    if not nodes:
-        return
-    for node in nodes:
-        if node.op_type in ELEMENTWISE_BINARY_OPS and node.domain == "":
-            _refresh_elementwise_output_shape(node)
 
 
 # ---------------- Dropout.training_mode constant inlining ----------------
@@ -2197,7 +1993,7 @@ def rewrite_mul_sigmoid_as_swish_ir(graph: ir.Graph) -> None:
                 "Swish",
                 inputs=[x_val],
                 outputs=[new_out],
-                name=f"{node.name}_swish" if node.name else None,
+                name=(sigmoid_node.name or "Sigmoid").replace("Sigmoid", "Swish"),
                 metadata_props=dict(node.metadata_props),
             )
             graph.insert_before(node, swish_node)
@@ -2697,9 +2493,9 @@ _OPTIMIZER_PASSES: tuple[_OptimizerPass, ...] = (
         "inline_dropout_training_mode_constants",
         inline_dropout_training_mode_constants_ir,
     ),
-    _graph_pass("propagate_elementwise_shapes", propagate_elementwise_shapes_ir),
-    _graph_pass("propagate_unary_shapes", propagate_unary_shapes_ir),
-    _graph_pass("remove_redundant_casts_after_propagation", remove_redundant_casts_ir),
+    _graph_pass("complete_value_metadata", complete_value_metadata),
+    # The types that the previous pass added can show that more casts are redundant.
+    _graph_pass("remove_redundant_casts_again", remove_redundant_casts_ir),
     _model_pass("remove_dead_nodes", remove_dead_nodes_ir),
     _graph_pass("remove_orphan_transposes", remove_orphan_transposes_ir),
     _graph_pass(
@@ -2712,37 +2508,23 @@ _OPTIMIZER_PASSES: tuple[_OptimizerPass, ...] = (
 )
 
 
-def _run_top_level_optimizer_pass(opt_pass: _OptimizerPass, model: ir.Model) -> None:
+def _run_optimizer_pass(opt_pass: _OptimizerPass, model: ir.Model) -> None:
     if DEBUG:
-        _dbg("running pass", opt_pass.name, "on top graph")
+        _dbg("running pass", opt_pass.name)
     if opt_pass.model_runner is not None:
         opt_pass.model_runner(model)
     if opt_pass.graph_runner is not None:
         opt_pass.graph_runner(model.graph)
-
-
-def _run_function_optimizer_pass(opt_pass: _OptimizerPass, graph: ir.Graph) -> None:
-    if opt_pass.function_graph_runner is None:
-        return
-    if DEBUG:
-        _dbg("running pass", opt_pass.name, "on function graph")
-    opt_pass.function_graph_runner(graph)
+    if opt_pass.function_graph_runner is not None:
+        # The inputs of a function are its signature and always stay.
+        for function in model.functions.values():
+            opt_pass.function_graph_runner(function.graph)
 
 
 def optimize_graph(ir_model: ir.Model) -> ir.Model:
+    """Run every pass on the main graph and on all functions before the next one."""
     _dbg("optimize_graph invoked")
+    # The passes change the model in place, so an error is not caught here.
     for opt_pass in _OPTIMIZER_PASSES:
-        _run_top_level_optimizer_pass(opt_pass, ir_model)
-
-    # The passes are destructive; might as well raise exceptions if they occur.
-
-    # Function bodies – do NOT prune function inputs (signature!)
-    for fn in iter_ir_functions(ir_model.functions):
-        graph_obj = getattr(fn, "graph", None)
-        if graph_obj is None:
-            continue
-        fgr = cast(ir.Graph, graph_obj)
-        for opt_pass in _OPTIMIZER_PASSES:
-            _run_function_optimizer_pass(opt_pass, fgr)
-
+        _run_optimizer_pass(opt_pass, ir_model)
     return ir_model

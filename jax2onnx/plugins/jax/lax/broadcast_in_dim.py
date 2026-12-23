@@ -1,5 +1,6 @@
 # jax2onnx/plugins/jax/lax/broadcast_in_dim.py
 
+import itertools
 from typing import Any, Callable, Optional, Set, cast
 import jax
 import jax.numpy as jnp
@@ -181,9 +182,7 @@ def _maybe_inline_constant_broadcast(
     bdims: tuple[int, ...],
     op_shape: tuple[Any, ...],
 ) -> bool:
-    const_arr = ctx.try_evaluate_const(x_val)
-    if const_arr is None:
-        const_arr = _materialize_constant_array(ctx, x_val)
+    const_arr = _materialize_constant_array(ctx, x_val)
     if const_arr is None:
         return False
 
@@ -226,7 +225,8 @@ def _maybe_inline_constant_broadcast(
     if target_dtype is not None and broadcasted.dtype != target_dtype:
         broadcasted = np.asarray(broadcasted, dtype=target_dtype)
 
-    ctx.bind_const_for_var(out_var, np.asarray(broadcasted))
+    name = ctx.derived_name(x_val, "const", "expanded")
+    ctx.bind_const_for_var(out_var, np.asarray(broadcasted), name=name)
     return True
 
 
@@ -311,41 +311,50 @@ def _broadcast_shape(
     ctx: NativeLoweringContext, dims: tuple[Any, ...], *, reshape: bool
 ) -> ir.Value:
     """Materialize broadcast dimensions from their origins in the current graph."""
+    name = "bcast_reshape_shape" if reshape else "bcast_target_shape"
     parts: list[ir.Value] = []
-    for dim in dims:
-        if isinstance(dim, (int, np.integer)):
-            name = "bcast_reshape_dim" if reshape else "bcast_dim_c"
-            parts.append(_const_i64(ctx, [dim], name))
+    for is_static, group in itertools.groupby(
+        dims, lambda dim: isinstance(dim, (int, np.integer))
+    ):
+        if is_static:
+            sizes = list(group)
+            if len(sizes) == len(dims):
+                return _const_i64(ctx, sizes, name)
+            hint = "bcast_reshape_dim" if reshape else "bcast_dim_c"
+            parts.append(_const_i64(ctx, sizes, hint))
             continue
-        origin = ctx.get_symbolic_dim_origin(dim)
-        if origin is None:
-            # A size such as 2*B is computed from the symbols it is built from.
-            parts.append(_lower_i64_vector(ctx, [dim], "bcast_dim_expr"))
-            continue
-        source = _shape_of(
-            ctx,
-            origin.value,
-            "bcast_reshape_sym_shape" if reshape else "bcast_src_shape",
-        )
-        index = _const_i64(ctx, [origin.axis], "bcast_idx")
-        parts.append(
-            _builder_op(
+        for dim in group:
+            origin = ctx.get_symbolic_dim_origin(dim)
+            if origin is None:
+                # A size such as 2*B is computed from the symbols it is built from.
+                parts.append(_lower_i64_vector(ctx, [dim], "bcast_dim_expr"))
+                continue
+            source = _shape_of(
                 ctx,
-                "Gather",
-                [source, index],
-                name_hint="bcast_reshape_sym_dim" if reshape else "bcast_dim_dyn",
-                dtype=ir.DataType.INT64,
-                shape=(1,),
-                attributes={"axis": 0},
+                origin.value,
+                "bcast_reshape_sym_shape" if reshape else "bcast_src_shape",
             )
-        )
+            index = _const_i64(ctx, [origin.axis], "bcast_idx")
+            parts.append(
+                _builder_op(
+                    ctx,
+                    "Gather",
+                    [source, index],
+                    name_hint="bcast_reshape_sym_dim" if reshape else "bcast_dim_dyn",
+                    dtype=ir.DataType.INT64,
+                    shape=(1,),
+                    attributes={"axis": 0},
+                )
+            )
     if not parts:
-        return _const_i64(ctx, [], "bcast_target_shape")
+        return _const_i64(ctx, [], name)
+    if len(parts) == 1:
+        return parts[0]
     return _builder_op(
         ctx,
         "Concat",
         parts,
-        name_hint="bcast_reshape_shape" if reshape else "bcast_target_shape",
+        name_hint=name,
         dtype=ir.DataType.INT64,
         shape=(len(dims),),
         attributes={"axis": 0},

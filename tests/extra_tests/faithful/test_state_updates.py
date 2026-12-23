@@ -205,7 +205,7 @@ def test_layouts_refer_to_arguments() -> None:
         ),
         (
             lambda model: setattr(model.blocks[0].norm, "use_running_average", True),
-            "nnx.Dropout at 'blocks.0.dropout' in training mode",
+            "nnx.Dropout at 'blocks.0.dropout'",
             "random",
         ),
     ],
