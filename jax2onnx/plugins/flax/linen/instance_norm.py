@@ -13,7 +13,7 @@ from jax2onnx.plugins.flax.linen.group_norm import (
     _can_use_original_linen_slow_path,
     _stage_linen_norm_operands,
 )
-from jax2onnx.plugins.flax.nnx import group_norm as nnx_group_norm
+from jax2onnx.plugins import _group_norm
 from jax2onnx.plugins.flax.test_utils import linen_to_nnx
 from jax2onnx.plugins.plugin_system import (
     construct_and_call,
@@ -57,7 +57,7 @@ def _canonicalize_axes(ndim: int, axes: Sequence[int] | int) -> tuple[int, ...]:
             "input_shapes": [("B", 4, 4, 3)],
             "expected_output_shapes": [("B", 4, 4, 3)],
             "run_only_f32_variant": True,
-            "post_check_onnx_graph": nnx_group_norm.EXPECT_GROUP_NORM_EXPLICIT_FAST,
+            "post_check_onnx_graph": _group_norm.EXPECT_GROUP_NORM_EXPLICIT_FAST,
         },
         {
             "testcase": "instance_norm_rank2",
@@ -72,11 +72,11 @@ def _canonicalize_axes(ndim: int, axes: Sequence[int] | int) -> tuple[int, ...]:
             "input_shapes": [("B", 8)],
             "expected_output_shapes": [("B", 8)],
             "run_only_f32_variant": True,
-            "post_check_onnx_graph": nnx_group_norm.EXPECT_GROUP_NORM_EXPLICIT_FAST,
+            "post_check_onnx_graph": _group_norm.EXPECT_GROUP_NORM_EXPLICIT_FAST,
         },
     ],
 )
-class InstanceNormPlugin(nnx_group_norm.GroupNormPlugin):
+class InstanceNormPlugin(_group_norm.GroupNormLowering):
     """IR-only framework-faithful decomposition for flax.linen.InstanceNorm."""
 
     _PRIM: ClassVar[Primitive] = Primitive("linen.instance_norm")

@@ -339,12 +339,12 @@ def _build_rotary_apply(
     return _apply
 
 
-_ROTARY_Q: Final[jax.Array] = jnp.linspace(0.0, 0.9, num=48, dtype=jnp.float32).reshape(
+_ROTARY_Q: Final[np.ndarray] = np.linspace(0.0, 0.9, num=48, dtype=np.float32).reshape(
     3, 2, 8
 )
-_ROTARY_K: Final[jax.Array] = jnp.linspace(
-    0.5, -0.7, num=48, dtype=jnp.float32
-).reshape(3, 2, 8)
+_ROTARY_K: Final[np.ndarray] = np.linspace(0.5, -0.7, num=48, dtype=np.float32).reshape(
+    3, 2, 8
+)
 
 
 register_example(
@@ -1015,14 +1015,14 @@ def _sdpa_callable(
     return _apply
 
 
-_SDPA_Q: Final[jax.Array] = jnp.arange(16, dtype=jnp.float32).reshape(2, 2, 1, 4) / 10.0
-_SDPA_K: Final[jax.Array] = jnp.linspace(0.0, 1.0, num=24, dtype=jnp.float32).reshape(
+_SDPA_Q: Final[np.ndarray] = np.arange(16, dtype=np.float32).reshape(2, 2, 1, 4) / 10.0
+_SDPA_K: Final[np.ndarray] = np.linspace(0.0, 1.0, num=24, dtype=np.float32).reshape(
     3, 2, 4
 )
-_SDPA_V: Final[jax.Array] = jnp.linspace(1.0, -1.0, num=24, dtype=jnp.float32).reshape(
+_SDPA_V: Final[np.ndarray] = np.linspace(1.0, -1.0, num=24, dtype=np.float32).reshape(
     3, 2, 4
 )
-_SDPA_S: Final[jax.Array] = jnp.array([0.1, -0.2], dtype=jnp.float32)
+_SDPA_S: Final[np.ndarray] = np.array([0.1, -0.2], dtype=np.float32)
 
 
 register_example(
@@ -1037,7 +1037,7 @@ register_example(
             "testcase": "gpt_oss_sdpa_flax",
             "callable": construct_and_call(
                 _sdpa_callable,
-                sm_scale=float(1.0 / jnp.sqrt(4.0)),
+                sm_scale=0.5,
                 sliding_window=0,
                 sequence_length=int(_SDPA_Q.shape[0]),
                 kv_length=int(_SDPA_K.shape[0]),
@@ -1076,7 +1076,7 @@ def _build_attention_apply(
     return _apply
 
 
-_ATTN_Q: Final[jax.Array] = jnp.linspace(0.0, 1.0, num=96, dtype=jnp.float32).reshape(
+_ATTN_Q: Final[np.ndarray] = np.linspace(0.0, 1.0, num=96, dtype=np.float32).reshape(
     3, 32
 )
 
@@ -1135,8 +1135,8 @@ def _build_mlp_apply(
     return _apply
 
 
-_MLP_INPUT: Final[jax.Array] = jnp.linspace(
-    -0.5, 0.75, num=96, dtype=jnp.float32
+_MLP_INPUT: Final[np.ndarray] = np.linspace(
+    -0.5, 0.75, num=96, dtype=np.float32
 ).reshape(3, 32)
 
 
@@ -1202,9 +1202,9 @@ def _build_transformer_apply(
     return _apply
 
 
-_TF_INPUT: Final[jax.Array] = jnp.linspace(
-    -1.0, 1.0, num=96, dtype=jnp.float32
-).reshape(3, 32)
+_TF_INPUT: Final[np.ndarray] = np.linspace(-1.0, 1.0, num=96, dtype=np.float32).reshape(
+    3, 32
+)
 
 
 register_example(
@@ -1279,9 +1279,9 @@ def _build_transformer_model_apply(
     return _apply
 
 
-_MODEL_TOKENS: Final[jax.Array] = jnp.array(
+_MODEL_TOKENS: Final[np.ndarray] = np.array(
     [0, 5, 7],
-    dtype=jnp.int32,
+    dtype=np.int32,
 )
 
 

@@ -29,8 +29,16 @@ from jax2onnx.plugins._post_check_onnx_graph import expect_graph
 from jax2onnx.plugins._utils import cast_param_like
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
+    construct_and_call,
     register_native_primitive,
+    with_requested_dtype,
 )
+
+
+def _batched_layer_norm(*, dtype: Any, in_axes: int = 0) -> Callable[..., jax.Array]:
+    layer = eqx.nn.LayerNorm(32, eps=1e-5, dtype=dtype)
+    batched: Callable[..., jax.Array] = jax.vmap(layer, in_axes=in_axes)
+    return batched
 
 
 @register_native_primitive(
@@ -44,7 +52,9 @@ from jax2onnx.plugins.plugin_system import (
         {
             "testcase": "layer_norm",
             "normalization_mode": "prefer_native",
-            "callable": eqx.nn.LayerNorm(32, eps=1e-5),
+            "callable": construct_and_call(
+                eqx.nn.LayerNorm, 32, eps=1e-5, dtype=with_requested_dtype()
+            ),
             "input_shapes": [(32,)],
             "post_check_onnx_graph": expect_graph(
                 ["LayerNormalization:32"],
@@ -54,7 +64,9 @@ from jax2onnx.plugins.plugin_system import (
         {
             "testcase": "layer_norm_multiaxis",
             "normalization_mode": "prefer_native",
-            "callable": eqx.nn.LayerNorm((20, 32)),
+            "callable": construct_and_call(
+                eqx.nn.LayerNorm, (20, 32), dtype=with_requested_dtype()
+            ),
             "input_shapes": [(20, 32)],
             "post_check_onnx_graph": expect_graph(
                 ["LayerNormalization:20x32"],
@@ -64,7 +76,9 @@ from jax2onnx.plugins.plugin_system import (
         {
             "testcase": "batched_layer_norm",
             "normalization_mode": "prefer_native",
-            "callable": jax.vmap(eqx.nn.LayerNorm(32, eps=1e-5)),
+            "callable": construct_and_call(
+                _batched_layer_norm, dtype=with_requested_dtype()
+            ),
             "input_shapes": [("B", 32)],
             "post_check_onnx_graph": expect_graph(
                 ["LayerNormalization:Bx32"],
@@ -74,7 +88,9 @@ from jax2onnx.plugins.plugin_system import (
         {
             "testcase": "layer_norm_vmap_last_axis",
             "normalization_mode": "prefer_native",
-            "callable": jax.vmap(eqx.nn.LayerNorm(32, eps=1e-5), in_axes=1),
+            "callable": construct_and_call(
+                _batched_layer_norm, in_axes=1, dtype=with_requested_dtype()
+            ),
             "input_shapes": [(32, 32)],
             "post_check_onnx_graph": expect_graph(
                 [
@@ -89,7 +105,9 @@ from jax2onnx.plugins.plugin_system import (
         {
             "testcase": "layer_norm_no_bias_no_scale",
             "normalization_mode": "prefer_native",
-            "callable": eqx.nn.LayerNorm(32, use_bias=False, use_weight=False),
+            "callable": construct_and_call(
+                eqx.nn.LayerNorm, 32, use_bias=False, use_weight=False
+            ),
             "input_shapes": [(32,)],
             "post_check_onnx_graph": expect_graph(
                 ["LayerNormalization:32"],
@@ -98,7 +116,9 @@ from jax2onnx.plugins.plugin_system import (
         },
         {
             "testcase": "layer_norm_decomposed",
-            "callable": eqx.nn.LayerNorm(32, eps=1e-5),
+            "callable": construct_and_call(
+                eqx.nn.LayerNorm, 32, eps=1e-5, dtype=with_requested_dtype()
+            ),
             "input_shapes": [(32,)],
             "post_check_onnx_graph": expect_graph(
                 [
@@ -113,7 +133,9 @@ from jax2onnx.plugins.plugin_system import (
         },
         {
             "testcase": "layer_norm_multiaxis_decomposed",
-            "callable": eqx.nn.LayerNorm((20, 32)),
+            "callable": construct_and_call(
+                eqx.nn.LayerNorm, (20, 32), dtype=with_requested_dtype()
+            ),
             "input_shapes": [(20, 32)],
             "post_check_onnx_graph": expect_graph(
                 [
@@ -128,7 +150,9 @@ from jax2onnx.plugins.plugin_system import (
         },
         {
             "testcase": "batched_layer_norm_decomposed",
-            "callable": jax.vmap(eqx.nn.LayerNorm(32, eps=1e-5)),
+            "callable": construct_and_call(
+                _batched_layer_norm, dtype=with_requested_dtype()
+            ),
             "input_shapes": [("B", 32)],
             "post_check_onnx_graph": expect_graph(
                 [
@@ -144,7 +168,9 @@ from jax2onnx.plugins.plugin_system import (
         },
         {
             "testcase": "layer_norm_opset16",
-            "callable": eqx.nn.LayerNorm(32, eps=1e-5),
+            "callable": construct_and_call(
+                eqx.nn.LayerNorm, 32, eps=1e-5, dtype=with_requested_dtype()
+            ),
             "input_shapes": [(32,)],
             "opset_version": 16,
             "check_onnx_load": True,

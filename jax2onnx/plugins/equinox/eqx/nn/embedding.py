@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, ClassVar, Final
+from typing import Any, Callable, ClassVar
 
 import equinox as eqx
 import jax
@@ -23,13 +23,15 @@ from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
+    construct_and_call,
     register_native_primitive,
 )
 
-_EQX_EMBED_TABLE: Final = jnp.asarray(
-    np.arange(20, dtype=np.float32).reshape(5, 4), dtype=jnp.float32
-)
-_EQX_EMBED: Final[eqx.nn.Embedding] = eqx.nn.Embedding(weight=_EQX_EMBED_TABLE)
+
+def _embedding() -> eqx.nn.Embedding:
+    return eqx.nn.Embedding(
+        weight=jnp.asarray(np.arange(20, dtype=np.float32).reshape(5, 4))
+    )
 
 
 @register_native_primitive(
@@ -47,7 +49,7 @@ _EQX_EMBED: Final[eqx.nn.Embedding] = eqx.nn.Embedding(weight=_EQX_EMBED_TABLE)
     testcases=[
         {
             "testcase": "eqx_embedding_scalar_index",
-            "callable": _EQX_EMBED,
+            "callable": construct_and_call(_embedding),
             "input_shapes": [()],
             "input_dtypes": [jnp.int32],
             "expected_output_shapes": [(4,)],
@@ -58,7 +60,7 @@ _EQX_EMBED: Final[eqx.nn.Embedding] = eqx.nn.Embedding(weight=_EQX_EMBED_TABLE)
         },
         {
             "testcase": "eqx_embedding_batched_vmap",
-            "callable": lambda idx, _mod=_EQX_EMBED: jax.vmap(_mod)(idx),
+            "callable": construct_and_call(lambda: jax.vmap(_embedding())),
             "input_shapes": [("B",)],
             "input_dtypes": [jnp.int32],
             "expected_output_shapes": [("B", 4)],

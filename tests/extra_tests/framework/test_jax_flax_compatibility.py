@@ -1,10 +1,9 @@
 # tests/extra_tests/framework/test_jax_flax_compatibility.py
 
-"""Guard users and the lockfile against JAX versions that Flax cannot import."""
+"""Guard the lockfile against losing one of the two JAX versions."""
 
 from __future__ import annotations
 
-import sys
 import tomllib
 from pathlib import Path
 
@@ -12,22 +11,7 @@ import pytest
 from packaging.markers import Marker
 from packaging.version import Version
 
-from jax2onnx.plugins import plugin_system
-
 _ROOT = Path(__file__).resolve().parents[3]
-
-
-def test_unimportable_flax_names_the_cause_and_the_fix(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # A None entry makes Python raise an ImportError for that module.
-    monkeypatch.setitem(sys.modules, "flax.nnx", None)
-    monkeypatch.setattr(plugin_system, "_already_imported_plugins", False)
-
-    with pytest.raises(ImportError, match="cannot import Flax NNX") as error:
-        plugin_system.import_all_plugins()
-
-    assert 'pip install --upgrade jax2onnx "jax<0.12.2"' in str(error.value)
 
 
 @pytest.mark.parametrize(

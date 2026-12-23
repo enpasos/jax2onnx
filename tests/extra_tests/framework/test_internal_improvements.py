@@ -136,9 +136,13 @@ def test_run_allclose_complex_and_bfloat16_preserves_imaginary_part(
         def InferenceSession(cls, *args: Any, **kwargs: Any) -> _FakeSession:
             return _FakeSession(cls.current_outputs)
 
+    # JAX imports its compiler on first use, so other modules must still load.
+    import_module = importlib.import_module
     monkeypatch.setattr(
         "jax2onnx.user_interface.importlib.import_module",
-        lambda name: _FakeORT if name == "onnxruntime" else __import__(name),
+        lambda name, *args: (
+            _FakeORT if name == "onnxruntime" else import_module(name, *args)
+        ),
     )
 
     # 1) Same-shape bfloat16 output must NOT discard imaginary part of complex JAX output.

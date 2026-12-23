@@ -25,6 +25,7 @@ from jax2onnx.plugins.plugin_system import (
 )
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._utils import cast_param_like
+from jax2onnx.plugins._normalization_utils import RMS_NORM_ONNX_COMPONENTS
 from jax2onnx.plugins._ir_shapes import (
     _stamp_type_and_shape,
     _dim_label_from_value_or_aval,
@@ -74,25 +75,6 @@ EXPECT_RMS_NORM_EXPLICIT: Final = EG(
 # Compatibility alias for framework adapters whose registered cases use auto mode,
 # which emits the explicit graph.
 EXPECT_RMS_NORM_GRAPH: Final = EXPECT_RMS_NORM_EXPLICIT
-
-RMS_NORM_ONNX_COMPONENTS: Final = [
-    {"component": "Add", "doc": "https://onnx.ai/onnx/operators/onnx__Add.html"},
-    {
-        "component": "Cast",
-        "doc": "https://onnx.ai/onnx/operators/onnx__Cast.html",
-    },
-    {"component": "Div", "doc": "https://onnx.ai/onnx/operators/onnx__Div.html"},
-    {"component": "Mul", "doc": "https://onnx.ai/onnx/operators/onnx__Mul.html"},
-    {
-        "component": "ReduceMean",
-        "doc": "https://onnx.ai/onnx/operators/onnx__ReduceMean.html",
-    },
-    {
-        "component": "RMSNormalization",
-        "doc": "https://onnx.ai/onnx/operators/onnx__RMSNormalization.html",
-    },
-    {"component": "Sqrt", "doc": "https://onnx.ai/onnx/operators/onnx__Sqrt.html"},
-]
 
 
 def _require_builder(ctx: LoweringContextProtocol) -> IRBuilderProtocol:

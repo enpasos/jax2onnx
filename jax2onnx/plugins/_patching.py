@@ -6,6 +6,8 @@ from contextlib import contextmanager
 from importlib import import_module
 from typing import Any, Callable, Final, Iterator, Union, Tuple
 
+from jax2onnx.plugins._optional_libraries import is_usable
+
 _MISSING: Final[object] = object()
 
 
@@ -42,6 +44,8 @@ def apply_patches(specs: list[PatchSpec]) -> Iterator[None]:
     applied: list[Tuple[Any, str, Any]] = []
     try:
         for s in specs:
+            if isinstance(s.target, str) and not is_usable(s.target.partition(".")[0]):
+                continue
             tgt = _resolve(s.target)
             orig = getattr(tgt, s.attr, _MISSING)
             if isinstance(s, AssignSpec):

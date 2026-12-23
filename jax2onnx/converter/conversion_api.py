@@ -38,7 +38,7 @@ from jax2onnx.plugins.plugin_system import (
     PLUGIN_REGISTRY,
     PrimitiveLeafPlugin,
     apply_monkey_patches,
-    import_all_plugins,
+    import_conversion_plugins,
 )
 from jax2onnx.plugins.jax._autodiff_utils import backfill_missing_transpose_rules
 from jax2onnx.plugins._ir_shapes import _as_ir_dim_label
@@ -459,7 +459,7 @@ def _build_and_finalize_ir_model(
 @contextmanager
 def _activate_plugin_worlds() -> Iterator[None]:
     # Ensure plugin registry is populated
-    import_all_plugins()
+    import_conversion_plugins()
     with ExitStack() as stack:
         # Legacy patches first
         stack.enter_context(apply_monkey_patches())
