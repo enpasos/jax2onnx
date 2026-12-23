@@ -272,11 +272,14 @@ class JnpProdPlugin(PrimitiveLeafPlugin):
                     else:
                         axes_param = (int(axis),)
                         axes_is_tuple = False
+                x = jnp.asarray(a)
+                # JAX widens small integers and booleans before it multiplies.
+                result = jax.eval_shape(lambda v: orig(v, dtype=dtype), x).dtype
                 return cls._PRIM.bind(
-                    jnp.asarray(a),
+                    x.astype(result),
                     axes=axes_param,
                     axes_is_tuple=axes_is_tuple,
-                    dtype=dtype,
+                    dtype=None,
                     keepdims=keepdims,
                 )
 

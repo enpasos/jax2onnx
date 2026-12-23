@@ -72,6 +72,27 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   1.32. `jnp.left_shift` on both 16-bit types, and right shifts on uint16,
   failed on versions before 1.32.
 
+#### Integer arithmetic
+
+[@yutomi7a](https://github.com/yutomi7a) found these gaps while comparing
+[jaxodide](https://github.com/yutomi7a/jaxodide) with jax2onnx
+([#352](https://github.com/enpasos/jax2onnx/issues/352)).
+
+* **Integer division gives JAX's result for every divisor.** A zero divisor
+  made ONNX Runtime report an error. The smallest integer divided by -1 ended
+  the whole process on x86 CPUs. This affected `lax.div`, `lax.rem`,
+  `jnp.floor_divide`, `jnp.remainder`, `jnp.divmod` and `jnp.fmod`. A constant
+  divisor other than 0 and -1 still exports as a single `Div`.
+* **Integer products wrap around.** `jnp.prod` and `lax.reduce_prod` stopped at
+  the largest or smallest value of the type, and did not load for uint32 and
+  uint64.
+* **More types load.** ONNX Runtime has no kernels for some operators on 16-bit,
+  unsigned or boolean data. Models with `lax.select`, `jnp.where`, `lax.max`,
+  `lax.sort`, `lax.cumsum`, `jnp.argmax` or `jax.random.permutation` could
+  therefore fail to load. The export now runs such an operator in a wider type
+  and casts the result back. Sorting uint64 is
+  [still not possible](dependencies.md#onnx-runtime-kernel-gaps).
+
 #### Other fixes
 
 * **Installation with JAX 0.12.2.** Flax up to 0.12.12 cannot be imported with

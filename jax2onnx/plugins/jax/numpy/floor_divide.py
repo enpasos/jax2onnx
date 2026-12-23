@@ -22,6 +22,7 @@ from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax._batching_utils import broadcast_batcher_compat
+from jax2onnx.plugins.jax.lax._integer_division import truncated_quotient
 from jax2onnx.plugins.jax.numpy._common import (
     get_orig_impl,
     jnp_binding_specs,
@@ -198,14 +199,29 @@ class JnpFloorDividePlugin(PrimitiveLeafPlugin):
         if callable(producer) and producer() is not None:
             desired_name = ctx.fresh_name("jnp_floor_divide_out")
 
-        div_val = ctx.builder.Div(
-            x_ready,
-            y_ready,
-            _outputs=[ctx.fresh_name("jnp_floor_divide_div")],
-        )
-        div_val.type = x_ready.type
-        div_val.shape = getattr(out_spec, "shape", None)
-        _ensure_value_metadata(ctx, div_val)
+        is_zero: ir.Value | None = None
+        if np.issubdtype(out_dtype, np.integer):
+            div_val, is_zero = truncated_quotient(
+                ctx,
+                x_ready,
+                y_ready,
+                shape=tuple(out_var.aval.shape),
+                x_shape=tuple(x_var.aval.shape),
+                y_shape=tuple(y_var.aval.shape),
+                name_hint="jnp_floor_divide_div",
+            )
+            if np.issubdtype(out_dtype, np.unsignedinteger):
+                ctx.bind_value_for_var(out_var, div_val)
+                return
+        else:
+            div_val = ctx.builder.Div(
+                x_ready,
+                y_ready,
+                _outputs=[ctx.fresh_name("jnp_floor_divide_div")],
+            )
+            div_val.type = x_ready.type
+            div_val.shape = getattr(out_spec, "shape", None)
+            _ensure_value_metadata(ctx, div_val)
 
         if np.issubdtype(out_dtype, np.floating):
             result = ctx.builder.Floor(div_val, _outputs=[desired_name])
@@ -262,6 +278,13 @@ class JnpFloorDividePlugin(PrimitiveLeafPlugin):
             y_lt_zero,
             _outputs=[ctx.fresh_name("jnp_floor_divide_sign_diff")],
         )
+        if is_zero is not None:
+            # JAX compares the signs of the operands, and zero has its own.
+            sign_diff = ctx.builder.Or(
+                sign_diff,
+                is_zero,
+                _outputs=[ctx.fresh_name("jnp_floor_divide_sign_diff")],
+            )
         needs_adjust = ctx.builder.And(
             rem_ne_zero,
             sign_diff,

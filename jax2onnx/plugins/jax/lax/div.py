@@ -28,6 +28,7 @@ from jax2onnx.plugins._complex_utils import (
 )
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins.jax.lax._integer_division import truncated_quotient
 from jax2onnx.ir_utils import const_value_to_numpy
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -469,6 +470,24 @@ class DivPlugin(PrimitiveLeafPlugin):
                 out_is_f64 = np.dtype(out_aval_dtype) == np.dtype(np.float64)
             except TypeError:
                 out_is_f64 = False
+
+        if np.issubdtype(out_var.aval.dtype, np.integer):
+            quotient, _ = truncated_quotient(
+                ctx,
+                lhs_val,
+                rhs_val,
+                shape=tuple(out_var.aval.shape),
+                x_shape=tuple(x_var.aval.shape),
+                y_shape=tuple(y_var.aval.shape),
+                name_hint="div_out",
+            )
+            stamp_axis0_binary_result(quotient, out_var, out_spec, override)
+            if override is not None:
+                set_axis0_override(quotient, override)
+            propagate_axis0_override(lhs_val, quotient)
+            propagate_axis0_override(rhs_val, quotient)
+            ctx.bind_value_for_var(out_var, quotient)
+            return
 
         lhs_producer: object | None = None
         producer = getattr(lhs_val, "producer", None)
