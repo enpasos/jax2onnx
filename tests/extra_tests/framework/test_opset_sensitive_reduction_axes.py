@@ -38,11 +38,6 @@ _REDUCTION_CASES: tuple[tuple[str, str, ReductionFn], ...] = (
         lambda x: jnp.log(jnp.sum(x, axis=1)),
     ),
     (
-        "jnp_reduce_log_sum_exp",
-        "ReduceLogSumExp",
-        lambda x: jnp.log(jnp.sum(jnp.exp(x), axis=1)),
-    ),
-    (
         "lax_reduce_l1",
         "ReduceL1",
         lambda x: jax.lax.reduce_sum(jax.lax.abs(x), axes=(1,)),
@@ -61,11 +56,6 @@ _REDUCTION_CASES: tuple[tuple[str, str, ReductionFn], ...] = (
         "lax_reduce_log_sum",
         "ReduceLogSum",
         lambda x: jax.lax.log(jax.lax.reduce_sum(x, axes=(1,))),
-    ),
-    (
-        "lax_reduce_log_sum_exp",
-        "ReduceLogSumExp",
-        lambda x: jax.lax.log(jax.lax.reduce_sum(jax.lax.exp(x), axes=(1,))),
     ),
     (
         "jaxnn_logsumexp",

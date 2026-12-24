@@ -135,6 +135,21 @@ def test_division_by_a_safe_constant_needs_one_node(dtype: str, divisor: int) ->
     _assert_same_as_jax(divide, model, x)
 
 
+@pytest.mark.parametrize("dtype", ["int16", "int32", "int64", "uint32"])
+@pytest.mark.parametrize(
+    "division", [lambda x: x // 3, lambda x: x % 3, lambda x: divmod(x, 3)]
+)
+def test_division_by_a_number_in_the_program(
+    division: Callable[..., Any], dtype: str
+) -> None:
+    """JAX converts the 3 and compares it with zero before the division."""
+    x = _edge_values(dtype)
+    model = _export(division, x)
+    _assert_same_as_jax(division, model, x)
+    names = [name for node in model.graph.node for name in node.output]
+    assert not [name for name in names if "divisor" in name]
+
+
 @pytest.mark.parametrize("divisor", [0, -1])
 @pytest.mark.parametrize("name", DIVISIONS)
 def test_division_by_an_unsafe_constant(name: str, divisor: int) -> None:
@@ -262,3 +277,22 @@ def test_random_order(draw: Callable[..., Any]) -> None:
     for seed in range(3):
         key = np.asarray(jax.random.key_data(jax.random.key(seed)))
         _assert_same_as_jax(draw, model, key)
+
+
+@pytest.mark.parametrize("shift", [lax.shift_left, lax.shift_right_logical])
+@pytest.mark.parametrize("name", SIGNED + UNSIGNED)
+def test_shifts_by_the_bit_width_or_more(shift: Any, name: str) -> None:
+    info = np.iinfo(name)
+    amounts = np.asarray([0, 1, info.bits, info.bits + 1, info.max], name)
+    values = np.full(5, info.max, name)
+    functions: tuple[Callable[..., Any], ...] = (
+        lambda x: shift(x, x),
+        lambda x: shift(x, jnp.asarray(amounts)),
+        lambda x: shift(x, jnp.asarray(3, name)),
+    )
+    models = [_export(function, values) for function in functions]
+    for function, model in zip(functions, models, strict=True):
+        _assert_same_as_jax(function, model, values)
+        _assert_same_as_jax(function, model, amounts)
+    # A constant amount below the bit width needs no further nodes.
+    assert "Less" not in {node.op_type for node in models[-1].graph.node}

@@ -45,7 +45,7 @@ inspect how it works and upgrade without surprises.
 
 ## Upcoming Version
 
-### **jax2onnx 0.21.1**
+### **jax2onnx 0.22.0**
 
 #### Linear algebra for matrices of any size
 
@@ -78,11 +78,9 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   for unsigned types, so ONNX Runtime refused to load the model with
   `INVALID_GRAPH`. The operands are now reinterpreted as the unsigned type
   of the same width and the result is cast back. Negative shift amounts and
-  amounts of at least the bit width give zero, as in JAX, from ONNX Runtime
-  1.27. [Earlier versions](dependencies.md#onnx-runtime-kernel-gaps) return
-  other values for such amounts. 16-bit shifts in both directions, including
-  `lax.shift_left` on uint16, use uint32 so that they load on ONNX Runtime
-  1.31.
+  amounts of at least the bit width give zero, as in JAX. 16-bit shifts in
+  both directions, including `lax.shift_left` on uint16, use uint32 so that
+  they load on ONNX Runtime 1.31.
 * **Arithmetic right shifts match JAX for every amount and type.**
   `lax.shift_right_arithmetic` and `jnp.right_shift` returned the operand
   unchanged for negative amounts. They now fill with the sign bit, as JAX
@@ -125,6 +123,19 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   `inf` in float32, and entries below about -104 returned `-inf`. The export now
   sums relative to the running maximum in a `Loop`, which matches JAX but runs
   one step per entry.
+* **Division by a norm gives the results of JAX.** `x / jnp.linalg.norm(x, axis=1)`
+  exported as `LpNormalization`. For a square matrix, this node divides each row by
+  its own norm, while JAX divides each column by the norm of the row with the same
+  number. A zero vector returned 0 instead of NaN, and ONNX Runtime 1.24.1 could
+  not load the model at the default opset. The export now uses `ReduceL2` and
+  `Div`. The same applies to `x / jnp.sum(jnp.abs(x), axis=1)`.
+* **Constants close to 1 and 2 keep their value.** `(x + y) / 2.00001` was
+  exported as a division by 2, and `jnp.sum(x ** 2.00001)` as a sum of squares.
+  An `alpha` close to 1 in `nnx.elu` and an `epsilon` below 1e-8 in
+  `jax.nn.standardize` were ignored.
+* **`jnp.log(jnp.sum(jnp.exp(x)))` overflows where JAX does.** It exported as
+  `ReduceLogSumExp`, which returns finite numbers instead of infinity. Use
+  `jax.nn.logsumexp` for a result that does not overflow.
 * **Fourier transforms of real arrays export.** `jnp.fft.fft`, `ifft` and
   `hfft` failed for real input, and so did `irfft` of the result of `rfft`.
   Transforms of several axes work now, for example `fft2`, and so does the

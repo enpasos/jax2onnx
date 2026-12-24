@@ -25,7 +25,7 @@ JAX 0.12.2 removed the private `jax._src.tree_util._registry`, which Flax NNX
 jax2onnx 0.21.0 export fails with `module 'flax' has no attribute 'nnx'`,
 including exports of models that do not use Flax. Flax has
 [fixed this](https://github.com/google/flax/commit/b3243f77a) on its main
-branch, but as of 2026-12-22 no release contains the fix. From version 0.21.1,
+branch, but as of 2026-12-22 no release contains the fix. From version 0.22.0,
 jax2onnx requires a JAX version before 0.12.2. With an earlier jax2onnx, or
 after JAX was upgraded on its own, run:
 
@@ -35,7 +35,7 @@ pip install --upgrade "jax2onnx" "jax<0.12.2"
 
 ## Exports without Flax, Equinox or dm-pix
 
-`pip install jax2onnx` installs these libraries, but from version 0.21.1 an
+`pip install jax2onnx` installs these libraries, but from version 0.22.0 an
 export needs only those that the model uses. The converter leaves out the
 plugins of a library that is not installed. If a library is installed but
 cannot be imported, a warning names the reason once, and models that do not use
@@ -107,7 +107,7 @@ replace it.
 | Integer `ReduceProd` saturates instead of wrapping, and rounds products above `2**53` | Wrong in 1.32.0; correct in 1.24.1 | Integer `jnp.prod` and `lax.reduce_prod` | Pairwise `Mul`, or a `Loop` for a symbolic size |
 | float16 `ScatterND` with a reduction and float16 `ScatterElements` with `add` or `mul` fail when they run | 1.24.1, 1.32.0 | float16 `x.at[i].add(...)` and similar updates | Float32 work, rounded back once |
 | No uint16 `BitShift` | Missing in 1.24.1 and 1.31.0, present in 1.32.0 | `lax` and `jnp` shifts on uint16 and int16, including float16 Threefry samples | Reinterpret int16 as uint16, zero-extend both operands to uint32, shift, and cast the result back to the 16-bit type. |
-| `BitShift` uses only the low bits of an amount of at least the bit width instead of returning zero | Wrong in 1.24.1, 1.25.0 and 1.26.0; correct in 1.27.0 to 1.32.0 | `lax.shift_left`, `lax.shift_right_logical`, `jnp.left_shift` and unsigned `jnp.right_shift` with negative amounts or amounts of at least the bit width | None for these: use ONNX Runtime 1.27 or later if such amounts can occur. Arithmetic right shifts limit the amount to the bit width minus one and are correct on every version. |
+| `BitShift` uses only the low bits of an amount of at least the bit width instead of returning zero | Wrong in 1.24.1, 1.25.0 and 1.26.0; correct in 1.27.0 to 1.32.0 | `lax.shift_left`, `lax.shift_right_logical`, `jnp.left_shift` and unsigned `jnp.right_shift` with negative amounts or amounts of at least the bit width | `Less`, `Cast` and `Mul` set the result to zero for such amounts. They are left out if all amounts are constants below the bit width. Arithmetic right shifts limit the amount to the bit width minus one. |
 | No `Where` with boolean data | 1.24.1, 1.31.0, 1.32.0 | `lax.select_n` with boolean choices, including predicates in nested `lax.cond` under `jax.vmap` | Keep the predicate boolean, select between int32 values and cast the result back to boolean. |
 | Graph optimization merges `LeakyRelu` nodes with opposite zero slopes | 1.24.1 and 1.32.0 with basic or higher optimization | `jax.nn.leaky_relu` with slopes of `+0.0` and `-0.0` feeding reciprocals | For `+0.0`, multiply the input by zero for negative inputs and by one otherwise. For `-0.0`, multiply the negated input by zero or `-1` respectively. This also preserves the sign of zero inputs. |
 | Integer `ReduceSum` can saturate instead of wrapping | 1.24.1, 1.31.0, 1.31.1 | Integer reductions and window sums | Integer `CumSum` and index selection wrap exactly at the source width, also above `2**53`. |

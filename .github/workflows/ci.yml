@@ -116,6 +116,7 @@ jobs:
           tests/primitives/test_linen.py \
           tests/extra_tests/test_bfloat16_capability_matrix.py \
           tests/extra_tests/test_bitcast_below_opset_26.py \
+          tests/extra_tests/test_combined_nodes.py \
           tests/extra_tests/test_cos_precision.py \
           tests/extra_tests/test_float16_cpu_inference.py \
           tests/extra_tests/test_fourier_transforms.py \
