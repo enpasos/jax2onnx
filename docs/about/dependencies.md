@@ -25,7 +25,7 @@ JAX 0.12.2 removed the private `jax._src.tree_util._registry`, which Flax NNX
 jax2onnx 0.21.0 export fails with `module 'flax' has no attribute 'nnx'`,
 including exports of models that do not use Flax. Flax has
 [fixed this](https://github.com/google/flax/commit/b3243f77a) on its main
-branch, but as of 2026-12-22 no release contains the fix. From version 0.21.1,
+branch, but as of 2026-12-22 no release contains the fix. From version 0.22.0,
 jax2onnx requires a JAX version before 0.12.2. With an earlier jax2onnx, or
 after JAX was upgraded on its own, run:
 
@@ -35,7 +35,7 @@ pip install --upgrade "jax2onnx" "jax<0.12.2"
 
 ## Exports without Flax, Equinox or dm-pix
 
-`pip install jax2onnx` installs these libraries, but from version 0.21.1 an
+`pip install jax2onnx` installs these libraries, but from version 0.22.0 an
 export needs only those that the model uses. The converter leaves out the
 plugins of a library that is not installed. If a library is installed but
 cannot be imported, a warning names the reason once, and models that do not use

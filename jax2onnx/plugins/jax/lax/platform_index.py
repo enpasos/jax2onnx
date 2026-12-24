@@ -40,7 +40,7 @@ def exported_platform(platforms: Sequence[Sequence[str] | None]) -> int:
         "https://docs.jax.dev/en/latest/_autosummary/jax.lax.platform_dependent.html"
     ),
     onnx=[],
-    since="0.21.1",
+    since="0.22.0",
     context="primitives.lax",
     component="platform_index",
     testcases=[

@@ -3,7 +3,6 @@
 from __future__ import annotations
 from typing import Any, Callable, ClassVar, cast
 
-import numpy as np
 import jax
 from jax2onnx._compat.jax import (
     AbstractValue,
@@ -116,7 +115,7 @@ class EluPlugin(PrimitiveLeafPlugin):
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         alpha = float(eqn.params.get("alpha", 1.0))
         attrs: dict[str, float] = {}
-        if not np.isclose(alpha, 1.0):
+        if alpha != 1.0:
             attrs["alpha"] = float(alpha)
         lower_unary_elementwise(
             ctx,
