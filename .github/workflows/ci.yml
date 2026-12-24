@@ -108,14 +108,19 @@ jobs:
           tests/extra_tests/converter/test_conversion_weak_type.py \
           tests/extra_tests/loop/test_fori_loop_captures.py \
           tests/extra_tests/linen/test_dense_structured_parameters.py \
+          tests/extra_tests/test_integer_arithmetic.py \
           tests/extra_tests/test_integer_dot_general.py \
           tests/extra_tests/test_integer_conversion_precision.py \
+          tests/extra_tests/test_matrix_decompositions.py \
+          tests/extra_tests/test_matrix_solvers.py \
           tests/extra_tests/test_state_inputs_contract.py \
           tests/primitives/test_linen.py \
           tests/extra_tests/test_bfloat16_capability_matrix.py \
           tests/extra_tests/test_bitcast_below_opset_26.py \
+          tests/extra_tests/test_combined_nodes.py \
           tests/extra_tests/test_cos_precision.py \
           tests/extra_tests/test_float16_cpu_inference.py \
+          tests/extra_tests/test_fourier_transforms.py \
           tests/extra_tests/test_log1p_expm1_precision.py
 
   qwix-w8a8:

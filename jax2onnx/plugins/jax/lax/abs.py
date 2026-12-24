@@ -1,11 +1,12 @@
 # jax2onnx/plugins/jax/lax/abs.py
 
+from __future__ import annotations
+
+import jax
+import numpy as np
 
 from jax2onnx._compat.jax import JaxprEqn
-import jax
-
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -34,7 +35,18 @@ from jax2onnx.plugins.plugin_system import (
                 ["Abs:3"],
                 no_unused_inputs=True,
             ),
-        }
+        },
+        {
+            "testcase": "abs_complex",
+            "callable": lambda x: jax.lax.abs(x),
+            "input_values": [np.array([3 + 4j, -1j, 0, 1e30 - 1e30j], np.complex64)],
+            "expected_output_dtypes": [np.float32],
+            "run_only_f32_variant": True,
+            "post_check_onnx_graph": EG(
+                [{"path": "Sqrt:4 -> Mul:4", "counts": {"Sqrt": 1}}],
+                no_unused_inputs=True,
+            ),
+        },
     ],
 )
 class AbsPlugin(PrimitiveLeafPlugin):

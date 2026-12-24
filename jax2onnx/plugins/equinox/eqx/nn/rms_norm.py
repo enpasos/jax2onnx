@@ -22,15 +22,17 @@ from jax2onnx.plugins._ir_shapes import (
     _ensure_value_metadata,
     _stamp_type_and_shape,
 )
+from jax2onnx.plugins._normalization_utils import RMS_NORM_ONNX_COMPONENTS
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph
 from jax2onnx.plugins._utils import cast_param_like
-from jax2onnx.plugins.flax.nnx.rms_norm import RMS_NORM_ONNX_COMPONENTS
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.jax.lax._opset_utils import builder_reduce_with_axes
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
+    construct_and_call,
     register_native_primitive,
+    with_requested_dtype,
 )
 
 
@@ -44,6 +46,12 @@ def _aval_shape(value: object) -> tuple[DimInput, ...]:
     return tuple(cast(DimInput, dim) for dim in getattr(aval, "shape", ()))
 
 
+def _batched_rms_norm(*, dtype: Any, in_axes: int = 0) -> Callable[..., jax.Array]:
+    layer = eqx.nn.RMSNorm(16, eps=1e-5, dtype=dtype)
+    batched: Callable[..., jax.Array] = jax.vmap(layer, in_axes=in_axes)
+    return batched
+
+
 @register_native_primitive(
     jaxpr_primitive="eqx.nn.rms_norm",
     jax_doc="https://docs.kidger.site/equinox/api/nn/normalisation/#equinox.nn.RMSNorm",
@@ -54,7 +62,9 @@ def _aval_shape(value: object) -> tuple[DimInput, ...]:
     testcases=[
         {
             "testcase": "rms_norm_vector",
-            "callable": eqx.nn.RMSNorm(16, eps=1e-5),
+            "callable": construct_and_call(
+                eqx.nn.RMSNorm, 16, eps=1e-5, dtype=with_requested_dtype()
+            ),
             "input_shapes": [(16,)],
             "post_check_onnx_graph": expect_graph(
                 ["Div:16 -> Mul:16 -> Add:16 -> Identity:16"],
@@ -63,7 +73,9 @@ def _aval_shape(value: object) -> tuple[DimInput, ...]:
         },
         {
             "testcase": "rms_norm_no_affine",
-            "callable": eqx.nn.RMSNorm(8, use_weight=False, use_bias=False),
+            "callable": construct_and_call(
+                eqx.nn.RMSNorm, 8, use_weight=False, use_bias=False
+            ),
             "input_shapes": [(8,)],
             "post_check_onnx_graph": expect_graph(
                 ["Div:8 -> Mul:8 -> Add:8 -> Identity:8"],
@@ -72,7 +84,9 @@ def _aval_shape(value: object) -> tuple[DimInput, ...]:
         },
         {
             "testcase": "rms_norm_prefer_native",
-            "callable": eqx.nn.RMSNorm(16, eps=1e-5),
+            "callable": construct_and_call(
+                eqx.nn.RMSNorm, 16, eps=1e-5, dtype=with_requested_dtype()
+            ),
             "input_shapes": [(16,)],
             "normalization_mode": "prefer_native",
             "post_check_onnx_graph": expect_graph(
@@ -83,7 +97,9 @@ def _aval_shape(value: object) -> tuple[DimInput, ...]:
         },
         {
             "testcase": "rms_norm_multiaxis_prefer_native",
-            "callable": eqx.nn.RMSNorm((4, 8)),
+            "callable": construct_and_call(
+                eqx.nn.RMSNorm, (4, 8), dtype=with_requested_dtype()
+            ),
             "input_shapes": [(4, 8)],
             "normalization_mode": "prefer_native",
             "post_check_onnx_graph": expect_graph(
@@ -94,7 +110,9 @@ def _aval_shape(value: object) -> tuple[DimInput, ...]:
         },
         {
             "testcase": "batched_rms_norm_prefer_native",
-            "callable": jax.vmap(eqx.nn.RMSNorm(16, eps=1e-5)),
+            "callable": construct_and_call(
+                _batched_rms_norm, dtype=with_requested_dtype()
+            ),
             "input_shapes": [("B", 16)],
             "normalization_mode": "prefer_native",
             "post_check_onnx_graph": expect_graph(
@@ -106,7 +124,9 @@ def _aval_shape(value: object) -> tuple[DimInput, ...]:
         },
         {
             "testcase": "rms_norm_vmap_last_axis",
-            "callable": jax.vmap(eqx.nn.RMSNorm(16, eps=1e-5), in_axes=1),
+            "callable": construct_and_call(
+                _batched_rms_norm, in_axes=1, dtype=with_requested_dtype()
+            ),
             "input_shapes": [(16, 16)],
             "normalization_mode": "prefer_native",
             "post_check_onnx_graph": expect_graph(
@@ -123,7 +143,9 @@ def _aval_shape(value: object) -> tuple[DimInput, ...]:
         },
         {
             "testcase": "rms_norm_prefer_native_opset22",
-            "callable": eqx.nn.RMSNorm(16, eps=1e-5),
+            "callable": construct_and_call(
+                eqx.nn.RMSNorm, 16, eps=1e-5, dtype=with_requested_dtype()
+            ),
             "input_shapes": [(16,)],
             "normalization_mode": "prefer_native",
             "opset_version": 22,
@@ -136,7 +158,9 @@ def _aval_shape(value: object) -> tuple[DimInput, ...]:
         {
             # ReduceMean takes its axes as an attribute before opset 18.
             "testcase": "rms_norm_opset17",
-            "callable": eqx.nn.RMSNorm(16, eps=1e-5),
+            "callable": construct_and_call(
+                eqx.nn.RMSNorm, 16, eps=1e-5, dtype=with_requested_dtype()
+            ),
             "input_shapes": [(16,)],
             "opset_version": 17,
             "post_check_onnx_graph": expect_graph(

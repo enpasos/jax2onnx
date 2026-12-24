@@ -53,6 +53,25 @@ LAYER_NORM_ONNX_COMPONENTS: Final[list[dict[str, str]]] = [
     )
 ]
 
+RMS_NORM_ONNX_COMPONENTS: Final[list[dict[str, str]]] = [
+    {"component": "Add", "doc": "https://onnx.ai/onnx/operators/onnx__Add.html"},
+    {
+        "component": "Cast",
+        "doc": "https://onnx.ai/onnx/operators/onnx__Cast.html",
+    },
+    {"component": "Div", "doc": "https://onnx.ai/onnx/operators/onnx__Div.html"},
+    {"component": "Mul", "doc": "https://onnx.ai/onnx/operators/onnx__Mul.html"},
+    {
+        "component": "ReduceMean",
+        "doc": "https://onnx.ai/onnx/operators/onnx__ReduceMean.html",
+    },
+    {
+        "component": "RMSNormalization",
+        "doc": "https://onnx.ai/onnx/operators/onnx__RMSNormalization.html",
+    },
+    {"component": "Sqrt", "doc": "https://onnx.ai/onnx/operators/onnx__Sqrt.html"},
+]
+
 _LOW_PRECISION: Final[frozenset[ir.DataType]] = frozenset(
     {ir.DataType.FLOAT16, ir.DataType.BFLOAT16}
 )

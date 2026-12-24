@@ -38,13 +38,13 @@ from jax2onnx.plugins.plugin_system import (
     PLUGIN_REGISTRY,
     keep_called_instances,
     apply_monkey_patches,
-    import_all_plugins,
+    import_conversion_plugins,
     leaf_plugin_classes,
 )
 from jax2onnx.plugins.jax._autodiff_utils import backfill_missing_transpose_rules
 from jax2onnx.plugins._ir_shapes import _as_ir_dim_label
 from jax2onnx.plugins._runtime_flags import runtime_flag_scope
-from jax2onnx.plugins.flax._module_state import trace_module_state
+from jax2onnx.plugins._module_state import trace_module_state
 from jax2onnx.plugins.jax.random._physicalize import physicalize_closed_jaxpr
 
 from .ir_context import IRContext
@@ -474,7 +474,7 @@ def _build_and_finalize_ir_model(
 @contextmanager
 def _activate_plugin_worlds() -> Iterator[None]:
     # Ensure plugin registry is populated
-    import_all_plugins()
+    import_conversion_plugins()
     with ExitStack() as stack:
         # Legacy patches first
         stack.enter_context(apply_monkey_patches())

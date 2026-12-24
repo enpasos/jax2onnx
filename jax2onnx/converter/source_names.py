@@ -25,6 +25,7 @@ import numpy as np
 from jax.tree_util import tree_flatten_with_path
 
 from jax2onnx._compat.jax import Tracer
+from jax2onnx.plugins._optional_libraries import is_usable
 
 from .pytree_io import path_name
 
@@ -109,12 +110,14 @@ def _attributes(value: object) -> Mapping[str, object]:
 
 
 @functools.cache
-def _flax_types() -> tuple[tuple[type, ...], type, type[Any]]:
+def _flax_types() -> tuple[tuple[type, ...], tuple[type, ...], tuple[type[Any], ...]]:
     """Flax NNX variables, Flax NNX modules and Flax Linen modules."""
+    if not is_usable("flax"):
+        return (), (), ()
     from flax import linen, nnx
 
-    variables = [nnx.Variable, getattr(nnx, "VariableState", nnx.Variable)]
-    return tuple(variables), nnx.Pytree, linen.Module
+    variables = (nnx.Variable, getattr(nnx, "VariableState", nnx.Variable))
+    return variables, (nnx.Pytree,), (linen.Module,)
 
 
 def _children(value: object) -> Iterator[_Child]:

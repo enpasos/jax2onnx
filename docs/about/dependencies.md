@@ -22,17 +22,24 @@ machine.
 
 JAX 0.12.2 removed the private `jax._src.tree_util._registry`, which Flax NNX
 0.12.12 imports. `from flax import nnx` then raises an `ImportError`, and every
-jax2onnx export fails with `module 'flax' has no attribute 'nnx'`, including
-exports of models that do not use Flax. Flax has
+jax2onnx 0.21.0 export fails with `module 'flax' has no attribute 'nnx'`,
+including exports of models that do not use Flax. Flax has
 [fixed this](https://github.com/google/flax/commit/b3243f77a) on its main
-branch, but as of 2026-12-22 no release contains the fix. From version 0.21.1,
-jax2onnx requires a JAX version before 0.12.2, and an export in an environment
-where Flax cannot be imported stops with a message that says how to repair it.
-With an earlier jax2onnx, or after JAX was upgraded on its own, run:
+branch, but as of 2026-12-22 no release contains the fix. From version 0.22.0,
+jax2onnx requires a JAX version before 0.12.2. With an earlier jax2onnx, or
+after JAX was upgraded on its own, run:
 
 ```bash
 pip install --upgrade "jax2onnx" "jax<0.12.2"
 ```
+
+## Exports without Flax, Equinox or dm-pix
+
+`pip install jax2onnx` installs these libraries, but from version 0.22.0 an
+export needs only those that the model uses. The converter leaves out the
+plugins of a library that is not installed. If a library is installed but
+cannot be imported, a warning names the reason once, and models that do not use
+it can still be exported.
 
 ## Why jax2onnx requires onnx-ir 1.2.0
 
@@ -84,7 +91,7 @@ replace it.
 | No float64 `Conv`, `ConvTranspose`, `AveragePool` or `LpPool`; ONNX defines them for floating-point types only | 1.24.1, 1.31.0, 1.32.0 | float64, complex128 and integer convolutions, transposed convolutions, average pools and window sums | The windows are gathered along each spatial axis and combined with the kernel by `Einsum`, in `plugins/jax/lax/_windows.py`. |
 | Graph optimization replaces a float64 `MatMul` with a transposed operand by `com.microsoft.FusedMatMul`, which has no float64 kernel | Fails to load on 1.24.1 and 1.25.1; loads from 1.26.0 | float64 matrix products after a transposition, such as attention | `Einsum` with the equation of the matrix product, in `converter/float64_fusions.py` |
 | Graph optimization replaces a float64 `x * Sigmoid(x)` by `com.microsoft.QuickGelu`, which has no float64 kernel | Fails to load on 1.24.1 to 1.30.0; loads from 1.31.0 | float64 `jax.nn.silu` and similar gates | `1 / (1 + exp(-x))` instead of `Sigmoid`, in `converter/float64_fusions.py` |
-| The float64 inverse `DFT` has errors of about 4e-8 unless the length is a power of two | 1.24.1, 1.32.0 | complex128 `jnp.fft.ifft` and related functions | The forward `DFT` of the conjugated input, conjugated and divided by the length |
+| The float64 inverse `DFT` has errors near 1e-8 unless the length is a power of two | 1.24.1, 1.32.0 | complex128 `jnp.fft.ifft` and related functions | The forward `DFT` of the conjugated input, conjugated and divided by the length |
 | No `TensorScatter` | Missing in 1.24.1; present from 1.25.1 | `lax.dynamic_update_slice` along one axis with opset 24 or later | None: with opset 23, the update is a `ScatterElements`. |
 | A default session removes `Dropout`, even if `training_mode` is true | 1.25.1, 1.26.0, 1.28.0, 1.30.0, 1.31.0, 1.32.0; correct in 1.24.1 | Dropout with `prng_mode="onnx"` or with a flag that is a model input | None: the graph reads the mask of the node (`Where(mask, output, 0)`), which keeps it |
 | `Where` returns `+0.0` when it selects `-0.0` | 1.24.1, 1.31.0, 1.32.0 | `log1p`, `expm1`, `sinh`, floating-point sort keys, integer-to-float `bitcast_convert_type` below opset 26 | `log1p`, `sinh` and the bit reinterpretation end in `Mul` to keep the sign; `expm1(-0.0)` exports as `+0.0`. Sorting computes the permutation from sanitized keys and gathers the original values. |
@@ -97,13 +104,16 @@ replace it.
 | No bfloat16 `Clip` or `Where` | 1.31.0, 1.32.0 | bfloat16 conversion to INT8/UINT8 | Widened exactly to float32 for NaN handling and saturation, then cast. Other float types keep their computation type. Not qualified on the minimum runtime. |
 | Half-kernel adaptations can remove float16 rounding boundaries | 1.24.1, 1.31.0, 1.31.1 | float16 `Add`, `Sub`, `Mul`, `rsqrt` | Float32 work with an explicit float16 result cast. `rsqrt` keeps `Sqrt` and `Div` in float32 before its single cast. |
 | No kernels for the opset-22 `RandomUniform`, `RandomUniformLike`, `RandomNormal`, `RandomNormalLike`, `Bernoulli` and `Multinomial` | 1.31.1, 1.32.0 | `jax.random` functions with `prng_mode="onnx"`, and `lax.rng_uniform`, from opset 22, which includes the default 23 | None: the file is valid but fails to load with `NOT_IMPLEMENTED`. Export with `opset=21`, or use the default `prng_mode="threefry"`. |
-| `Where`, `Max`, `Min`, `Clip`, `Pad`, `CumSum`, `Neg`, `TopK`, `Trilu`, `MaxPool`, `ArgMax`, `ReduceMax`, the comparisons and other operators lack kernels for some integer types or for booleans | 1.24.1, 1.32.0 | `jnp` functions of small, unsigned and boolean arrays | `converter/runtime_types.py` lists the types. It runs such a node in a wider type and casts the result back, which gives the same values. uint64 `ReduceMax`, `ReduceMin`, `ArgMax`, `ArgMin` and `TopK` still fail to load. |
-| Integer `ReduceProd` saturates instead of wrapping, and rounds products above `2**53` | Wrong in 1.32.0; correct in 1.24.1 | Integer `jnp.prod` | Pairwise `Mul`, or a `Loop` for a symbolic size |
+| `Where`, `Max`, `Min`, `Clip`, `Pad`, `CumSum`, `Neg`, `TopK`, `Trilu`, `MaxPool`, `ArgMax`, `ReduceMax`, the comparisons and other operators lack kernels for some integer types or for booleans | 1.24.1, 1.32.0 | `lax` and `jnp` functions of small, unsigned and boolean arrays, `jax.random.permutation` and `jax.random.randint` | `converter/runtime_types.py` lists the types. It runs such a node in a wider type and casts the result back, which gives the same values. uint64 `ReduceMax`, `ReduceMin`, `ArgMax`, `ArgMin` and `TopK` still fail to load. |
+| Integer `Div` reports an error for a zero divisor. For the smallest integer divided by -1, x86 processors raise a trap that ends the process, except in vectorized code | 1.32.0 | Integer `lax.div`, `lax.rem`, `jnp.floor_divide`, `jnp.remainder`, `jnp.divmod` and `jnp.fmod` | `jax/lax/_integer_division.py` divides by one instead and writes the result of JAX for a zero divisor. A constant divisor other than 0 and -1 needs no extra node. |
+| INT64 `Max`, `Min`, `Clip`, `ReduceMax` and `ReduceMin` compare values that agree in their upper 32 bits by their lower 32 bits as signed numbers. The larger of 1 and 3,000,000,000 is then 1 | Wrong in 1.24.1, 1.25.0, 1.26.0, 1.27.0, 1.28.0, 1.30.0 and 1.31.1; correct in 1.32.0 | `jnp.maximum`, `jnp.minimum`, `jnp.clip`, `jnp.max` and `jnp.min` on INT64 | None: use ONNX Runtime 1.32 or later if such values can occur. uint32 reductions run in float64, which holds every value. |
+| Integer `ReduceProd` saturates instead of wrapping, and rounds products above `2**53` | Wrong in 1.32.0; correct in 1.24.1 | Integer `jnp.prod` and `lax.reduce_prod` | Pairwise `Mul`, or a `Loop` for a symbolic size |
 | float16 `ScatterND` with a reduction and float16 `ScatterElements` with `add` or `mul` fail when they run | 1.24.1, 1.32.0 | float16 `x.at[i].add(...)` and similar updates | Float32 work, rounded back once |
 | `EyeLike` only for FLOAT, DOUBLE, INT32, INT64 and UINT64 | 1.24.1, 1.32.0 | `jnp.eye` of other types | INT32 and a cast |
 | `Dropout` of constant data is skipped in training mode, or fails to load | 1.32.0; correct in 1.24.1 | Dropout layers whose flag is an input of the model; their mask is the `Dropout` of an array of ones | The ones are computed from the flag, so they are not constant. |
 | No uint16 `BitShift` | Missing in 1.24.1 and 1.31.0, present in 1.32.0 | `lax` and `jnp` shifts on uint16 and int16, including float16 Threefry samples | Reinterpret int16 as uint16, zero-extend both operands to uint32, shift, and cast the result back to the 16-bit type. |
-| `BitShift` uses only the low bits of an amount of at least the bit width instead of returning zero | Wrong in 1.24.1, 1.25.0 and 1.26.0; correct in 1.27.0 to 1.32.0 | `lax.shift_left`, `lax.shift_right_logical`, `jnp.left_shift` and unsigned `jnp.right_shift` with negative amounts or amounts of at least the bit width | None for these: use ONNX Runtime 1.27 or later if such amounts can occur. Arithmetic right shifts limit the amount to the bit width minus one and are correct on every version. |
+| `BitShift` uses only the low bits of an amount of at least the bit width instead of returning zero | Wrong in 1.24.1, 1.25.0 and 1.26.0; correct in 1.27.0 to 1.32.0 | `lax.shift_left`, `lax.shift_right_logical`, `jnp.left_shift` and unsigned `jnp.right_shift` with negative amounts or amounts of at least the bit width | `Less`, `Cast` and `Mul` set the result to zero for such amounts. They are left out if all amounts are constants below the bit width. Arithmetic right shifts limit the amount to the bit width minus one. |
+| `TopK` ends the process if a batch axis has the size 0 | Wrong in 1.24.1 to 1.30.0; correct in 1.31.0 to 1.32.0 | `lax.top_k`, `lax.sort`, `jnp.argsort`, `jnp.linalg.svd` and `jnp.linalg.eigh` on an empty batch | None: use ONNX Runtime 1.31 or later if a batch can be empty. |
 | Graph optimization merges `LeakyRelu` nodes with opposite zero slopes | 1.24.1 and 1.32.0 with basic or higher optimization | `jax.nn.leaky_relu` with slopes of `+0.0` and `-0.0` feeding reciprocals | For `+0.0`, multiply the input by zero for negative inputs and by one otherwise. For `-0.0`, multiply the negated input by zero or `-1` respectively. This also preserves the sign of zero inputs. |
 | Integer `ReduceSum` can saturate instead of wrapping | 1.24.1, 1.31.0, 1.31.1 | Integer reductions and window sums | Integer `CumSum` and index selection wrap exactly at the source width, also above `2**53`. |
 | A `CastLike` that widens a float16 constant aborts session creation with `ORT_ENABLE_ALL` | Aborts on 1.24.1, 1.27.0, 1.28.0, 1.29.0; loads on 1.30.0, 1.31.1, 1.32.0 | float16 parameters used in float32 work, such as the scale and bias of the explicit Flax NNX and Linen LayerNorm | The export never writes `CastLike`. It uses `Cast`, which the runtime folds on a constant, and a policy test rejects `CastLike`. See [below](#the-float16-initializer-optimizer-before-onnx-runtime-130). |

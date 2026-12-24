@@ -23,6 +23,7 @@ from jax2onnx._compat import jax as jax_compat
 from jax2onnx._compat.jax import DropVar, Var
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
+    construct_and_call,
     register_native_primitive,
 )
 from jax2onnx.plugins.jax.lax._control_flow_utils import (
@@ -421,7 +422,7 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
         {
             "testcase": "scan_fn",
             "callable": scan_fn,
-            "input_values": [jnp.array(0.0, dtype=jnp.float32)],
+            "input_values": [np.array(0.0, dtype=np.float32)],
             "expected_output_shapes": [("JAX2ONNX_DYNAMIC_DIM_SENTINEL",)],
             "post_check_onnx_graph": EG(
                 ["Loop"], search_functions=True, no_unused_inputs=True
@@ -451,8 +452,8 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
         },
         {
             "testcase": "scan_captured_scalar",
-            "callable": (
-                lambda dt=jnp.asarray(0.1, dtype=jnp.float32): (
+            "callable": construct_and_call(
+                lambda: lambda dt=jnp.asarray(0.1, dtype=jnp.float32): (
                     jax.lax.scan(
                         lambda carry, _: (carry + dt, carry + dt),
                         jnp.asarray(0.0, dtype=jnp.float32),
@@ -482,8 +483,8 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
         },
         {
             "testcase": "scan_rank0_sequence_vectorized",
-            "callable": (
-                lambda xs_vec=jnp.arange(4, dtype=jnp.float32): jax.lax.scan(
+            "callable": construct_and_call(
+                lambda: lambda xs_vec=jnp.arange(4, dtype=jnp.float32): jax.lax.scan(
                     lambda carry, xs: (carry + xs[0] + xs[1], carry),
                     0.0,
                     xs=(xs_vec, jnp.full(xs_vec.shape, 0.1, dtype=jnp.float32)),
@@ -630,8 +631,8 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
         },
         {
             "testcase": "scan_captured_scalar_with_xs",
-            "callable": (
-                lambda xs, dt=jnp.asarray(0.1, dtype=jnp.float32): (
+            "callable": construct_and_call(
+                lambda: lambda xs, dt=jnp.asarray(0.1, dtype=jnp.float32): (
                     jax.lax.scan(
                         lambda carry, x: (carry + dt * x, carry + dt * x),
                         jnp.asarray(0.0, dtype=jnp.float32),

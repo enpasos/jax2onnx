@@ -6,6 +6,7 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
@@ -62,9 +63,9 @@ from jax2onnx.plugins.plugin_system import (
                 ),
             ),
             "input_values": [
-                jnp.array([[10.0, 11.0, 12.0], [20.0, 21.0, 22.0]], dtype=jnp.float32),
-                jnp.array([[1]], dtype=jnp.int32),
-                jnp.array([[1.0, 2.0, 3.0]], dtype=jnp.float32),
+                np.array([[10.0, 11.0, 12.0], [20.0, 21.0, 22.0]], dtype=np.float32),
+                np.array([[1]], dtype=np.int32),
+                np.array([[1.0, 2.0, 3.0]], dtype=np.float32),
             ],
             "post_check_onnx_graph": EG(
                 ["Neg:1x3 -> ScatterND:2x3"],

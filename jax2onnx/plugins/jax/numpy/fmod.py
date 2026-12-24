@@ -22,7 +22,7 @@ from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax._batching_utils import broadcast_batcher_compat
 from jax2onnx.plugins.jax.lax._index_utils import _builder_op
-from jax2onnx.plugins.jax.lax._integer_division import nonzero_divisor
+from jax2onnx.plugins.jax.lax._integer_division import safe_divisor
 from jax2onnx.plugins.jax.numpy._common import (
     get_orig_impl,
     jnp_binding_specs,
@@ -187,7 +187,14 @@ class JnpFmodPlugin(PrimitiveLeafPlugin):
             return
 
         # Like JAX, divide by one instead of zero, which leaves no remainder.
-        y_ready, _ = nonzero_divisor(ctx, y_ready, shape=tuple(y_var.aval.shape))
+        y_ready, _ = safe_divisor(
+            ctx,
+            x_ready,
+            y_ready,
+            shape=tuple(out_var.aval.shape),
+            x_shape=tuple(x_var.aval.shape),
+            y_shape=tuple(y_var.aval.shape),
+        )
         div_val = _builder_op(
             ctx,
             "Div",

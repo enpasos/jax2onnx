@@ -9,7 +9,7 @@ from flax import linen as nn
 from flax.linen import dtypes as linen_dtypes
 
 from jax2onnx._compat.jax import Primitive
-from jax2onnx.plugins.flax.nnx import group_norm as nnx_group_norm
+from jax2onnx.plugins import _group_norm
 from jax2onnx.plugins.flax.test_utils import linen_to_nnx
 from jax2onnx.plugins.plugin_system import (
     construct_and_call,
@@ -20,9 +20,9 @@ from jax2onnx.plugins.plugin_system import (
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 
 EXPECT_GROUP_NORM_NATIVE_TRANSPOSED: Final = (
-    nnx_group_norm.EXPECT_GROUP_NORM_NATIVE_TRANSPOSED
+    _group_norm.EXPECT_GROUP_NORM_NATIVE_TRANSPOSED
 )
-EXPECT_GROUP_NORM_EXPLICIT_FAST: Final = nnx_group_norm.EXPECT_GROUP_NORM_EXPLICIT_FAST
+EXPECT_GROUP_NORM_EXPLICIT_FAST: Final = _group_norm.EXPECT_GROUP_NORM_EXPLICIT_FAST
 _LINEN_NORM_EXTRA_COMPONENTS: Final = [
     {"component": "Expand", "doc": "https://onnx.ai/onnx/operators/onnx__Expand.html"},
     {
@@ -35,11 +35,11 @@ _LINEN_NORM_EXTRA_COMPONENTS: Final = [
     },
 ]
 LINEN_EXPLICIT_NORM_ONNX_COMPONENTS: Final = [
-    *nnx_group_norm.GROUP_NORM_EXPLICIT_COMPONENTS,
+    *_group_norm.GROUP_NORM_EXPLICIT_COMPONENTS,
     *_LINEN_NORM_EXTRA_COMPONENTS,
 ]
 LINEN_NORM_ONNX_COMPONENTS: Final = [
-    *nnx_group_norm.GROUP_NORM_ONNX_COMPONENTS,
+    *_group_norm.GROUP_NORM_ONNX_COMPONENTS,
     *_LINEN_NORM_EXTRA_COMPONENTS,
 ]
 
@@ -260,7 +260,7 @@ def _can_use_original_linen_slow_path(
         },
     ],
 )
-class GroupNormPlugin(nnx_group_norm.GroupNormPlugin):
+class GroupNormPlugin(_group_norm.GroupNormLowering):
     """IR-only framework-faithful decomposition for flax.linen.GroupNorm."""
 
     _PRIM: ClassVar[Primitive] = Primitive("linen.group_norm")
@@ -391,27 +391,4 @@ class GroupNormPlugin(nnx_group_norm.GroupNormPlugin):
         return patched
 
 
-@GroupNormPlugin._PRIM.def_impl
-def _impl_group_norm(
-    x: Any,
-    scale: Any,
-    bias: Any,
-    *,
-    epsilon: float,
-    num_groups: int,
-    channel_axis: int,
-    use_fast_variance: bool,
-    clamp_negative_variance: bool,
-    batch_rank: int,
-) -> Any:
-    return nnx_group_norm._impl_group_norm(
-        x,
-        scale,
-        bias,
-        epsilon=epsilon,
-        num_groups=num_groups,
-        channel_axis=channel_axis,
-        use_fast_variance=use_fast_variance,
-        clamp_negative_variance=clamp_negative_variance,
-        batch_rank=batch_rank,
-    )
+GroupNormPlugin._PRIM.def_impl(_group_norm.group_norm)

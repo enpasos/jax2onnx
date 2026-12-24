@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import ClassVar, Final
 
 import equinox as eqx
@@ -11,7 +12,9 @@ from jax.extend.core import Primitive
 
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
+    construct_and_call,
     register_native_primitive,
+    with_prng_key,
 )
 
 _RECURRENT_ONNX: Final[list[dict[str, str]]] = [
@@ -25,16 +28,15 @@ _RECURRENT_ONNX: Final[list[dict[str, str]]] = [
     {"component": "Tanh", "doc": "https://onnx.ai/onnx/operators/onnx__Tanh.html"},
 ]
 
-_EQX_GRU_CELL: Final[eqx.nn.GRUCell] = eqx.nn.GRUCell(
-    input_size=3,
-    hidden_size=4,
-    key=jax.random.PRNGKey(0),
-)
-_EQX_LSTM_CELL: Final[eqx.nn.LSTMCell] = eqx.nn.LSTMCell(
-    input_size=3,
-    hidden_size=4,
-    key=jax.random.PRNGKey(1),
-)
+
+def _gru_step(*, key: jax.Array) -> Callable[..., jax.Array]:
+    cell = eqx.nn.GRUCell(input_size=3, hidden_size=4, key=key)
+    return lambda h, x: cell(x, h)
+
+
+def _lstm_step(*, key: jax.Array) -> Callable[..., tuple[jax.Array, jax.Array]]:
+    cell = eqx.nn.LSTMCell(input_size=3, hidden_size=4, key=key)
+    return lambda h, c, x: cell(x, (h, c))
 
 
 @register_native_primitive(
@@ -47,7 +49,7 @@ _EQX_LSTM_CELL: Final[eqx.nn.LSTMCell] = eqx.nn.LSTMCell(
     testcases=[
         {
             "testcase": "eqx_gru_cell_basic",
-            "callable": lambda h, x, _cell=_EQX_GRU_CELL: _cell(x, h),
+            "callable": construct_and_call(_gru_step, key=with_prng_key(0)),
             "input_shapes": [(4,), (3,)],
             "expected_output_shapes": [(4,)],
             "run_only_f32_variant": True,
@@ -82,7 +84,7 @@ class GRUCellPlugin(PrimitiveLeafPlugin):
     testcases=[
         {
             "testcase": "eqx_lstm_cell_basic",
-            "callable": lambda h, c, x, _cell=_EQX_LSTM_CELL: _cell(x, (h, c)),
+            "callable": construct_and_call(_lstm_step, key=with_prng_key(1)),
             "input_shapes": [(4,), (4,), (3,)],
             "expected_output_shapes": [(4,), (4,)],
             "run_only_f32_variant": True,

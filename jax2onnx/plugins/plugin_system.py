@@ -8,14 +8,12 @@ import importlib
 import inspect
 import itertools
 import logging
-import os
-import pkgutil
 import weakref
 from abc import ABC, abstractmethod
+from collections.abc import Collection
 from contextlib import contextmanager, ExitStack
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import (
     Any,
@@ -38,9 +36,10 @@ import jax.tree_util as jtu
 import numpy as np
 import onnx_ir as ir
 
+from jax2onnx.plugins._optional_libraries import OPTIONAL_LIBRARIES, is_usable
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec, apply_patches
 from jax2onnx.plugins._function_keys import snapshot_static_value, static_value_key
-from jax2onnx.plugins.flax._module_state import (
+from jax2onnx.plugins._module_state import (
     trace_module_state,
     watch_callable,
     watch_module_state,
@@ -212,7 +211,8 @@ def _normalize_namespace(namespace: str | None) -> str:
     return ".".join(sanitized_parts)
 
 
-# Discovery guard (missing before → NameError during test generation)
+_PLUGINS_DIR: Final[Path] = Path(__file__).parent
+_conversion_plugins_imported: bool = False
 _already_imported_plugins: bool = False
 
 
@@ -631,7 +631,7 @@ def _activate_full_plugin_worlds_for_body() -> Iterator[None]:
       2) leaf plugin bindings (via PrimitiveLeafPlugin.plugin_binding()).
     Mirrors the outer stack used by converter._activate_plugin_worlds().
     """
-    import_all_plugins()
+    import_conversion_plugins()
     with ExitStack() as stack:
         # Function plugins' monkey patches
         stack.enter_context(apply_monkey_patches())
@@ -1609,86 +1609,61 @@ def apply_monkey_patches() -> Iterator[None]:
 # ------------------------------------------------------------------------------
 
 
-def _import_tree(root_dir: Path, pkg_prefix: str) -> None:
-    """Import every .py under a given directory and then walk via pkgutil."""
-    if not root_dir.exists():
-        return
-
-    seen_modules: set[str] = set()
-
-    # 1) File-system scan (works even without intermediate __init__.py files)
+def _import_tree(
+    root_dir: Path, pkg_prefix: str, *, skip: Collection[str] = ()
+) -> None:
+    """Import every module below a folder. ``skip`` names direct subfolders."""
+    modules = []
+    # The file scan also finds modules in folders without an __init__.py.
     for py in sorted(root_dir.rglob("*.py")):
         if py.name in {"plugin_system.py", "__init__.py"}:
             continue
-        rel = py.relative_to(root_dir).with_suffix("")
-        parts = [pkg_prefix] + list(rel.parts)
-        modname = ".".join(parts)
-        try:
-            importlib.import_module(modname)
-            seen_modules.add(modname)
-        except Exception as e:
-            # Surface import problems loudly so you can spot why a tree didn't load
-            logger.warning(
-                "Skipping import of %s due to error: %s", modname, e, exc_info=True
-            )
+        parts = py.relative_to(root_dir).with_suffix("").parts
+        if parts[0] not in skip:
+            modules.append(".".join((pkg_prefix, *parts)))
 
-    # 2) pkgutil walk (dup-safe; skips modules already imported in step 1)
-    for _, module_name, _ in pkgutil.walk_packages(
-        [str(root_dir)], prefix=f"{pkg_prefix}."
-    ):
-        if module_name in seen_modules or module_name == f"{pkg_prefix}.plugin_system":
-            continue
-        try:
-            importlib.import_module(module_name)
-            seen_modules.add(module_name)
-        except Exception as e:
-            logger.warning(
-                "Skipping pkgutil import of %s due to error: %s",
-                module_name,
-                e,
-                exc_info=True,
-            )
-
-
-def _require_importable_flax() -> None:
-    """Stop with one clear message when the installed JAX and Flax do not fit.
-
-    The plugins need Flax NNX even for models that do not use it. Without this
-    check, every plugin logs its own failure and the export ends in an unrelated
-    ``AttributeError``.
-    """
-    try:
-        import flax.nnx  # noqa: F401
-    except ImportError as exc:
-        versions = []
-        for package in ("jax", "flax"):
+    # A second attempt helps modules that depend on one further down the list.
+    for attempt in ("first", "second"):
+        failed = []
+        for module in modules:
             try:
-                versions.append(f"{package} {version(package)}")
-            except PackageNotFoundError:
-                versions.append(f"{package} (not installed)")
-        raise ImportError(
-            "jax2onnx cannot import Flax NNX with the installed "
-            f"{' and '.join(versions)}: {exc}\n"
-            "Flax up to 0.12.12 does not work with JAX 0.12.2. To repair the "
-            "environment, run:\n"
-            '    pip install --upgrade jax2onnx "jax<0.12.2"'
-        ) from exc
+                importlib.import_module(module)
+            except Exception as exc:
+                failed.append(module)
+                # Surface import problems loudly so you can spot why a tree
+                # didn't load.
+                logger.warning(
+                    "Skipping import of %s due to error in the %s attempt: %s",
+                    module,
+                    attempt,
+                    exc,
+                    exc_info=True,
+                )
+        modules = failed
+
+
+def import_conversion_plugins() -> None:
+    """Import the plugins that an export can need.
+
+    These are the plugins for JAX and for the installed libraries. The examples
+    are material for tests and documentation, so exports do not load them.
+    """
+    global _conversion_plugins_imported
+    if _conversion_plugins_imported:
+        return
+    _import_tree(
+        _PLUGINS_DIR,
+        "jax2onnx.plugins",
+        skip={"examples", *(x for x in OPTIONAL_LIBRARIES if not is_usable(x))},
+    )
+    _conversion_plugins_imported = True
 
 
 def import_all_plugins() -> None:
-    """
-    Recursively import every Python module under BOTH
-      - jax2onnx/plugins   (preferred)
-    so all plugins and examples self-register (no hard-coded lists).
-    """
+    """Import every plugin and every example, so that all of them register."""
     global _already_imported_plugins
     if _already_imported_plugins:
         return
-    _require_importable_flax()
-
-    # Preferred tree
-    plugins_dir = Path(os.path.dirname(__file__))  # .../jax2onnx/plugins
-    _import_tree(plugins_dir, "jax2onnx.plugins")
-
-    # mark as done (avoid duplicate imports/runs)
+    import_conversion_plugins()
+    _import_tree(_PLUGINS_DIR / "examples", "jax2onnx.plugins.examples")
     _already_imported_plugins = True

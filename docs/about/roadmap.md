@@ -45,7 +45,31 @@ inspect how it works and upgrade without surprises.
 
 ## Upcoming Version
 
-### **jax2onnx 0.21.1**
+### **jax2onnx 0.22.0**
+
+#### Linear algebra for matrices of any size
+
+[@yutomi7a](https://github.com/yutomi7a) described these gaps in the
+[design notes of jaxodide](https://github.com/yutomi7a/jaxodide)
+([#352](https://github.com/enpasos/jax2onnx/issues/352)).
+
+* **`jnp.linalg.inv`, `solve` and `slogdet` export for every static size.** They
+  failed above 2 × 2. Functions built on them now work too, for example
+  `jnp.linalg.tensorinv` and `jax.scipy.stats.multivariate_normal.logpdf`.
+* **So do `jnp.linalg.svd`, `svdvals`, `eigh`, `eigvalsh` and `qr`.** Before,
+  `eigh` stopped at 2 × 2, `svd` returned vectors only for 1 × 1, `svdvals` needed
+  a side of at most 2, and `qr` did not accept batches. `jnp.linalg.pinv`,
+  `lstsq`, `matrix_rank` and `cond` export too. Singular vectors and eigenvectors
+  can have
+  [other signs than in JAX](../user_guide/known_limitations.md#linear-algebra).
+* **The graph no longer grows with the matrix.** All of these functions work in a
+  `Loop`. A 20 × 20 Cholesky factorization had 9,426 nodes. It now has 61, like
+  one of any other size. They accept several batch axes and symbolic batch sizes.
+* **`jnp.linalg.cholesky` returns only NaN for a matrix that is not positive
+  definite,** as JAX does. Some entries were numbers before.
+* **`lax.switch` with more than two branches and `lax.platform_dependent`
+  export.** Both failed. The export takes the branch for CPUs, or else the
+  default branch.
 
 #### Integer shifts
 
@@ -57,11 +81,9 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   for unsigned types, so ONNX Runtime refused to load the model with
   `INVALID_GRAPH`. The operands are now reinterpreted as the unsigned type
   of the same width and the result is cast back. Negative shift amounts and
-  amounts of at least the bit width give zero, as in JAX, from ONNX Runtime
-  1.27. [Earlier versions](dependencies.md#onnx-runtime-kernel-gaps) return
-  other values for such amounts. 16-bit shifts in both directions, including
-  `lax.shift_left` on uint16, use uint32 so that they load on ONNX Runtime
-  1.31.
+  amounts of at least the bit width give zero, as in JAX. 16-bit shifts in
+  both directions, including `lax.shift_left` on uint16, use uint32 so that
+  they load on ONNX Runtime 1.31.
 * **Arithmetic right shifts match JAX for every amount and type.**
   `lax.shift_right_arithmetic` and `jnp.right_shift` returned the operand
   unchanged for negative amounts. They now fill with the sign bit, as JAX
@@ -72,19 +94,82 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   1.32. `jnp.left_shift` on both 16-bit types, and right shifts on uint16,
   failed on versions before 1.32.
 
+#### Integer arithmetic
+
+[@yutomi7a](https://github.com/yutomi7a) found these gaps while comparing
+[jaxodide](https://github.com/yutomi7a/jaxodide) with jax2onnx
+([#352](https://github.com/enpasos/jax2onnx/issues/352)).
+
+* **Integer division gives JAX's result for every divisor.** A zero divisor
+  made ONNX Runtime report an error. The smallest integer divided by -1 ended
+  the whole process on x86 CPUs. This affected `lax.div`, `lax.rem`,
+  `jnp.floor_divide`, `jnp.remainder`, `jnp.divmod` and `jnp.fmod`. A constant
+  divisor other than 0 and -1 still exports as a single `Div`.
+* **Integer products wrap around.** `jnp.prod` and `lax.reduce_prod` stopped at
+  the largest or smallest value of the type, and did not load for uint32 and
+  uint64.
+* **More types load.** ONNX Runtime has no kernels for some operators on 16-bit,
+  unsigned or boolean data. Models with `lax.select`, `jnp.where`, `lax.max`,
+  `lax.sort`, `lax.cumsum`, `jnp.argmax` or `jax.random.permutation` could
+  therefore fail to load. The export now runs such an operator in a wider type
+  and casts the result back. Sorting uint64 is
+  [still not possible](dependencies.md#onnx-runtime-kernel-gaps).
+
 #### Other fixes
 
 * **Installation with JAX 0.12.2.** Flax up to 0.12.12 cannot be imported with
   JAX 0.12.2, which made every export fail. jax2onnx now requires an older
-  JAX, and an export without a working Flax names the cause and the fix. See [Dependencies](dependencies.md#jax-0122-does-not-work-with-flax-01212).
+  JAX. Where Flax still cannot be imported, a warning names the cause and the
+  fix, and models without Flax can be exported. See
+  [Dependencies](dependencies.md#jax-0122-does-not-work-with-flax-01212).
 * **`lax.cumlogsumexp` no longer overflows.** Entries above about 88 returned
   `inf` in float32, and entries below about -104 returned `-inf`. The export now
   sums relative to the running maximum in a `Loop`, which matches JAX but runs
   one step per entry.
+* **Division by a norm gives the results of JAX.** `x / jnp.linalg.norm(x, axis=1)`
+  exported as `LpNormalization`. For a square matrix, this node divides each row by
+  its own norm, while JAX divides each column by the norm of the row with the same
+  number. A zero vector returned 0 instead of NaN, and ONNX Runtime 1.24.1 could
+  not load the model at the default opset. The export now uses `ReduceL2` and
+  `Div`. The same applies to `x / jnp.sum(jnp.abs(x), axis=1)`.
+* **Constants close to 1 and 2 keep their value.** `(x + y) / 2.00001` was
+  exported as a division by 2, and `jnp.sum(x ** 2.00001)` as a sum of squares.
+  An `alpha` close to 1 in `nnx.elu` and an `epsilon` below 1e-8 in
+  `jax.nn.standardize` were ignored.
+* **`jnp.log(jnp.sum(jnp.exp(x)))` overflows where JAX does.** It exported as
+  `ReduceLogSumExp`, which returns finite numbers instead of infinity. Use
+  `jax.nn.logsumexp` for a result that does not overflow.
+* **Fourier transforms of real arrays export.** `jnp.fft.fft`, `ifft` and
+  `hfft` failed for real input, and so did `irfft` of the result of `rfft`.
+  Transforms of several axes work now, for example `fft2`, and so does the
+  `jnp.abs` of a spectrum. Inverse transforms in complex128 lost precision for
+  lengths that are not a power of two.
+  [@yutomi7a](https://github.com/yutomi7a) reported the missing `fft` of real
+  input ([#352](https://github.com/enpasos/jax2onnx/issues/352)).
 * **Models with 2-bit and microscaling types pass the ONNX 1.24 checker.** They
   now declare the [IR version](dependencies.md#ir-version-of-exported-models)
   that introduced `INT2`, `UINT2`, `FLOAT4E2M1` or `FLOAT8E8M0`. Other models
   keep IR version 10.
+* **A scalar combined with a one-element array declares the right shape.** For
+  `x + np.ones((1,))` with a scalar `x`, and likewise for `-`, `*`, `/`,
+  `jnp.maximum` and `jnp.minimum`, the export declared the shape `()` instead
+  of `(1,)`. The values were correct, but `onnx.checker` rejected the model
+  with `full_check=True`. [@yutomi7a](https://github.com/yutomi7a) found and
+  fixed this ([#351](https://github.com/enpasos/jax2onnx/issues/351)).
+
+#### Faster start
+
+[@yutomi7a](https://github.com/yutomi7a) reported both points in the
+[design notes of jaxodide](https://github.com/yutomi7a/jaxodide)
+([#352](https://github.com/enpasos/jax2onnx/issues/352)).
+
+* **The first export starts about eight seconds earlier.** Loading the plugins
+  built Equinox test models and compiled small JAX programs. This now happens
+  only in the tests, and an export no longer loads the examples. The first
+  export of a small function took 1.2 instead of 9.4 seconds of CPU time.
+* **Flax, Equinox and dm-pix can be missing.** An export needs only the
+  [libraries that the model uses](dependencies.md#exports-without-flax-equinox-or-dm-pix).
+  Before, a missing one led to many tracebacks and usually to a failed export.
 
 ## Current Version
 

@@ -30,9 +30,20 @@ primitive maps to ONNX. That mapping belongs in the plugin.
 
 ## Registry and Activation
 
-Plugins live under `jax2onnx/plugins/`. `import_all_plugins()` recursively
-imports that tree once per process. Imports are important: registration happens
-as a side effect of importing plugin modules.
+Plugins live under `jax2onnx/plugins/`. Registration happens as a side effect of
+importing a plugin module, once per process:
+
+- `import_conversion_plugins()` runs before an export. It imports the plugins
+  for JAX and for the libraries that can be imported. A library that a model can
+  do without has its own folder and an entry in `_optional_libraries.py`. Code
+  outside that folder must not import it; a patch target such as
+  `"flax.linen.gelu"` is skipped when the library is missing.
+- `import_all_plugins()` also imports `plugins/examples/`. Tests, documentation
+  and scripts use it.
+
+Every first export pays for what a module does while it loads. Build test models
+with `construct_and_call(...)` and write test inputs as NumPy arrays. A test
+fails if loading the plugins compiles a JAX program.
 
 There are three main registries:
 
@@ -44,7 +55,7 @@ There are three main registries:
 
 During conversion, `_activate_plugin_worlds()` does this:
 
-1. import all plugins;
+1. import the plugins that an export can need;
 2. apply registered function patches through `apply_monkey_patches()`;
 3. enter every `PrimitiveLeafPlugin.plugin_binding()` context;
 4. bind leaf-plugin abstract eval where needed;
@@ -285,6 +296,19 @@ legacy compatibility helper for callers that supply returned values.
 For optimizer work, use the
 [graph rewrite reference](advanced_topics/ir_optimizer.md#graph-rewrite-reference)
 to preserve graph outputs, metadata, and ownership through public IR mutation APIs.
+
+### Lowering through JAX Operations
+
+A primitive that a JAX formula can express needs no ONNX nodes of its own.
+`lower_decomposition(ctx, eqn, formula, **params)` in
+`plugins/jax/core/_decomposition.py` traces the formula for the operands of the
+equation and lowers it with the registered plugins. It raises an error if the
+formula returns other shapes or types than the primitive.
+
+If a formula takes one step per row or column, write the steps as
+`jax.lax.scan`. The scan exports as a `Loop`, and the number of nodes stays the
+same for every size. `plugins/jax/lax/_matrix_formulas.py` does this for matrix
+factorizations.
 
 ### Primitives Owned by Another Library
 

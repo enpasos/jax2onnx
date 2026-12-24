@@ -9,6 +9,7 @@ import jax.numpy as jnp
 from flax import linen as nn
 
 from jax2onnx._compat.jax import Primitive
+from jax2onnx.plugins._normalization_utils import RMS_NORM_ONNX_COMPONENTS
 from jax2onnx.plugins.flax.linen.group_norm import _stage_linen_norm_operands
 from jax2onnx.plugins.flax.nnx import rms_norm as nnx_rms_norm
 from jax2onnx.plugins.flax.test_utils import linen_to_nnx
@@ -38,7 +39,7 @@ def _canonicalize_axes(ndim: int, axes: Sequence[int] | int) -> tuple[int, ...]:
 @register_native_primitive(
     jaxpr_primitive="linen.rms_norm",
     jax_doc="https://flax-linen.readthedocs.io/en/latest/api_reference/flax.linen/layers.html#flax.linen.RMSNorm",
-    onnx=nnx_rms_norm.RMS_NORM_ONNX_COMPONENTS,
+    onnx=RMS_NORM_ONNX_COMPONENTS,
     since="0.11.0",
     context="primitives.linen",
     component="rms_norm",

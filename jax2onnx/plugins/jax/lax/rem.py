@@ -11,7 +11,8 @@ import onnx_ir as ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax.lax._integer_division import truncated_quotient
+from jax2onnx.plugins.jax.lax._index_utils import _builder_op
+from jax2onnx.plugins.jax.lax._integer_division import safe_divisor
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -135,16 +136,24 @@ class RemPlugin(PrimitiveLeafPlugin):
             ctx.bind_value_for_var(out_var, result)
             return
 
-        # For a zero divisor the product below is zero and leaves ``x``, as in JAX.
-        div_val, _ = truncated_quotient(
+        divisor, _ = safe_divisor(
             ctx,
             x_val,
             y_val,
             shape=out_shape,
+            x_shape=tuple(x_var.aval.shape),
             y_shape=tuple(y_var.aval.shape),
+        )
+        div_val = _builder_op(
+            ctx,
+            "Div",
+            [x_val, divisor],
             name_hint="rem_div",
+            dtype=x_dtype_enum,
+            shape=out_shape,
         )
 
+        # The original divisor belongs here: a zero leaves ``x``, as in JAX.
         mul_val = cast(
             ir.Value,
             ctx.builder.Mul(

@@ -54,7 +54,9 @@ class _Gap(NamedTuple):
 
 _COMPARISON: Final[_Gap] = _Gap(_BOOL, inputs=(0, 1), outputs=())
 _EXTREMUM: Final[_Gap] = _Gap({**_BOOL, **_SHORTS}, inputs=(), variadic_from=0)
-_REDUCED_EXTREMUM: Final[_Gap] = _Gap({**_SHORTS, **_UINT32})
+# DOUBLE holds every uint32. INT64 extrema are wrong before ONNX Runtime 1.32 if
+# two values differ only in their lower 32 bits.
+_REDUCED_EXTREMUM: Final[_Gap] = _Gap({**_SHORTS, _D.UINT32: _D.DOUBLE})
 _POSITION: Final[_Gap] = _Gap({**_BOOL, **_SHORTS, **_UINT32}, outputs=())
 
 _GAPS: Final[Mapping[str, _Gap]] = {

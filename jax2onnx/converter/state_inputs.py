@@ -21,7 +21,7 @@ import numpy as np
 import onnx_ir as ir
 
 from jax2onnx._compat.jax import Tracer
-from jax2onnx.plugins.flax._module_state import watch_callable
+from jax2onnx.plugins._module_state import watch_callable
 
 RESERVED_METADATA_PREFIX: Final[str] = "pkg.jax2onnx."
 _NAME_PATTERN: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")

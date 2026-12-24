@@ -21,7 +21,6 @@ from jax2onnx.plugins.plugin_system import (
     register_native_primitive,
     with_requested_dtype,
 )
-import jax.numpy as jnp
 
 
 @register_native_primitive(
@@ -47,9 +46,9 @@ import jax.numpy as jnp
                 pred, on_false, on_true
             ),
             "input_values": [
-                jnp.array([True, False, True], dtype=jnp.bool_),
-                jnp.array([1.0, 2.0, 3.0], dtype=jnp.float32),
-                jnp.array([4.0, 5.0, 6.0], dtype=jnp.float32),
+                np.array([True, False, True], dtype=np.bool_),
+                np.array([1.0, 2.0, 3.0], dtype=np.float32),
+                np.array([4.0, 5.0, 6.0], dtype=np.float32),
             ],
             "expected_output_shapes": [(3,)],
             "expected_output_dtypes": [with_requested_dtype()],
@@ -64,9 +63,9 @@ import jax.numpy as jnp
                 pred, on_false, on_true
             ),
             "input_values": [
-                jnp.array([[True, False], [False, True]], dtype=jnp.bool_),
-                jnp.array([[10, 20], [30, 40]], dtype=jnp.int32),
-                jnp.array([[50, 60], [70, 80]], dtype=jnp.int32),
+                np.array([[True, False], [False, True]], dtype=np.bool_),
+                np.array([[10, 20], [30, 40]], dtype=np.int32),
+                np.array([[50, 60], [70, 80]], dtype=np.int32),
             ],
             "expected_output_shapes": [(2, 2)],
             "expected_output_dtypes": [np.int32],
@@ -81,9 +80,9 @@ import jax.numpy as jnp
                 pred, on_false, on_true
             ),
             "input_values": [
-                jnp.array(True, dtype=jnp.bool_),
-                jnp.array([1.0, 2.0, 3.0], dtype=jnp.float32),
-                jnp.array([4.0, 5.0, 6.0], dtype=jnp.float32),
+                np.array(True, dtype=np.bool_),
+                np.array([1.0, 2.0, 3.0], dtype=np.float32),
+                np.array([4.0, 5.0, 6.0], dtype=np.float32),
             ],
             "expected_output_shapes": [(3,)],
             "expected_output_dtypes": [with_requested_dtype()],
@@ -98,10 +97,10 @@ import jax.numpy as jnp
                 indices, c0, c1, c2
             ),
             "input_values": [
-                jnp.array([0, 1, 2, 0], dtype=jnp.int32),
-                jnp.array([10, 11, 12, 13], dtype=jnp.float32),
-                jnp.array([20, 21, 22, 23], dtype=jnp.float32),
-                jnp.array([30, 31, 32, 33], dtype=jnp.float32),
+                np.array([0, 1, 2, 0], dtype=np.int32),
+                np.array([10, 11, 12, 13], dtype=np.float32),
+                np.array([20, 21, 22, 23], dtype=np.float32),
+                np.array([30, 31, 32, 33], dtype=np.float32),
             ],
             "expected_output_shapes": [(4,)],
             "expected_output_dtypes": [with_requested_dtype()],
@@ -116,11 +115,11 @@ import jax.numpy as jnp
                 indices, c0, c1, c2, c3
             ),
             "input_values": [
-                jnp.array([0, 1, 2, 3, 1, 0], dtype=jnp.int32),
-                jnp.array([1.0, 1.1, 1.2, 1.3, 1.4, 1.5], dtype=jnp.float32),
-                jnp.array([2.0, 2.1, 2.2, 2.3, 2.4, 2.5], dtype=jnp.float32),
-                jnp.array([3.0, 3.1, 3.2, 3.3, 3.4, 3.5], dtype=jnp.float32),
-                jnp.array([4.0, 4.1, 4.2, 4.3, 4.4, 4.5], dtype=jnp.float32),
+                np.array([0, 1, 2, 3, 1, 0], dtype=np.int32),
+                np.array([1.0, 1.1, 1.2, 1.3, 1.4, 1.5], dtype=np.float32),
+                np.array([2.0, 2.1, 2.2, 2.3, 2.4, 2.5], dtype=np.float32),
+                np.array([3.0, 3.1, 3.2, 3.3, 3.4, 3.5], dtype=np.float32),
+                np.array([4.0, 4.1, 4.2, 4.3, 4.4, 4.5], dtype=np.float32),
             ],
             "expected_output_shapes": [(6,)],
             "expected_output_dtypes": [with_requested_dtype()],

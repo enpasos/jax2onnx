@@ -13,6 +13,8 @@ from typing import Any, Final
 
 import jax
 
+from jax2onnx.plugins._optional_libraries import is_usable
+
 from .source_names import SourceNames, active_source_names
 
 # The variables of a Flax Linen module are in collections, which name no module.
@@ -47,10 +49,16 @@ def _scoped_call(original: Any, names: SourceNames) -> Callable[..., Any]:
 @functools.cache
 def _module_types() -> tuple[type, ...]:
     """Modules that do not enter a scope with their own name when called."""
-    import equinox
-    from flax import nnx
+    types: list[type] = []
+    if is_usable("flax"):
+        from flax import nnx
 
-    return (nnx.Pytree, equinox.Module)
+        types.append(nnx.Pytree)
+    if is_usable("equinox"):
+        import equinox
+
+        types.append(equinox.Module)
+    return tuple(types)
 
 
 @contextmanager

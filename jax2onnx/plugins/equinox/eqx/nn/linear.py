@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, ClassVar, Final
+from typing import Any, Callable, ClassVar
 
 import equinox as eqx
 import jax
@@ -33,16 +33,20 @@ from jax2onnx.plugins._qdq_utils import (
 )
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
+    construct_and_call,
     register_native_primitive,
+    with_prng_key,
+    with_requested_dtype,
 )
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 
 
-_eqx_linear_symbolic: Final = eqx.nn.Linear(128, 64, key=jax.random.PRNGKey(0))
-_eqx_linear_highrank: Final = eqx.nn.Linear(128, 64, key=jax.random.PRNGKey(42))
-_eqx_linear_no_bias: Final = eqx.nn.Linear(
-    128, 64, use_bias=False, key=jax.random.PRNGKey(7)
-)
+def _batched_linear(
+    *, dtype: Any, key: jax.Array, use_bias: bool = True, in_axes: int = 0
+) -> Callable[[jax.Array], jax.Array]:
+    layer = eqx.nn.Linear(128, 64, use_bias=use_bias, dtype=dtype, key=key)
+    batched: Callable[[jax.Array], jax.Array] = jax.vmap(layer, in_axes=in_axes)
+    return batched
 
 
 def _ensure_static_int(dim: int | str | None) -> int:
@@ -218,7 +222,9 @@ def _flatten_leading_dim_label(
     testcases=[
         {
             "testcase": "eqx_linear_symbolic_batch",
-            "callable": lambda x, _mod=_eqx_linear_symbolic: jax.vmap(_mod)(x),
+            "callable": construct_and_call(
+                _batched_linear, dtype=with_requested_dtype(), key=with_prng_key(0)
+            ),
             "input_shapes": [("B", 128)],
             "post_check_onnx_graph": expect_graph(
                 ["Gemm:Bx64"],
@@ -228,8 +234,11 @@ def _flatten_leading_dim_label(
         },
         {
             "testcase": "eqx_linear_vmap_last_axis",
-            "callable": lambda x, _mod=_eqx_linear_symbolic: jax.vmap(_mod, in_axes=1)(
-                x
+            "callable": construct_and_call(
+                _batched_linear,
+                dtype=with_requested_dtype(),
+                key=with_prng_key(0),
+                in_axes=1,
             ),
             "input_shapes": [(128, "B")],
             "post_check_onnx_graph": expect_graph(
@@ -240,7 +249,12 @@ def _flatten_leading_dim_label(
         },
         {
             "testcase": "eqx_linear_no_bias_symbolic_batch",
-            "callable": lambda x, _mod=_eqx_linear_no_bias: jax.vmap(_mod)(x),
+            "callable": construct_and_call(
+                _batched_linear,
+                dtype=with_requested_dtype(),
+                key=with_prng_key(7),
+                use_bias=False,
+            ),
             "input_shapes": [("B", 128)],
             "post_check_onnx_graph": expect_graph(
                 ["Gemm:Bx64"],
@@ -250,7 +264,14 @@ def _flatten_leading_dim_label(
         },
         {
             "testcase": "eqx_linear_no_bias_vector",
-            "callable": _eqx_linear_no_bias,
+            "callable": construct_and_call(
+                eqx.nn.Linear,
+                128,
+                64,
+                use_bias=False,
+                dtype=with_requested_dtype(),
+                key=with_prng_key(7),
+            ),
             "input_shapes": [(128,)],
             "post_check_onnx_graph": expect_graph(
                 ["Reshape:1x128 -> Gemm:1x64 -> Reshape:64"],
@@ -260,8 +281,10 @@ def _flatten_leading_dim_label(
         },
         {
             "testcase": "eqx_linear_high_rank",
-            "callable": lambda x, _mod=_eqx_linear_highrank: jax.vmap(jax.vmap(_mod))(
-                x
+            "callable": construct_and_call(
+                lambda dtype, key: jax.vmap(_batched_linear(dtype=dtype, key=key)),
+                dtype=with_requested_dtype(),
+                key=with_prng_key(42),
             ),
             "input_shapes": [(32, 10, 128)],
             "post_check_onnx_graph": expect_graph(
@@ -272,7 +295,13 @@ def _flatten_leading_dim_label(
         },
         {
             "testcase": "eqx_linear_vector",
-            "callable": _eqx_linear_symbolic,
+            "callable": construct_and_call(
+                eqx.nn.Linear,
+                128,
+                64,
+                dtype=with_requested_dtype(),
+                key=with_prng_key(0),
+            ),
             "input_shapes": [(128,)],
             "post_check_onnx_graph": expect_graph(
                 ["Reshape:1x128 -> Gemm:1x64 -> Reshape:64"],

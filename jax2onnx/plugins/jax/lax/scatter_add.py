@@ -129,9 +129,9 @@ from jax2onnx.plugins.plugin_system import (
                 ),
             ),
             "input_values": [
-                jnp.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype=jnp.float32),
-                jnp.array([[0]], dtype=jnp.int32),
-                jnp.array([[10.0, 20.0, 30.0]], dtype=jnp.float32),
+                np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype=np.float32),
+                np.array([[0]], dtype=np.int32),
+                np.array([[10.0, 20.0, 30.0]], dtype=np.float32),
             ],
             "post_check_onnx_graph": EG(
                 ["ScatterND:2x3"],
@@ -152,7 +152,7 @@ from jax2onnx.plugins.plugin_system import (
             ),
             "input_values": [
                 np.zeros((5, 208, 1, 1), dtype=np.float64),
-                jnp.array([4], dtype=jnp.int32),
+                np.array([4], dtype=np.int32),
                 np.ones((5, 200, 1, 1), dtype=np.float64),
             ],
             "run_only_f64_variant": True,
@@ -177,7 +177,7 @@ from jax2onnx.plugins.plugin_system import (
             ),
             "input_values": [
                 np.zeros((3, 150, 1, 1), dtype=np.float64),
-                jnp.array([7], dtype=jnp.int32),
+                np.array([7], dtype=np.int32),
                 np.ones((3, 140, 1, 1), dtype=np.float64),
             ],
             "run_only_f64_variant": True,
@@ -202,7 +202,7 @@ from jax2onnx.plugins.plugin_system import (
             ),
             "input_values": [
                 np.zeros((8, 50, 1, 1), dtype=np.float64),
-                jnp.array([2], dtype=jnp.int32),
+                np.array([2], dtype=np.int32),
                 np.ones((8, 45, 1, 1), dtype=np.float64),
             ],
             "run_only_f64_variant": True,
@@ -227,7 +227,7 @@ from jax2onnx.plugins.plugin_system import (
             ),
             "input_values": [
                 np.zeros((5, 208, 1, 1), dtype=np.float64),
-                jnp.array([0], dtype=jnp.int32),
+                np.array([0], dtype=np.int32),
                 np.ones((5, 4, 1, 1), dtype=np.float64),
             ],
             "run_only_f64_variant": True,
@@ -258,9 +258,9 @@ from jax2onnx.plugins.plugin_system import (
                 updates,
             ),
             "input_values": [
-                jnp.array(True),
+                np.array(True),
                 np.zeros((8, 50, 1, 1), dtype=np.float64),
-                jnp.array([2], dtype=jnp.int32),
+                np.array([2], dtype=np.int32),
                 np.ones((8, 45, 1, 1), dtype=np.float64),
             ],
             "run_only_f64_variant": True,

@@ -36,6 +36,7 @@ _LOWERED_AS_PAIRS: Final[frozenset[str]] = frozenset(
     broadcast_in_dim transpose fft eig gather pad reduce_window
     reduce_window_sum reduce copy copy_p name jit pjit closed_call core_call remat remat2
     checkpoint custom_jvp_call custom_vjp_call custom_vjp_call_jaxpr polynomial
+    custom_linear_solve lu cholesky triangular_solve
     """.split()
 )
 

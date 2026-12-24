@@ -10,11 +10,11 @@ from dataclasses import dataclass
 from importlib import import_module
 from typing import Any, Callable, Final, Iterator, Tuple, Union
 
-import flax.linen
 import jax
 import numpy as np
 
 from jax2onnx.converter.faithfulness import UnfaithfulExportError
+from jax2onnx.plugins._optional_libraries import is_usable
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -172,7 +172,11 @@ def _linen_scope(module: Any) -> Any:
 
 
 def _is_linen_module(target: Any) -> bool:
-    return inspect.isclass(target) and issubclass(target, flax.linen.Module)
+    if not inspect.isclass(target) or not is_usable("flax"):
+        return False
+    from flax import linen
+
+    return issubclass(target, linen.Module)
 
 
 def _is_complex(value: Any) -> bool:
@@ -234,6 +238,8 @@ def apply_patches(specs: list[PatchSpec]) -> Iterator[None]:
     applied: list[Tuple[Any, str, Any]] = []
     try:
         for s in specs:
+            if isinstance(s.target, str) and not is_usable(s.target.partition(".")[0]):
+                continue
             tgt = _resolve(s.target)
             orig = getattr(tgt, s.attr, _MISSING)
             if isinstance(s, AssignSpec):

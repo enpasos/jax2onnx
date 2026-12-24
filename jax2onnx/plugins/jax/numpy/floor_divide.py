@@ -206,6 +206,7 @@ class JnpFloorDividePlugin(PrimitiveLeafPlugin):
                 x_ready,
                 y_ready,
                 shape=tuple(out_var.aval.shape),
+                x_shape=tuple(x_var.aval.shape),
                 y_shape=tuple(y_var.aval.shape),
                 name_hint="jnp_floor_divide_div",
             )
