@@ -126,6 +126,9 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   `inf` in float32, and entries below about -104 returned `-inf`. The export now
   sums relative to the running maximum in a `Loop`, which matches JAX but runs
   one step per entry.
+* **A branch can return a value twice.** If a branch of `lax.cond` or `lax.switch`
+  returned the same array as two results, ONNX Runtime filled only one of them. The
+  other one contained whatever was in memory, without an error.
 * **A transposed matrix times a vector gives the results of JAX.** For
   `jnp.dot(a.T, v)` and `jnp.matmul(a.T, v)`, ONNX Runtime ignored the
   transposition in a session with default options and returned wrong numbers.

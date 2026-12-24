@@ -189,6 +189,8 @@ After graph outputs are bound, `IRBuilder.to_ir_model(...)` creates the
 - legalizes bfloat16 operators with `legalize_bfloat16_operators`;
 - runs nodes in types that ONNX Runtime has kernels for with
   `use_supported_types`;
+- gives each output of an `If` branch its own value with
+  `separate_branch_outputs`;
 - normalizes value shapes so symbolic dimensions are represented as
   `ir.SymbolicDim` objects where needed.
 

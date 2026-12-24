@@ -46,6 +46,7 @@ from jax2onnx.plugins.jax.random._physicalize import physicalize_closed_jaxpr
 
 from .ir_context import IRContext
 from .bfloat16_legalization import legalize_bfloat16_operators
+from .branch_outputs import separate_branch_outputs
 from .ir_versions import raise_ir_version_for_dtypes
 from .ir_optimizations import optimize_graph
 from .runtime_types import use_supported_types
@@ -448,6 +449,7 @@ def _build_and_finalize_ir_model(
     # leaving a model that the target opset rejects.
     legalize_bfloat16_operators(ir_model)
     use_supported_types(ir_model)
+    separate_branch_outputs(ir_model)
 
     try:
         _finalize_model_value_shapes(ir_model)
