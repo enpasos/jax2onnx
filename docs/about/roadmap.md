@@ -125,6 +125,13 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   `inf` in float32, and entries below about -104 returned `-inf`. The export now
   sums relative to the running maximum in a `Loop`, which matches JAX but runs
   one step per entry.
+* **Fourier transforms of real arrays export.** `jnp.fft.fft`, `ifft` and
+  `hfft` failed for real input, and so did `irfft` of the result of `rfft`.
+  Transforms of several axes work now, for example `fft2`, and so does the
+  `jnp.abs` of a spectrum. Inverse transforms in complex128 lost precision for
+  lengths that are not a power of two.
+  [@yutomi7a](https://github.com/yutomi7a) reported the missing `fft` of real
+  input ([#352](https://github.com/enpasos/jax2onnx/issues/352)).
 * **Models with 2-bit and microscaling types pass the ONNX 1.24 checker.** They
   now declare the [IR version](dependencies.md#ir-version-of-exported-models)
   that introduced `INT2`, `UINT2`, `FLOAT4E2M1` or `FLOAT8E8M0`. Other models

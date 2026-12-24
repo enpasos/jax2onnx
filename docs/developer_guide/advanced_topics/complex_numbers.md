@@ -52,13 +52,15 @@ aval to decide whether packing is required.
   - Detection logic looks at the JAX avals and value metadata. When a complex value is involved we normalise operands through `ensure_packed_real_pair`, align their base dtype (`FLOAT` ↔ `DOUBLE`) via `resolve_common_real_dtype` / `cast_real_tensor`, run the real-valued formulas, and use `pack_real_imag_pair` to rebuild the packed output.
   - Outputs inherit the packed representation and expose real metadata (`tensor(float)` / `tensor(double)` with trailing `2`).
 
-- **FFT pipeline** (`lax.fft`, `jnp.fft` for FFT/IFFT/RFFT):
-  - Complex inputs (FFT/IFFT) are packed, reshaped if needed, and lowered to ONNX `DFT` with `inverse` / `onesided` flags. Real inputs (RFFT) receive the trailing channel before invoking `DFT`.
-  - `IRFFT` currently requires explicit `fft_lengths`. The implementation reconstructs the missing half of the spectrum, flips the imaginary channel, and runs a forward packed `DFT` before gathering the real component.
-  - For `jnp.fft`, metadata-only primitives reuse the same `lax.fft` lowering
-    for canonical 1-D forms (`axis=-1`, optional length). `jnp.fft.irfft`
-    follows the same packed reconstruction path as `lax.fft` and currently needs
-    static length information.
+- **Fourier transforms** (`lax.fft` and the functions of `jnp.fft`):
+  - `FFT` and `IFFT` pass the packed pair to one ONNX `DFT`. `RFFT` adds an axis
+    of size 1 to the real input and sets `onesided`. JAX converts real input of
+    `FFT` and `IFFT` to complex numbers first.
+  - `IRFFT` mirrors the half spectrum with a `Gather` and runs an inverse `DFT`.
+  - A transform of several axes runs one `DFT` per axis.
+
+- **Absolute value** (`lax.abs`, `jnp.abs`): divides by the larger part before
+  it squares, so that large and small numbers neither overflow nor vanish.
 
 - **MatMul / Einsum family** (`jax.lax.dot_general`, `jnp.matmul`):
   - Operands are normalised via `ensure_packed_real_pair` and cast to a shared real dtype. The real/imag channels are split with `split_packed_real_imag`, the real-valued contraction (`Einsum` or `MatMul`) runs four times, and `pack_real_imag_pair` stitches the results back together.
@@ -110,8 +112,9 @@ aval to decide whether packing is required.
   add support case by case using the same packed-real recipe.
 - Complex Gather fill values currently need identical real/imaginary component
   bits. Unequal components receive an explicit unsupported diagnostic.
-- `IRFFT` needs static onesided length information. If a new frontend path hides
-  that length, add metadata/tests before claiming coverage.
+- Slicing and padding of complex arrays have no complex-aware lowering. They
+  occur when a transform of complex input gets an explicit length, for example
+  in `jnp.fft.irfft(spectrum, n=6)`.
 - Convolution transpose / deconvolution paths should reuse the same four-real
   structure if complex support is added there.
 
