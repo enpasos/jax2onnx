@@ -462,7 +462,7 @@ def test_zeta_broadcast_web_export_keeps_guard_shapes(tmp_path: Path):
     assert passed_web, web_msg
 
 
-def test_flip_sequences_web_export_expands_broadcast_index_grid(tmp_path: Path):
+def test_flip_sequences_web_export_declares_the_index_grid(tmp_path: Path):
     from flax import nnx
 
     def flip_sequences(x, lengths):
@@ -496,10 +496,8 @@ def test_flip_sequences_web_export_expands_broadcast_index_grid(tmp_path: Path):
         if node.op_type == "Reshape" and node.input[0] == arange_output
     )
     assert _shape_dims(loaded, arange_reshape.output[0]) == (1, 5)
-    assert any(
-        node.op_type == "Expand" and node.input[0] == arange_reshape.output[0]
-        for node in loaded.graph.node
-    )
+    # The checker compares each declared shape with the one it infers.
+    onnx.checker.check_model(loaded, full_check=True)
 
     xs = [
         np.linspace(-0.5, 0.5, 2 * 5 * 3, dtype=np.float32).reshape(2, 5, 3),

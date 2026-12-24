@@ -56,12 +56,15 @@ inspect how it works and upgrade without surprises.
 * **`jnp.linalg.inv`, `solve` and `slogdet` export for every static size.** They
   failed above 2 × 2. Functions built on them now work too, for example
   `jnp.linalg.tensorinv` and `jax.scipy.stats.multivariate_normal.logpdf`.
-* **The graph no longer grows with the matrix.** LU and Cholesky factorizations
-  and triangular systems take one `Loop` step per column. A 20 × 20 Cholesky
-  factorization had 9,426 nodes. It now has 66, like one of any other size.
-  All of them accept several batch axes and symbolic batch sizes. See
-  [Linear Algebra](../user_guide/known_limitations.md#linear-algebra) for the
-  decompositions that still have limits.
+* **So do `jnp.linalg.svd`, `svdvals`, `eigh`, `eigvalsh` and `qr`.** Before,
+  `eigh` stopped at 2 × 2, `svd` returned vectors only for 1 × 1, `svdvals` needed
+  a side of at most 2, and `qr` did not accept batches. `jnp.linalg.pinv`,
+  `lstsq`, `matrix_rank` and `cond` export too. Singular vectors and eigenvectors
+  can have
+  [other signs than in JAX](../user_guide/known_limitations.md#linear-algebra).
+* **The graph no longer grows with the matrix.** All of these functions work in a
+  `Loop`. A 20 × 20 Cholesky factorization had 9,426 nodes. It now has 61, like
+  one of any other size. They accept several batch axes and symbolic batch sizes.
 * **`jnp.linalg.cholesky` returns only NaN for a matrix that is not positive
   definite,** as JAX does. Some entries were numbers before.
 * **`lax.switch` with more than two branches and `lax.platform_dependent`
@@ -156,8 +159,8 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   `x + np.ones((1,))` with a scalar `x`, and likewise for `-`, `*`, `/`,
   `jnp.maximum` and `jnp.minimum`, the export declared the shape `()` instead
   of `(1,)`. The values were correct, but `onnx.checker` rejected the model
-  with `full_check=True`. See
-  [#351](https://github.com/enpasos/jax2onnx/issues/351).
+  with `full_check=True`. [@yutomi7a](https://github.com/yutomi7a) found and
+  fixed this ([#351](https://github.com/enpasos/jax2onnx/issues/351)).
 
 #### Faster start
 
