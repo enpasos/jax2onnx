@@ -136,6 +136,12 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   now declare the [IR version](dependencies.md#ir-version-of-exported-models)
   that introduced `INT2`, `UINT2`, `FLOAT4E2M1` or `FLOAT8E8M0`. Other models
   keep IR version 10.
+* **A scalar combined with a one-element array declares the right shape.** For
+  `x + np.ones((1,))` with a scalar `x`, and likewise for `-`, `*`, `/`,
+  `jnp.maximum` and `jnp.minimum`, the export declared the shape `()` instead
+  of `(1,)`. The values were correct, but `onnx.checker` rejected the model
+  with `full_check=True`. See
+  [#351](https://github.com/enpasos/jax2onnx/issues/351).
 
 #### Faster start
 
