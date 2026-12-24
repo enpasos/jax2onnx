@@ -154,6 +154,20 @@ def test_batches(function: Callable[..., Any], n: int) -> None:
             np.testing.assert_allclose(got, want, **_TOLERANCE)
 
 
+@pytest.mark.parametrize("lower", [False, True], ids=["upper", "lower"])
+def test_symbolic_matrix_sizes(lower: bool) -> None:
+    def factor_and_solve(a: jax.Array, b: jax.Array) -> tuple[jax.Array, jax.Array]:
+        factor = jnp.linalg.cholesky(a, upper=not lower)
+        return factor, jsl.solve_triangular(factor, b, lower=lower)
+
+    model = to_onnx(factor_and_solve, [("N", "N"), ("N", 2)])
+    for size in (1, 2, 7):
+        a, b = _positive(size), _random(size, 2)
+        wanted = factor_and_solve(jnp.asarray(a), jnp.asarray(b))
+        for got, want in zip(run_onnx(model, [a, b]), wanted, strict=True):
+            np.testing.assert_allclose(got, want, **_TOLERANCE)
+
+
 @pytest.mark.parametrize(
     "function",
     [
@@ -208,6 +222,19 @@ def test_cholesky_of_a_matrix_that_is_not_positive_definite() -> None:
     batch = _positive(3, 2)
     batch[1, 1, 1] = -1
     assert_matches_jax(lambda a: jax.lax.linalg.cholesky(a), batch, **_TOLERANCE)
+
+
+@pytest.mark.parametrize("position", [(2, 1), (3, 3), (0, 3)])
+@pytest.mark.parametrize("value", [np.nan, np.inf])
+def test_a_matrix_with_nan_or_infinity(value: float, position: tuple[int, int]) -> None:
+    matrix = _matrix(4)
+    matrix[position] = value
+    for function in (
+        lambda a: jnp.linalg.inv(a),
+        lambda a: jnp.linalg.solve(a, jnp.arange(4.0)),
+        lambda a: jnp.linalg.slogdet(a)[1],
+    ):
+        assert_matches_jax(function, matrix, **_TOLERANCE)
 
 
 @pytest.mark.parametrize(

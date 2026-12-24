@@ -60,22 +60,23 @@ per group raise `NotImplementedError` and need a static batch size.
 ## Linear Algebra
 
 These functions export real matrices of any static size, with any number of
-batch axes: `jnp.linalg.inv`, `solve`, `slogdet` and `cholesky`, and
-`lu_factor`, `cho_factor` and `solve_triangular` of `jax.scipy.linalg`. Batch
-sizes can be symbolic. The model takes one `Loop` step per column, so the number
-of nodes does not depend on the matrix. Complex matrices raise
-`NotImplementedError`.
+batch axes:
 
-Other decompositions have limits:
+- `jnp.linalg.inv`, `solve`, `slogdet`, `cholesky`, `qr`, `svd` and `eigh`
+- functions built on them, such as `jnp.linalg.pinv`, `lstsq`, `cond` and
+  `matrix_rank`
+- `lu_factor`, `cho_factor` and `solve_triangular` of `jax.scipy.linalg`
 
-| Function | What can be exported |
+Batch sizes can be symbolic. The size of the matrix itself can be symbolic only for
+`cholesky` and `solve_triangular`. The others raise `NotImplementedError`. The model
+works on the matrix in a `Loop`, so the number of nodes does not depend on the size.
+
+| Function | What to expect |
 | --- | --- |
-| `jnp.linalg.svd` | 1 × 1 matrices, and the singular values alone if one side has length 2 |
-| `jnp.linalg.eigh` | Matrices up to 2 × 2. Eigenvectors can have the opposite sign |
-| `jnp.linalg.eig` | 1 × 1 matrices, and the eigenvalues alone for 2 × 2 |
-| `jnp.linalg.qr` | One matrix of any static size, with a number of nodes that grows with the matrix |
-
-`jnp.linalg.pinv`, `lstsq`, `cond` and `matrix_rank` need `svd`.
+| `jnp.linalg.svd`, `eigh` | Singular vectors and eigenvectors can have the opposite sign to those of JAX. For equal singular values or eigenvalues, any basis of the same space is possible. The values and products such as `u @ jnp.diag(s) @ vt` agree with JAX. |
+| `jnp.linalg.eig` | Exports 1 × 1 matrices, and the eigenvalues alone for 2 × 2 |
+| `jax.scipy.linalg.qr` | `pivoting=True` raises `NotImplementedError` |
+| All of them | Complex matrices raise `NotImplementedError` |
 
 ## Inference Behavior
 
