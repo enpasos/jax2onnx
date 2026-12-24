@@ -60,3 +60,35 @@ def test_the_batch_can_be_symbolic() -> None:
 )
 def test_derivatives_of_linear_systems_match_jax(loss: Callable[..., Any]) -> None:
     assert_matches_jax(jax.grad(loss), _MATRIX, **_TOLERANCE)
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64", "complex64", "complex128"])
+def test_eigenvalues_of_general_matrices(dtype: str) -> None:
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(20, 2, 2))
+    if dtype.startswith("complex"):
+        x = x + 1j * rng.normal(size=x.shape)
+    x[0], x[1] = [[0, -1], [2, 0.5]], [[2, 1], [1, 3]]
+    x[2, 0, 1] = x[3, 1, 0] = 0
+    x[4] = np.eye(2)
+    with jax.enable_x64(dtype in ("float64", "complex128")):
+        assert_matches_jax(lambda x: jnp.linalg.eigvals(x), x.astype(dtype))
+        assert_matches_jax(lambda x: jnp.linalg.eig(x), x[:, :1, :1].astype(dtype))
+
+
+def test_determinant_of_integers() -> None:
+    matrix = np.asarray([[1, 2], [3, 4]], dtype=np.int32)
+    assert_matches_jax(lambda x: jnp.linalg.det(x), matrix)
+
+
+def test_schur_form_with_complex_eigenvalues() -> None:
+    matrix = np.asarray([[0, 3, 3], [0, 1, 2], [2, 0, 1]], dtype=np.float32)
+    assert_matches_jax(
+        lambda t, z: jax.scipy.linalg.rsf2csf(t, z), *jax.scipy.linalg.schur(matrix)
+    )
+
+
+def test_complex_ranges() -> None:
+    x = np.ones(3, dtype=np.float32)
+    assert_matches_jax(lambda x: jnp.arange(3, dtype=jnp.complex64) * x, x)
+    assert_matches_jax(lambda x: jax.scipy.fft.dctn(x[None]), x)

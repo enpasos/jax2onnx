@@ -144,7 +144,9 @@ class JnpLinalgDetPlugin(PrimitiveLeafPlugin):
                     or int(shape[-1]) != int(shape[-2])
                 ):
                     return orig(a)
-                return cls._PRIM.bind(jnp.asarray(a))
+                # JAX computes the determinant of integers with floats.
+                dtype = jax.eval_shape(orig, a).dtype
+                return cls._PRIM.bind(jnp.asarray(a, dtype))
 
             return _patched
 

@@ -262,6 +262,11 @@ def _sort(
     ]
 
 
+def _iota(*, dtype: Any, shape: Sequence[int], dimension: int, **_: Any) -> jax.Array:
+    real = lax.broadcasted_iota(lax.real(jnp.zeros((), dtype)).dtype, shape, dimension)
+    return lax.complex(real, jnp.zeros_like(real))
+
+
 _FORMULAS: Final[dict[str, Callable[..., Any]]] = {
     "abs": _abs,
     "sign": _sign,
@@ -286,6 +291,7 @@ _FORMULAS: Final[dict[str, Callable[..., Any]]] = {
     "reduce_prod": _reduce_prod,
     "cumprod": _cumprod,
     "sort": _sort,
+    "iota": _iota,
 }
 
 
@@ -303,7 +309,7 @@ def _partwise(eqn: JaxprEqn, *operands: Any) -> Any:
 
 
 def _product(eqn: JaxprEqn, x: jax.Array, y: jax.Array) -> jax.Array:
-    """Compute the four products of the parts."""
+    """Compute the products of the parts. One operand can be real."""
     params = dict(eqn.params)
     if params["preferred_element_type"] is not None:
         params["preferred_element_type"] = lax.real(
@@ -313,6 +319,10 @@ def _product(eqn: JaxprEqn, x: jax.Array, y: jax.Array) -> jax.Array:
     def product(left: jax.Array, right: jax.Array) -> jax.Array:
         return bind_eqn_primitive(eqn, [left, right], params)
 
+    if not is_complex(x):
+        return lax.complex(*(product(x, part) for part in _parts(y)))
+    if not is_complex(y):
+        return lax.complex(*(product(part, y) for part in _parts(x)))
     (a, b), (c, d) = _parts(x), _parts(y)
     return lax.complex(product(a, c) - product(b, d), product(a, d) + product(b, c))
 

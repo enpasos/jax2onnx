@@ -106,7 +106,7 @@ def random_sampler(name: str) -> Callable[..., jax.Array] | None:
     from jax._src import random
 
     # JAX 0.10 turned the module into a package.
-    module = getattr(random, "core", random)
+    module = random.core if hasattr(random, "__path__") else random
     distribution = name.removeprefix("random")
     implementation = getattr(module, f"{distribution}_impl_local", None) or getattr(
         module, f"{distribution}_impl"

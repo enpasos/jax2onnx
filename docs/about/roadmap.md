@@ -107,6 +107,12 @@ inspect how it works and upgrade without surprises.
   half-changed model was returned with a warning in the log.
 * **Derivatives through `lax.cond` and `lax.switch`** can be exported.
 * **Empty arrays.** On ONNX Runtime 1.24, `jnp.all` of an empty array was false.
+* **Products of arrays with different types.** `a @ b` with a float and an integer
+  array, or with a complex and a real one, gave a model that does not load.
+* **`jnp.einsum` accepts every form of JAX.** This includes equations without `->`,
+  such as `"ij,j"`, and a given order of contractions.
+* **`jnp.linalg.eigvals` of a 2 × 2 matrix** lost the imaginary part if a real matrix
+  has complex eigenvalues.
 * **Norms of images load.** `jnp.linalg.norm(x, axis=(1, 2), keepdims=True)` of an
   array with four axes gave a file that ONNX Runtime cannot load. Norms now export as
   one `ReduceL2` or `ReduceL1`.

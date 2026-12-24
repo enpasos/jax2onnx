@@ -483,10 +483,8 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
 
         result_dtype = numpy_dtype_to_ir(out_var.aval.dtype)
         work_dtype = algorithm_dtype or result_dtype
-        if result_dtype.is_floating_point() and all(
-            np.issubdtype(dtype, np.floating) or dtype.name == "bfloat16"
-            for dtype in input_dtypes
-        ):
+        if result_dtype.is_floating_point():
+            # The operands can differ in type, for example float32 and int32.
             # With homogeneous operands, a narrower preferred result type does
             # not round the inputs before the contraction. An explicit algorithm
             # instead owns its operand and accumulation types.
@@ -494,6 +492,7 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
                 algorithm_dtype is None
                 and lhs_val.dtype == rhs_val.dtype
                 and lhs_val.dtype is not None
+                and lhs_val.dtype.is_floating_point()
                 and lhs_val.dtype.bitwidth > result_dtype.bitwidth
             ):
                 work_dtype = lhs_val.dtype
