@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Callable, ClassVar, Final
+import operator
+from typing import Any, Callable, ClassVar, Final
 
 import jax
 from jax2onnx._compat.jax import (
@@ -18,7 +19,6 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -167,7 +167,6 @@ class JnpCompressPlugin(PrimitiveLeafPlugin):
         ) -> Callable[..., jax.Array]:
             if orig is None:
                 raise RuntimeError("Original jnp.compress not found")
-            orig_impl = orig
             setattr(cls._PRIM, storage_slot, orig)
 
             def _patched(
@@ -179,67 +178,24 @@ class JnpCompressPlugin(PrimitiveLeafPlugin):
                 size: int | None = None,
                 fill_value: ArrayLike = 0,
             ) -> jax.Array:
-                # Only intercept the subset that maps directly to ONNX Compress.
-                if out is not None or size is not None or axis is None:
-                    return orig_impl(
-                        condition,
-                        a,
-                        axis=axis,
-                        out=out,
-                        size=size,
-                        fill_value=fill_value,
-                    )
-                if isinstance(fill_value, Tracer):
-                    return orig_impl(
-                        condition,
-                        a,
-                        axis=axis,
-                        out=out,
-                        size=size,
-                        fill_value=fill_value,
-                    )
+                has_operator = (
+                    out is None
+                    and size is None
+                    and not isinstance(condition, Tracer)
+                    and not isinstance(fill_value, Tracer)
+                    and np.array_equal(np.asarray(fill_value), 0)
+                )
+                if axis is None or not has_operator:
+                    raise NotImplementedError("This call has no Compress operator")
+                params: dict[str, Any] = {
+                    "axis": operator.index(axis),
+                    "cond": tuple(np.asarray(condition, np.bool_).reshape(-1).tolist()),
+                }
                 try:
-                    fill_arr = np.asarray(fill_value)
-                except Exception:
-                    return orig_impl(
-                        condition,
-                        a,
-                        axis=axis,
-                        out=out,
-                        size=size,
-                        fill_value=fill_value,
-                    )
-                if not (fill_arr.shape == () and fill_arr.item() == 0):
-                    return orig_impl(
-                        condition,
-                        a,
-                        axis=axis,
-                        out=out,
-                        size=size,
-                        fill_value=fill_value,
-                    )
-                if isinstance(condition, Tracer):
-                    return orig_impl(
-                        condition,
-                        a,
-                        axis=axis,
-                        out=out,
-                        size=size,
-                        fill_value=fill_value,
-                    )
-                try:
-                    cond_arr = np.asarray(condition, dtype=np.bool_).reshape(-1)
-                    axis_int = int(axis)
-                except Exception:
-                    return orig_impl(
-                        condition,
-                        a,
-                        axis=axis,
-                        out=out,
-                        size=size,
-                        fill_value=fill_value,
-                    )
-                return cls._PRIM.bind(a, axis=axis_int, cond=tuple(cond_arr.tolist()))
+                    return cls._PRIM.bind(a, **params)
+                except NotImplementedError:
+                    # JAX refuses a traced call that does not state its size.
+                    return _compress_impl(a, **params)
 
             return _patched
 
@@ -279,9 +235,6 @@ def _compress_impl(
         size=size,
         fill_value=0,
     )
-
-
-register_jvp_via_jax_jvp(JnpCompressPlugin._PRIM, _compress_impl)
 
 
 JnpCompressPlugin._PRIM.def_abstract_eval(JnpCompressPlugin.abstract_eval)

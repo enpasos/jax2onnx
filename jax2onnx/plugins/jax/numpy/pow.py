@@ -20,7 +20,6 @@ from numpy.typing import ArrayLike
 
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax.lax.pow import lower_pow
 from jax2onnx.plugins.jax.numpy._common import (
     abstract_eval_via_jax,
@@ -191,9 +190,6 @@ def _power_impl(x: ArrayLike, y: ArrayLike) -> ArrayLike:
     return orig(x, y)
 
 
-register_jvp_via_jax_jvp(JnpPowerPlugin._PRIM, _power_impl)
-
-
 _POW_PRIM: Final = make_jnp_primitive("jax.numpy.pow")
 
 
@@ -252,9 +248,6 @@ class JnpPowPlugin(_BaseJnpPow):
 def _pow_impl(x: ArrayLike, y: ArrayLike) -> ArrayLike:
     orig = get_orig_impl(JnpPowPlugin._PRIM, JnpPowPlugin._FUNC_NAME)
     return orig(x, y)
-
-
-register_jvp_via_jax_jvp(JnpPowPlugin._PRIM, _pow_impl)
 
 
 def _make_pow_batch_rule(prim: Primitive) -> Callable[..., Any]:

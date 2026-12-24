@@ -205,22 +205,6 @@ def _shape_tuple(v: Optional[ir.Value]) -> Optional[Tuple[int, ...]]:
     return tuple(dim if isinstance(dim, int) else -1 for dim in v.shape)
 
 
-def _shape_dims_key(
-    shape: Union[ir.Shape, Sequence[Any], None],
-) -> Optional[Tuple[str, ...]]:
-    """Return a hashable key representing the shape's dimensions."""
-    dims = _shape_dims_seq(shape)
-    if dims is None:
-        return None
-    key: List[str] = []
-    for d in dims:
-        if isinstance(d, (int, np.integer)):
-            key.append(f"int:{int(d)}")
-        else:
-            key.append(f"repr:{repr(d)}")
-    return tuple(key)
-
-
 def _value_const_ints(val: Optional[ir.Value]) -> Optional[Tuple[int, ...]]:
     if not isinstance(val, ir.Value):
         return None
@@ -1737,66 +1721,52 @@ def remove_redundant_reshape_pairs_ir(graph: ir.Graph) -> None:
     return
 
 
-def _shapes_match_exact(
-    src_dims: Optional[Tuple[object, ...]], target_dims: Tuple[int, ...]
-) -> bool:
-    if src_dims is None or len(src_dims) != len(target_dims):
-        return False
-    for src_dim, tgt_dim in zip(src_dims, target_dims):
-        val = src_dim
-        if isinstance(val, ir.SymbolicDim):
-            val = val.value
-        if not isinstance(val, (int, np.integer)):
-            return False
-        if int(val) != int(tgt_dim):
-            return False
-    return True
+def _known_shape(value: ir.Value) -> Tuple[Union[int, str], ...] | None:
+    """The shape of ``value`` if every dimension has a size or a name."""
+    if value.shape is None:
+        return None
+    dims: List[Union[int, str]] = []
+    for dim in value.shape:
+        size = dim.value if isinstance(dim, ir.SymbolicDim) else dim
+        if size is None:
+            return None
+        dims.append(size)
+    return tuple(dims)
+
+
+def _is_layout_change(node: ir.Node) -> bool:
+    """Whether ``node`` keeps the elements of its input and their order."""
+    return any(
+        _is_standard_onnx_node(node, op_type)
+        for op_type in ("Reshape", "Squeeze", "Unsqueeze")
+    )
 
 
 def remove_identity_reshapes_ir(graph: ir.Graph) -> None:
-    nodes = list(graph)
-    if not nodes:
-        return
-
-    def _value_dims(val: Optional[ir.Value]) -> Optional[Tuple[object, ...]]:
-        if val is None:
-            return None
-        return _shape_dims_seq(val.shape)
-
-    changed = True
-    while changed:
-        changed = False
-        nodes = list(graph)
-        for node in list(nodes):
-            if node.op_type != "Reshape":
-                continue
-            ins = _node_inputs(node)
-            outs = _node_outputs(node)
-            if len(ins) < 2 or not outs:
-                continue
-            data_val = ins[0]
-            shape_val = ins[1]
-            if data_val is None:
-                continue
-            target_dims = _value_const_ints(shape_val)
-            if target_dims is None or not target_dims:
-                continue
-            if any(int(dim) in (-1, 0) for dim in target_dims):
-                continue
-            src_dims = _value_dims(data_val if isinstance(data_val, ir.Value) else None)
-            if not _shapes_match_exact(src_dims, target_dims):
-                continue
-            dst_val = outs[0]
-            dst_dims = _value_dims(dst_val)
-            if dst_dims is not None and not _shapes_match_exact(dst_dims, target_dims):
-                continue
+    """Drop layout changes that lead back to a shape the elements had before."""
+    for node in list(graph):
+        if not _is_layout_change(node):
+            continue
+        result = node.outputs[0]
+        shape = _known_shape(result)
+        if shape is None and node.op_type == "Reshape":
+            target = _value_const_ints(node.inputs[1])
+            if target is not None and all(size > 0 for size in target):
+                shape = target
+        if shape is None:
+            continue
+        source = node.inputs[0]
+        while source is not None and _known_shape(source) != shape:
+            producer = producer_in_graph(graph, source)
+            if producer is None or not _is_layout_change(producer):
+                source = None
+            else:
+                source = producer.inputs[0]
+        if source is not None:
             ir.convenience.replace_all_uses_with(
-                dst_val, data_val, replace_graph_outputs=True
+                result, source, replace_graph_outputs=True
             )
             graph.remove(node, safe=True)
-            changed = True
-            break
-    return
 
 
 # ---------------- Dropout.training_mode constant inlining ----------------

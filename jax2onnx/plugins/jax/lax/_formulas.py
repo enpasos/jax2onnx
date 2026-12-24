@@ -227,6 +227,8 @@ def _in_full_precision(
 
     @functools.wraps(function)
     def wrapper(*operands: jax.Array) -> jax.Array:
+        # An axis of a primitive's operand can have the size 1 instead.
+        operands = tuple(jnp.broadcast_arrays(*operands))
         dtype = operands[0].dtype
         if dtype in (jnp.float32, jnp.float64):
             return function(*operands)

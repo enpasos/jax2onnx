@@ -16,9 +16,6 @@ import jax.numpy as jnp
 from jax2onnx.plugins.jax.lax.add import lower_add
 
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax._autodiff_utils import (
-    register_allowlisted_original_rule_forwarding,
-)
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.jax.numpy._common import (
@@ -135,13 +132,6 @@ class JnpAddPlugin(PrimitiveLeafPlugin):
 def _add_impl(*args: object, **kwargs: object) -> object:
     orig = get_orig_impl(JnpAddPlugin._PRIM, JnpAddPlugin._FUNC_NAME)
     return orig(*args, **kwargs)
-
-
-register_allowlisted_original_rule_forwarding(
-    orig_prim=jax.lax.add_p,
-    new_prim=JnpAddPlugin._PRIM,
-    forward_batching=False,
-)
 
 
 def _add_batch_rule(args: tuple[Any, ...], dims: tuple[Any, ...], **params: Any) -> Any:

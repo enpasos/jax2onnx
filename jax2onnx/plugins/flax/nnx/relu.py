@@ -1,7 +1,9 @@
 # jax2onnx/plugins/flax/nnx/relu.py
 
 from __future__ import annotations
-from typing import Final, cast
+from typing import ClassVar, Final, cast
+
+import jax
 
 from jax2onnx._compat.jax import (
     JaxprEqn,
@@ -23,32 +25,9 @@ from jax2onnx.plugins.jax.nn._builder_utils import (
 )
 
 
-# --- Define a JAX Primitive for nnx.relu and keep a reference on flax.nnx ---
-# We do this so tracing (make_jaxpr) “sees” a primitive instead of a Python function.
-
-
-def _init_relu_prim() -> JaxPrimitive:
-    relu_prim = getattr(nnx, "relu_p", None)
-    if relu_prim is None:
-        relu_prim = JaxPrimitive("nnx.relu")
-        relu_prim.multiple_results = False
-        nnx.relu_p = relu_prim  # attach for visibility / reuse
-    return cast(JaxPrimitive, relu_prim)
-
-
-nnx_relu_p: Final[JaxPrimitive] = _init_relu_prim()
-
-
-def _relu_abstract_eval(x_aval: ShapedArray) -> ShapedArray:
-    # ReLU preserves shape & dtype
-    return ShapedArray(x_aval.shape, x_aval.dtype)
-
-
-# Idempotent abstract eval registration
-try:
-    nnx_relu_p.def_abstract_eval(_relu_abstract_eval)
-except Exception:
-    pass
+nnx_relu_p: Final[JaxPrimitive] = JaxPrimitive("nnx.relu")
+nnx_relu_p.def_impl(lambda x: jax.nn.relu(x))
+nnx_relu_p.def_abstract_eval(lambda x: ShapedArray(x.shape, x.dtype))
 
 
 @register_native_primitive(
@@ -86,6 +65,8 @@ class ReluPlugin(PrimitiveLeafPlugin):
     """
     plugins IR converter for flax.nnx.relu → ONNX Relu.
     """
+
+    _PRIM: ClassVar[JaxPrimitive] = nnx_relu_p
 
     # ---------------- lowering (IR) ----------------
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:

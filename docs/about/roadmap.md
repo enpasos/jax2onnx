@@ -89,6 +89,8 @@ inspect how it works and upgrade without surprises.
 * **Indexing outside an array follows JAX.** This covers clipping and filling,
   negative positions, `dynamic_slice`, `dynamic_update_slice` and `x.at[...]`.
   `x.at[...].apply(f)` wrote zeros.
+* **`lax.gather` accepts every layout.** `jnp.searchsorted`, `jnp.interp` and
+  `jnp.digitize` in a jitted function under `jax.vmap` failed for this reason.
 * **Special functions agree with JAX.** `gammainc`, `betainc`, `erf_inv`,
   `digamma`, `lgamma`, `zeta`, `tan` and others were inaccurate or wrong for part of
   their range.
@@ -105,7 +107,17 @@ inspect how it works and upgrade without surprises.
   schemas of the target opset. The error explains what is missing.
 * **An internal error stops the export.** If a graph optimization failed, the
   half-changed model was returned with a warning in the log.
-* **Derivatives through `lax.cond` and `lax.switch`** can be exported.
+* **Branches can return a value twice.** If a branch of `lax.cond` or `lax.switch`
+  returned the same array as two results, ONNX Runtime filled only one of them. The
+  other one contained whatever was in memory, without an error.
+* **Derivatives inside the model match JAX.** The export of `jax.grad` failed for
+  max pooling, `jnp.reshape(x, (n, -1))`, the parameters of a dense layer, and
+  branches. The derivative of `jnp.power(x, 2.0)` in `jax.vmap` and second
+  derivatives of `jnp.prod` could be wrong.
+* **`jax.grad` and `jax.vmap` reach into `jax.jit`, `lax.scan`, `lax.cond` and
+  `jax.checkpoint`.** Before, most Flax layers failed there with "Batching rule not
+  implemented" or "Differentiation rule not implemented".
+* **`nnx.Einsum`** accepts a bias on any axis and computes in its `dtype`.
 * **Empty arrays.** On ONNX Runtime 1.24, `jnp.all` of an empty array was false.
 * **Products of arrays with different types.** `a @ b` with a float and an integer
   array, or with a complex and a real one, gave a model that does not load.
@@ -146,7 +158,8 @@ when it happens. It computes what JAX computes at that moment.
   `jax.named_scope` and `checkpoint_name`. They are unique in each graph.
 * **Inputs and outputs can be pytrees.** Every array gets a name such as
   `state.norm.mean`.
-* **Simpler graphs.** Unused nodes, needless casts and transposes are gone. If the
+* **Simpler graphs.** Unused nodes, needless casts and transposes are gone. Reading
+  `x[:, positions]` is one `Gather` without a `Transpose`. If the
   predicate of `lax.cond` is known at export, the graph contains only that branch.
 * **Repeatable exports.** Exporting a model twice gives the same graph.
 * **Errors name the source line** of the operation that cannot be exported.

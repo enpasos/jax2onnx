@@ -18,6 +18,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from jax2onnx._compat.jax import Primitive
 from jax2onnx.plugins.jax.lax._reducers import fold
 
 # Larger index tables are computed by the model instead of being stored in it.
@@ -75,39 +76,90 @@ def window_sum(
     return x
 
 
-def fold_windows(
-    *values: jax.Array,
-    reducer: Callable[..., Sequence[jax.Array]],
+def _all_windows(
+    x: jax.Array,
+    fill: Any,
+    *,
     window_dimensions: Sequence[int],
     window_strides: Sequence[int],
     padding: Sequence[tuple[int, int]],
     base_dilation: Sequence[int],
     window_dilation: Sequence[int],
+) -> jax.Array:
+    """The elements of each window, along a new first axis."""
+    x = x[None]
+    for axis, window in enumerate(window_dimensions):
+        geometry = (window_strides[axis], *padding[axis], base_dilation[axis])
+        if window == 1 and geometry == (1, 0, 0, 1):
+            continue
+        windows = _windows(
+            x,
+            axis + 1,
+            window=window,
+            stride=window_strides[axis],
+            padding=padding[axis],
+            base_dilation=base_dilation[axis],
+            window_dilation=window_dilation[axis],
+            fill=fill,
+        )
+        windows = jnp.moveaxis(windows, axis + 2, 1)
+        x = jnp.reshape(windows, (x.shape[0] * window, *windows.shape[2:]))
+    return x
+
+
+def fold_windows(
+    *values: jax.Array, reducer: Callable[..., Sequence[jax.Array]], **geometry: Any
 ) -> tuple[jax.Array, ...]:
     """Compute ``lax.reduce_window`` with any ``reducer``.
 
     ``values`` are the operands, followed by their start values.
     """
     operands, starts = values[: len(values) // 2], values[len(values) // 2 :]
-    arrays = []
-    for x, start in zip(operands, starts, strict=True):
-        # The elements of the windows move to a new first axis.
-        x = x[None]
-        for axis, window in enumerate(window_dimensions):
-            windows = _windows(
-                x,
-                axis + 1,
-                window=window,
-                stride=window_strides[axis],
-                padding=padding[axis],
-                base_dilation=base_dilation[axis],
-                window_dilation=window_dilation[axis],
-                fill=start,
-            )
-            windows = jnp.moveaxis(windows, axis + 2, 1)
-            x = jnp.reshape(windows, (x.shape[0] * window, *windows.shape[2:]))
-        arrays.append(x)
+    arrays = [
+        _all_windows(x, start, **geometry)
+        for x, start in zip(operands, starts, strict=True)
+    ]
     return fold(arrays, starts, reducer)
+
+
+def _first_extreme(
+    operand: jax.Array, select_prim: Primitive, **geometry: Any
+) -> tuple[jax.Array, jax.Array]:
+    """The position of the extreme element in each window, and whether there is one.
+
+    The padding is infinite. A window without a finite element has no extreme one.
+    """
+    is_maximum = select_prim is lax.ge_p
+    fill = -np.inf if is_maximum else np.inf
+    windows = _all_windows(operand, fill, **geometry)
+    position = (jnp.argmax if is_maximum else jnp.argmin)(windows, axis=0)[None]
+    return position, jnp.any(windows != fill, axis=0)
+
+
+def select_and_gather_add(
+    tangents: jax.Array, operand: jax.Array, *, select_prim: Primitive, **geometry: Any
+) -> jax.Array:
+    """The tangent of the extreme element in each window of ``operand``."""
+    position, exists = _first_extreme(operand, select_prim, **geometry)
+    windows = _all_windows(tangents, 0, **geometry)
+    selected = jnp.take_along_axis(windows, position, axis=0)[0]
+    return jnp.where(exists, selected, 0)
+
+
+def select_and_scatter_add(
+    source: jax.Array, operand: jax.Array, *, select_prim: Primitive, **geometry: Any
+) -> jax.Array:
+    """Add each element of ``source`` where its window of ``operand`` is extreme."""
+    ones = (1,) * operand.ndim
+    geometry |= {"base_dilation": ones, "window_dilation": ones}
+    position, _ = _first_extreme(operand, select_prim, **geometry)
+
+    def gather(tangents: jax.Array) -> jax.Array:
+        windows = _all_windows(tangents, 0, **geometry)
+        return jnp.take_along_axis(windows, position, axis=0)[0]
+
+    (added,) = jax.linear_transpose(gather, operand)(source)
+    return added
 
 
 def convolve(

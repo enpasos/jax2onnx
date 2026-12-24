@@ -17,7 +17,6 @@ from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.ir_utils import numpy_dtype_to_ir
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax.lax._opset_utils import builder_reduce_with_axes
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
@@ -327,6 +326,3 @@ def _logsumexp_batch_rule(
 
 
 batching.primitive_batchers[LogSumExpPlugin._PRIM] = _logsumexp_batch_rule
-
-
-register_jvp_via_jax_jvp(LogSumExpPlugin._PRIM, _logsumexp_impl)

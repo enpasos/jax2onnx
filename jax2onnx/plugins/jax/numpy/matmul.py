@@ -21,7 +21,6 @@ from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._utils import cast_value_to_dtype
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax.numpy._common import (
     get_orig_impl,
     make_jnp_primitive,
@@ -357,9 +356,6 @@ def _matmul_impl(
         preferred_element_type=preferred_element_type,
         out_sharding=out_sharding,
     )
-
-
-register_jvp_via_jax_jvp(JnpMatmulPlugin._PRIM, _matmul_impl)
 
 
 JnpMatmulPlugin._PRIM.def_abstract_eval(JnpMatmulPlugin.abstract_eval)

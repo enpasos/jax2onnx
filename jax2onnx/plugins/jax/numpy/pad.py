@@ -21,7 +21,6 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -291,9 +290,6 @@ def _pad_impl(
 ) -> jax.Array:
     orig = get_orig_impl(JnpPadPlugin._PRIM, JnpPadPlugin._FUNC_NAME)
     return orig(array, pad_width, mode="constant", constant_values=constant_value)
-
-
-register_jvp_via_jax_jvp(JnpPadPlugin._PRIM, _pad_impl)
 
 
 def _pad_batch_rule(

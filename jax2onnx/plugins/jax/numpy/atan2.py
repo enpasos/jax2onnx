@@ -17,7 +17,6 @@ import numpy as np
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax._batching_utils import broadcast_batcher_compat
 from jax2onnx.plugins.jax.lax.atan2 import Atan2Plugin as LaxAtan2Plugin
 from jax2onnx.plugins.jax.numpy._common import (
@@ -136,9 +135,6 @@ class JnpAtan2Plugin(PrimitiveLeafPlugin):
 def _atan2_impl(*args: object, **kwargs: object) -> object:
     orig = get_orig_impl(JnpAtan2Plugin._PRIM, JnpAtan2Plugin._FUNC_NAME)
     return orig(*args, **kwargs)
-
-
-register_jvp_via_jax_jvp(JnpAtan2Plugin._PRIM, _atan2_impl)
 
 
 def _atan2_batch_rule(

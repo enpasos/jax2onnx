@@ -99,7 +99,7 @@ def _eigenvalues(matrix: jax.Array) -> jax.Array:
             ),
             "input_values": [np.asarray([[2.5]], dtype=np.float32)],
             "expected_output_dtypes": [with_requested_dtype()],
-            "post_check_onnx_graph": EG(["Gather", "Concat"], no_unused_inputs=True),
+            "post_check_onnx_graph": EG(["Concat"], no_unused_inputs=True),
         },
         {
             "testcase": "eig_1x1_left_only",
@@ -110,7 +110,7 @@ def _eigenvalues(matrix: jax.Array) -> jax.Array:
             ),
             "input_values": [np.asarray([[-1.25]], dtype=np.float32)],
             "expected_output_dtypes": [with_requested_dtype(), with_requested_dtype()],
-            "post_check_onnx_graph": EG(["Gather", "Concat"], no_unused_inputs=True),
+            "post_check_onnx_graph": EG(["Concat"], no_unused_inputs=True),
         },
         {
             "testcase": "eig_1x1_right_only",
@@ -121,7 +121,7 @@ def _eigenvalues(matrix: jax.Array) -> jax.Array:
             ),
             "input_values": [np.asarray([[0.75]], dtype=np.float32)],
             "expected_output_dtypes": [with_requested_dtype(), with_requested_dtype()],
-            "post_check_onnx_graph": EG(["Gather", "Concat"], no_unused_inputs=True),
+            "post_check_onnx_graph": EG(["Concat"], no_unused_inputs=True),
         },
         {
             "testcase": "eig_1x1_full",
@@ -136,7 +136,7 @@ def _eigenvalues(matrix: jax.Array) -> jax.Array:
                 with_requested_dtype(),
                 with_requested_dtype(),
             ],
-            "post_check_onnx_graph": EG(["Gather", "Concat"], no_unused_inputs=True),
+            "post_check_onnx_graph": EG(["Concat"], no_unused_inputs=True),
         },
         {
             "testcase": "eig_2x2_values_only_real",
@@ -156,7 +156,7 @@ def _eigenvalues(matrix: jax.Array) -> jax.Array:
             ],
             "expected_output_dtypes": [with_requested_dtype()],
             "post_check_onnx_graph": EG(
-                ["Sqrt", "Sign", "Concat"], no_unused_inputs=True
+                ["Sqrt", "Where", "Concat"], no_unused_inputs=True
             ),
         },
         {
@@ -178,7 +178,7 @@ def _eigenvalues(matrix: jax.Array) -> jax.Array:
             "expected_output_dtypes": [np.float64],
             "run_only_f64_variant": True,
             "post_check_onnx_graph": EG(
-                ["Sqrt", "Sign", "Concat"], no_unused_inputs=True
+                ["Sqrt", "Where", "Concat"], no_unused_inputs=True
             ),
         },
     ],

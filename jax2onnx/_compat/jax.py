@@ -91,10 +91,6 @@ def lax_special_function(name: str) -> Callable[..., jax.Array] | None:
     return cast(Callable[..., jax.Array], implementation)
 
 
-# JAX before 0.9 writes jnp.tile with broadcasts instead of a primitive.
-tile_primitive: Primitive | None = getattr(jax.lax, "tile_p", None)
-
-
 def random_sampler(name: str) -> Callable[..., jax.Array] | None:
     """Return the JAX operations behind a sampling primitive such as ``random_gamma``.
 
@@ -543,6 +539,5 @@ __all__ = [
     "prng_impl",
     "random_sampler",
     "scan_arity",
-    "tile_primitive",
     "trace_decomposition",
 ]

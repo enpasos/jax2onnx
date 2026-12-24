@@ -18,7 +18,6 @@ from numpy.typing import ArrayLike
 from jax2onnx.converter.typing_support import NativeLoweringContext
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax._log1p_expm1 import (
     ElementwiseEmitter,
     emit_expm1,
@@ -166,4 +165,3 @@ def _log1mexp_impl(x: ArrayLike) -> ArrayLike:
 
 
 register_unary_elementwise_batch_rule(Log1mexpPlugin._PRIM)
-register_jvp_via_jax_jvp(Log1mexpPlugin._PRIM, _log1mexp_impl)

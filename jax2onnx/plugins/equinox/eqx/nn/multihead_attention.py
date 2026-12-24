@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+from functools import partial
 from typing import Any, Callable, ClassVar, cast
 
 import equinox as eqx
@@ -1718,7 +1719,11 @@ class MultiheadAttentionPlugin(PrimitiveLeafPlugin):
 
 @MultiheadAttentionPlugin._PRIM.def_impl
 def _multihead_attention_impl(*args: Any, **params: Any) -> jax.Array:
-    return _mha_forward(*args, **params)
+    forward = partial(_mha_forward, **params)
+    if args[0].ndim == 3:
+        # The batching rule binds the primitive to a batch of sequences.
+        forward = jax.vmap(forward, in_axes=(0, 0, 0, *[None] * (len(args) - 3)))
+    return forward(*args)
 
 
 def _mha_batch_rule(

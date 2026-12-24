@@ -14,7 +14,6 @@ import onnx_ir as ir
 from jax2onnx._compat.jax import (
     JaxprEqn,
     ShapedArray,
-    ad,
     batching,
 )
 
@@ -27,7 +26,6 @@ from jax2onnx.plugins._ir_shapes import (
 )
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._utils import cast_value_to_dtype
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_rule
 from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.plugins.plugin_system import (
@@ -248,30 +246,6 @@ def _take_impl(
 ) -> jax.Array:
     orig = get_orig_impl(JnpTakePlugin._PRIM, JnpTakePlugin._FUNC_NAME)
     return orig(arr, indices, axis=axis, mode=mode)
-
-
-def _take_jvp_rule(
-    primals: tuple[jax.Array, ...],
-    tangents: tuple[jax.Array, ...],
-    *,
-    axis: int | None = None,
-    mode: str | None = None,
-) -> tuple[jax.Array, jax.Array]:
-    arr, indices = primals
-    arr_dot, _indices_dot = tangents
-    arr_dot = ad.instantiate_zeros(arr_dot)
-
-    try:
-        orig = get_orig_impl(JnpTakePlugin._PRIM, JnpTakePlugin._FUNC_NAME)
-    except RuntimeError:
-        orig = jnp.take
-
-    primal_out = orig(arr, indices, axis=axis, mode=mode)
-    tangent_out = orig(arr_dot, indices, axis=axis, mode=mode)
-    return primal_out, tangent_out
-
-
-register_jvp_rule(JnpTakePlugin._PRIM, _take_jvp_rule)
 
 
 JnpTakePlugin._PRIM.def_abstract_eval(JnpTakePlugin.abstract_eval)

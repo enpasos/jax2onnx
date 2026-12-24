@@ -16,7 +16,6 @@ import numpy as np
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax.numpy._common import (
     get_orig_impl,
     jnp_binding_specs,
@@ -126,5 +125,4 @@ def _atanh_impl(x: object) -> object:
     return orig(x)
 
 
-register_jvp_via_jax_jvp(JnpAtanhPlugin._PRIM, _atanh_impl)
 register_unary_elementwise_batch_rule(JnpAtanhPlugin._PRIM)

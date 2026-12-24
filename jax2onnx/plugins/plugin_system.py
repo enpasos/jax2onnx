@@ -26,7 +26,6 @@ from typing import (
 )
 
 import jax
-from jax.dtypes import float0
 import onnx_ir as ir
 
 from jax2onnx.plugins._compile_time import (
@@ -47,7 +46,8 @@ from jax2onnx.plugins._function_calls import (
 )
 from jax2onnx.plugins._function_keys import static_value_key
 from jax2onnx.plugins.jax._autodiff_utils import (
-    backfill_missing_transpose_rules,
+    derive_missing_rules,
+    differentiate,
     register_jvp_rule,
 )
 from jax2onnx._compat.jax import (
@@ -55,7 +55,6 @@ from jax2onnx._compat.jax import (
     ClosedJaxpr,
     JaxprEqn,
     Primitive,
-    ad,
     batching,
     ensure_batching_not_mapped_attr,
 )
@@ -464,7 +463,7 @@ def _activate_full_plugin_worlds_for_body() -> Iterator[None]:
             prim = getattr(cls, "_PRIM", None)
             if isinstance(prim, Primitive):
                 leaf_prims.append(prim)
-        backfill_missing_transpose_rules(leaf_prims)
+        derive_missing_rules(leaf_prims)
         # Last, so that the scopes surround the patched calls.
         stack.enter_context(module_call_scopes())
         yield
@@ -515,7 +514,7 @@ class FunctionPlugin(PrimitivePlugin):
         self.primitive.multiple_results = True
         self.primitive.def_abstract_eval(lambda *_, call: call.results)
         self.primitive.def_impl(lambda *operands, call: list(call(*operands)))
-        register_jvp_rule(self.primitive, _differentiate_call, register_transpose=False)
+        register_jvp_rule(self.primitive, _differentiate_call)
         batching.axis_primitive_batchers[self.primitive] = self._batch_call
 
     def _batch_call(
@@ -768,25 +767,9 @@ class FunctionPlugin(PrimitivePlugin):
 
 def _differentiate_call(
     operands: Sequence[Any], tangents: Sequence[Any], *, call: FunctionCall
-) -> tuple[Sequence[Any], list[Any]]:
+) -> tuple[list[Any], list[Any]]:
     """Derivatives apply to the recorded operations, not to an ONNX function."""
-    changing = [i for i, tangent in enumerate(tangents) if type(tangent) is not ad.Zero]
-
-    def evaluate(*values: Any) -> Sequence[Any]:
-        arguments = list(operands)
-        for index, value in zip(changing, values):
-            arguments[index] = value
-        return call(*arguments)
-
-    results, changes = jax.jvp(
-        evaluate,
-        [operands[index] for index in changing],
-        [tangents[index] for index in changing],
-    )
-    return results, [
-        ad.Zero.from_primal_value(result) if change.dtype == float0 else change
-        for result, change in zip(results, changes)
-    ]
+    return differentiate(call, operands, tangents)
 
 
 # ------------------------------------------------------------------------------

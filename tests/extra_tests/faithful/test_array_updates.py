@@ -159,6 +159,22 @@ def test_scatter_operations_with_any_layout_match_jax(seed: int) -> None:
     assert_matches_jax(lambda x, updates: scatter(x, indices, updates), x, updates)
 
 
+@pytest.mark.parametrize("mode", ["clip", "drop"])
+@pytest.mark.parametrize("method", ["set", "add"])
+def test_derivative_of_an_update_outside_the_array(method: str, mode: str) -> None:
+    rows = np.array([-9, 1, 7], np.int32)
+
+    def gradients(x: jax.Array, new: jax.Array) -> Any:
+        def update(x: jax.Array, new: jax.Array) -> jax.Array:
+            return getattr(x.at[rows], method)(new, mode=mode)
+
+        result, backward = jax.vjp(update, x, new)
+        return backward(result + 1)
+
+    new = np.array([[5, 6, 7, 8]] * 3, np.float32)
+    assert_matches_jax(gradients, _X[0], new)
+
+
 @pytest.mark.parametrize("opset", [23, 24])
 @pytest.mark.parametrize("start", [-9, -1, 0, 2, 9])
 def test_dynamic_update_slice_keeps_the_window_inside(start: int, opset: int) -> None:

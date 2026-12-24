@@ -69,7 +69,7 @@ def _conv_forward(
     elif arr.ndim == num_spatial_dims + 2:
         squeeze_axis = False
     else:
-        raise ValueError(
+        raise NotImplementedError(
             f"eqx Conv expected {num_spatial_dims + 1} dims (without batch) or "
             f"{num_spatial_dims + 2} dims (with batch); got rank {arr.ndim}."
         )

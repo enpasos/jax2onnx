@@ -20,7 +20,6 @@ from jax2onnx._compat.jax import (
     ShapedArray,
     batching,
 )
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.numpy._common import make_jnp_primitive
 from jax2onnx.plugins.plugin_system import (
@@ -149,9 +148,6 @@ class JnpCumSumPlugin(PrimitiveLeafPlugin):
 @JnpCumSumPlugin._PRIM.def_impl
 def _cumsum_impl(x: jax.Array, *, axis: int, dtype: np.dtype[Any]) -> jax.Array:
     return jax.lax.cumsum(x.astype(dtype), axis=axis)
-
-
-register_jvp_via_jax_jvp(JnpCumSumPlugin._PRIM, _cumsum_impl)
 
 
 def _cumsum_batch_rule(

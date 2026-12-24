@@ -71,3 +71,10 @@ def test_function_matches_jax(name: str, dtype: Any) -> None:
         assert_matches_jax(
             function, *grid.T, rtol=units * float(precision.eps), atol=float(atol)
         )
+
+
+def test_zeta_of_a_batch_and_a_fixed_value() -> None:
+    x = np.array([[1.5, 2.0, 9.0], [3.0, 4.5, 6.0]], np.float32)
+    q = np.array([0.5], np.float32)
+    function = jax.vmap(jax.scipy.special.zeta, in_axes=(0, None))
+    assert_matches_jax(lambda x, q: function(x, q), x, q, rtol=1e-5)

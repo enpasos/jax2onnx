@@ -1,372 +1,190 @@
 # jax2onnx/plugins/jax/_autodiff_utils.py
 
+"""Derivatives and batches of the primitives that patched functions bind.
+
+JAX transforms a patched function in one of two ways:
+
+- ``jax.grad(jnp.prod)`` calls the function with values that carry a derivative.
+  The primitive has no rule for them, so the patch declines the call and JAX
+  differentiates the original function.
+- ``jax.grad(jax.jit(jnp.prod))`` records the primitive first, as ``lax.scan``,
+  ``lax.cond`` and ``jax.checkpoint`` do. The call cannot be declined any more.
+  ``derive_missing_rules`` gives each primitive rules that transform its
+  implementation, which calls the original function.
+"""
+
 from __future__ import annotations
 
-from dataclasses import dataclass
-import logging
-import os
-from typing import Any, Callable, Iterable, cast
+from collections.abc import Callable, Iterable, Sequence
+from typing import Any
 
 import jax
+import numpy as np
+from jax.dtypes import float0
 
-from jax2onnx._compat.jax import Primitive, ad, batching
-
-logger: logging.Logger = logging.getLogger("jax2onnx.plugins.autodiff")
-
-_AD_BACKFILL_DISABLE_ENV: str = "JAX2ONNX_DISABLE_AD_BACKFILL"
-_AD_DEBUG_ENV: str = "JAX2ONNX_AD_DEBUG"
-
-# Generic transpose via jax.linear_transpose is valid only for allowlisted
-# primitives where linearity assumptions hold for conversion-time traces.
-_LINEAR_TRANSPOSE_FALLBACK_ALLOWLIST: set[str] = {
-    "jax.numpy.add",
-    "jax.numpy.concatenate",
-    "jax.numpy.moveaxis",
-    "jax.numpy.reshape",
-    "jax.numpy.select",
-    "jax.numpy.split",
-    "jax.numpy.squeeze",
-    "jax.numpy.stack",
-    "jax.numpy.take",
-    "jax.numpy.tile",
-    "jax.numpy.transpose",
-    "jax.numpy.where",
-}
-
-_ORIGINAL_RULE_FORWARDING_ALLOWLIST: set[tuple[str, str]] = {
-    ("add", "jax.numpy.add"),
-    ("concatenate", "jax.numpy.concatenate"),
-    ("reshape", "jax.numpy.reshape"),
-    ("split", "jax.numpy.split"),
-    ("squeeze", "jax.numpy.squeeze"),
-    ("tile", "jax.numpy.tile"),
-    ("transpose", "jax.numpy.moveaxis"),
-    ("transpose", "jax.numpy.transpose"),
-}
-
-# Known non-1:1 mappings that are intentionally blocked from original-rule
-# forwarding until converter/runtime semantics are proven compatible.
-_ORIGINAL_RULE_FORWARDING_BLOCKLIST: set[tuple[str, str]] = {
-    ("concatenate", "jax.numpy.stack"),
-    ("gather", "jax.numpy.take"),
-    ("select_n", "jax.numpy.select"),
-    ("select_n", "jax.numpy.where"),
-}
+from jax2onnx._compat.jax import NOT_MAPPED, Primitive, ad, batching
+from jax2onnx.plugins._patching import inside_a_patch
 
 
-def _validate_forwarding_policy_sets() -> None:
-    overlap = _ORIGINAL_RULE_FORWARDING_ALLOWLIST & _ORIGINAL_RULE_FORWARDING_BLOCKLIST
-    if overlap:
-        pairs = ", ".join(f"{orig}->{new}" for orig, new in sorted(overlap))
-        raise RuntimeError(
-            "Original-rule forwarding policy conflict: allowlist/blocklist overlap: "
-            f"{pairs}"
-        )
+_COMPLETE: set[Primitive] = set()
 
 
-_validate_forwarding_policy_sets()
+def differentiate(
+    function: Callable[..., Any], operands: Sequence[Any], tangents: Sequence[Any]
+) -> tuple[list[Any], list[Any]]:
+    """The results of ``function`` as a flat list, and their derivatives.
 
-
-def _env_enabled(var_name: str) -> bool:
-    value = os.environ.get(var_name, "")
-    return value.strip().lower() not in {"", "0", "false", "no"}
-
-
-def _debug(msg: str, *args: object) -> None:
-    if _env_enabled(_AD_DEBUG_ENV):
-        logger.info(msg, *args)
-
-
-@dataclass(frozen=True)
-class ADBackfillStats:
-    scanned: int = 0
-    missing_transpose: int = 0
-    installed: int = 0
-    skipped_no_impl: int = 0
-    skipped_not_allowlisted: int = 0
-    disabled: bool = False
-
-
-def get_linear_transpose_fallback_allowlist() -> frozenset[str]:
-    return frozenset(_LINEAR_TRANSPOSE_FALLBACK_ALLOWLIST)
-
-
-def get_original_rule_forwarding_allowlist() -> frozenset[tuple[str, str]]:
-    return frozenset(_ORIGINAL_RULE_FORWARDING_ALLOWLIST)
-
-
-def get_original_rule_forwarding_blocklist() -> frozenset[tuple[str, str]]:
-    return frozenset(_ORIGINAL_RULE_FORWARDING_BLOCKLIST)
-
-
-def _should_register_transpose(prim: Primitive, requested: bool | None) -> bool:
-    if requested is None:
-        return prim.name in _LINEAR_TRANSPOSE_FALLBACK_ALLOWLIST
-    return requested
-
-
-def register_original_rule_forwarding(
-    *,
-    orig_prim: Primitive,
-    new_prim: Primitive,
-    allowlist: set[tuple[str, str]],
-    override: bool = False,
-    forward_batching: bool = True,
-) -> None:
-    """Forward AD/batching rules from ``orig_prim`` to ``new_prim``.
-
-    Forwarding is explicit-only: pair must appear in ``allowlist``.
+    Only the operands that change are differentiated. A constant exponent, for
+    example, would add ``0 * log(x)``, which is NaN for a negative ``x``. Integer
+    and boolean results have no derivative.
     """
+    changing = [
+        index
+        for index, tangent in enumerate(tangents)
+        if type(tangent) is not ad.Zero and tangent.dtype != float0
+    ]
 
-    pair = (orig_prim.name, new_prim.name)
-    if pair not in allowlist:
-        raise ValueError(
-            "Original-rule forwarding denied for non-allowlisted mapping: "
-            f"{orig_prim.name} -> {new_prim.name}"
-        )
+    def evaluate(*values: Any) -> tuple[list[Any], list[Any]]:
+        arguments = list(operands)
+        for index, value in zip(changing, values, strict=True):
+            arguments[index] = value
+        results = jax.tree.leaves(function(*arguments))
+        return [result for result in results if _is_inexact(result)], [
+            None if _is_inexact(result) else result for result in results
+        ]
 
-    if orig_prim in ad.primitive_jvps and (
-        override or new_prim not in ad.primitive_jvps
-    ):
-        ad.primitive_jvps[new_prim] = ad.primitive_jvps[orig_prim]
-    if orig_prim in ad.primitive_transposes and (
-        override or new_prim not in ad.primitive_transposes
-    ):
-        ad.primitive_transposes[new_prim] = ad.primitive_transposes[orig_prim]
-    if (
-        forward_batching
-        and orig_prim in batching.primitive_batchers
-        and (override or new_prim not in batching.primitive_batchers)
-    ):
-        batching.primitive_batchers[new_prim] = batching.primitive_batchers[orig_prim]
-
-
-def register_allowlisted_original_rule_forwarding(
-    *,
-    orig_prim: Primitive,
-    new_prim: Primitive,
-    override: bool = False,
-    forward_batching: bool = True,
-) -> None:
-    register_original_rule_forwarding(
-        orig_prim=orig_prim,
-        new_prim=new_prim,
-        allowlist=_ORIGINAL_RULE_FORWARDING_ALLOWLIST,
-        override=override,
-        forward_batching=forward_batching,
+    smooth, changes, results = jax.jvp(
+        evaluate,
+        [operands[index] for index in changing],
+        [tangents[index] for index in changing],
+        has_aux=True,
     )
+    pairs = iter(zip(smooth, changes, strict=True))
+    combined = [
+        next(pairs) if result is None else (result, _no_change(result))
+        for result in results
+    ]
+    return [result for result, _ in combined], [change for _, change in combined]
 
 
-def register_transpose_via_linear_transpose(
-    prim: Primitive,
-    impl: Callable[..., Any],
-    *,
-    override: bool = False,
-) -> bool:
-    """Register a generic transpose rule via ``jax.linear_transpose``."""
-
-    if prim in ad.primitive_transposes and not override:
-        _debug(
-            "AD transpose registration skipped (existing rule kept): %s",
-            prim.name,
-        )
-        return False
-
-    def _transpose_rule(ct: Any, *args: Any, **params: Any) -> tuple[Any, ...]:
-        if isinstance(ct, ad.Zero):
-            return tuple(
-                (
-                    ad.Zero(arg.aval.to_tangent_aval())
-                    if isinstance(arg, ad.UndefinedPrimal)
-                    else None
-                )
-                for arg in args
-            )
-
-        undefined_positions = [
-            idx for idx, arg in enumerate(args) if isinstance(arg, ad.UndefinedPrimal)
-        ]
-        if not undefined_positions:
-            return tuple(None for _ in args)
-
-        primal_args = [
-            ad.zeros_like_aval(arg.aval) if isinstance(arg, ad.UndefinedPrimal) else arg
-            for arg in args
-        ]
-
-        def _wrapped(*undefined_args: Any) -> Any:
-            all_args = list(primal_args)
-            for idx, value in zip(undefined_positions, undefined_args):
-                all_args[idx] = value
-            return impl(*all_args, **params)
-
-        seed_primals = tuple(primal_args[idx] for idx in undefined_positions)
-        cotangents = jax.linear_transpose(_wrapped, *seed_primals)(ct)
-        cotangent_values = (
-            tuple(cotangents)
-            if isinstance(cotangents, tuple)
-            else tuple(cotangents) if isinstance(cotangents, list) else (cotangents,)
-        )
-
-        if len(cotangent_values) != len(undefined_positions):
-            raise RuntimeError(
-                "Transpose arity mismatch for "
-                f"{prim.name}: expected {len(undefined_positions)} cotangents, "
-                f"got {len(cotangent_values)}"
-            )
-
-        out: list[Any] = []
-        ct_idx = 0
-        for arg in args:
-            if isinstance(arg, ad.UndefinedPrimal):
-                out.append(cotangent_values[ct_idx])
-                ct_idx += 1
-            else:
-                out.append(None)
-        return tuple(out)
-
-    ad.primitive_transposes[prim] = _transpose_rule
-    _debug("AD transpose registration installed: %s", prim.name)
-    return True
+def _is_inexact(value: Any) -> bool:
+    return bool(jax.dtypes.issubdtype(jax.typeof(value).dtype, np.inexact))
 
 
-def register_fallback_jvp_rule(
-    prim: Primitive,
-    impl: Callable[..., Any],
-    *,
-    register_transpose: bool | None = None,
-    transpose_override: bool = False,
-) -> None:
-    """Register a generic fallback JVP: evaluate primal/tangent via ``impl``."""
-
-    def _jvp_rule(
-        primals: tuple[Any, ...], tangents: tuple[Any, ...], **params: Any
-    ) -> tuple[Any, Any]:
-        tangent_args = tuple(ad.instantiate_zeros(t) for t in tangents)
-        primal_out = impl(*primals, **params)
-        tangent_out = impl(*tangent_args, **params)
-        return primal_out, tangent_out
-
-    ad.primitive_jvps[prim] = _jvp_rule
-    if _should_register_transpose(prim, register_transpose):
-        register_transpose_via_linear_transpose(prim, impl, override=transpose_override)
-
-
-def register_jvp_via_jax_jvp(
-    prim: Primitive,
-    impl: Callable[..., Any],
-    *,
-    register_transpose: bool | None = None,
-    transpose_override: bool = False,
-) -> None:
-    """Register a general JVP by delegating to ``jax.jvp`` on ``impl``."""
-
-    def _jvp_rule(
-        primals: tuple[Any, ...], tangents: tuple[Any, ...], **params: Any
-    ) -> tuple[Any, Any]:
-        tangent_args = tuple(ad.instantiate_zeros(t) for t in tangents)
-
-        def _wrapped(*xs: Any) -> Any:
-            return impl(*xs, **params)
-
-        return cast(tuple[Any, Any], jax.jvp(_wrapped, primals, tangent_args))
-
-    ad.primitive_jvps[prim] = _jvp_rule
-    if _should_register_transpose(prim, register_transpose):
-        register_transpose_via_linear_transpose(prim, impl, override=transpose_override)
+def _no_change(result: Any) -> ad.Zero:
+    return ad.Zero(jax.typeof(result).to_tangent_aval())
 
 
 def register_jvp_rule(
-    prim: Primitive,
-    jvp_rule: Callable[..., tuple[Any, Any]],
-    *,
-    impl_for_transpose: Callable[..., Any] | None = None,
-    register_transpose: bool | None = None,
-    transpose_override: bool = False,
+    primitive: Primitive,
+    rule: Callable[..., tuple[Sequence[Any], Sequence[Any]]],
 ) -> None:
-    """Register an explicit JVP rule, optionally adding transpose fallback."""
+    """Register a rule for a primitive whose calls are not declined."""
 
-    ad.primitive_jvps[prim] = jvp_rule
-    if not _should_register_transpose(prim, register_transpose):
-        return
+    def outside_the_patch(*args: Any, **params: Any) -> Any:
+        token = inside_a_patch.set(False)
+        try:
+            return rule(*args, **params)
+        finally:
+            inside_a_patch.reset(token)
 
-    transpose_impl = impl_for_transpose
-    if transpose_impl is None:
-        transpose_impl = getattr(prim, "impl", None)
-    if not callable(transpose_impl):
-        raise ValueError(
-            "Cannot register transpose fallback for "
-            f"{prim.name}: impl_for_transpose missing and prim.impl is not callable"
+    ad.primitive_jvps[primitive] = outside_the_patch
+
+
+def derive_missing_rules(primitives: Iterable[Primitive]) -> None:
+    """Derive the rules that ``primitives`` lack from their implementations.
+
+    A batching rule of a plugin keeps the operator, for example ``Gemm``. The
+    derived rule takes the cases for which it raises ``NotImplementedError``.
+    """
+    for primitive in primitives:
+        if primitive in _COMPLETE:
+            continue
+        _COMPLETE.add(primitive)
+        if primitive not in ad.primitive_jvps:
+            ad.primitive_jvps[primitive] = _derivative_rule(primitive)
+        if primitive not in ad.primitive_transposes:
+            ad.primitive_transposes[primitive] = _transpose_rule(primitive)
+        batchers = batching.fancy_primitive_batchers
+        batchers[primitive] = _batching_rule(primitive, batchers.get(primitive))
+
+
+def _decline_direct_calls(primitive: Primitive) -> None:
+    if inside_a_patch.get():
+        raise NotImplementedError(f"JAX transforms the original of {primitive.name}")
+
+
+def _derivative_rule(primitive: Primitive) -> Callable[..., Any]:
+    def rule(operands: Sequence[Any], tangents: Sequence[Any], /, **params: Any) -> Any:
+        _decline_direct_calls(primitive)
+        results, changes = differentiate(
+            lambda *values: primitive.impl(*values, **params), operands, tangents
         )
-    register_transpose_via_linear_transpose(
-        prim,
-        transpose_impl,
-        override=transpose_override,
-    )
+        if primitive.multiple_results:
+            return results, changes
+        return results[0], changes[0]
+
+    return rule
 
 
-def backfill_missing_transpose_rules(
-    primitives: Iterable[Primitive],
-    *,
-    allowlist: set[str] | None = None,
-) -> ADBackfillStats:
-    """Install transpose fallbacks for primitives that already have JVP rules."""
+def _transpose_rule(primitive: Primitive) -> Callable[..., Any]:
+    def rule(cotangents: Any, /, *operands: Any, **params: Any) -> list[Any]:
+        _decline_direct_calls(primitive)
+        unknown = [
+            index
+            for index, operand in enumerate(operands)
+            if isinstance(operand, ad.UndefinedPrimal)
+        ]
 
-    if _env_enabled(_AD_BACKFILL_DISABLE_ENV):
-        _debug(
-            "AD backfill disabled by %s=1",
-            _AD_BACKFILL_DISABLE_ENV,
+        def linear(*values: Any) -> list[Any]:
+            arguments = list(operands)
+            for index, value in zip(unknown, values, strict=True):
+                arguments[index] = value
+            return list(jax.tree.leaves(primitive.impl(*arguments, **params)))
+
+        if not primitive.multiple_results:
+            cotangents = [cotangents]
+        shapes = [
+            jax.ShapeDtypeStruct(operands[index].aval.shape, operands[index].aval.dtype)
+            for index in unknown
+        ]
+        transposed: list[Any] = [None] * len(operands)
+        values = jax.linear_transpose(linear, *shapes)(
+            [ad.instantiate_zeros(cotangent) for cotangent in cotangents]
         )
-        return ADBackfillStats(disabled=True)
+        for index, value in zip(unknown, values, strict=True):
+            transposed[index] = value
+        return transposed
 
-    scanned = 0
-    missing = 0
-    installed = 0
-    skipped_no_impl = 0
-    skipped_not_allowlisted = 0
-    seen: set[int] = set()
-    active_allowlist = allowlist or _LINEAR_TRANSPOSE_FALLBACK_ALLOWLIST
+    return rule
 
-    for prim in primitives:
-        key = id(prim)
-        if key in seen:
-            continue
-        seen.add(key)
-        scanned += 1
-        if prim not in ad.primitive_jvps or prim in ad.primitive_transposes:
-            continue
-        missing += 1
-        if prim.name not in active_allowlist:
-            skipped_not_allowlisted += 1
-            _debug(
-                "AD backfill skipped (not allowlisted): %s",
-                prim.name,
+
+def _batching_rule(
+    primitive: Primitive, own_rule: Callable[..., Any] | None
+) -> Callable[..., Any]:
+    def rule(
+        axis: Any, operands: Sequence[Any], axes: Sequence[int | None], /, **params: Any
+    ) -> tuple[Any, Any]:
+        in_axes = tuple(None if a is NOT_MAPPED else a for a in axes)
+        if own_rule is not None:
+            try:
+                results, result_axes = own_rule(axis, operands, axes, **params)
+                return results, result_axes
+            except NotImplementedError:
+                pass
+        _decline_direct_calls(primitive)
+        if all(a is None for a in in_axes):
+            results = primitive.bind(*operands, **params)
+            return results, (
+                [None] * len(results) if primitive.multiple_results else None
             )
-            continue
-        impl = getattr(prim, "impl", None)
-        if not callable(impl):
-            skipped_no_impl += 1
-            _debug(
-                "AD backfill skipped (no callable impl): %s",
-                prim.name,
-            )
-            continue
-        if register_transpose_via_linear_transpose(prim, impl):
-            installed += 1
+        results = jax.vmap(
+            lambda *values: jax.tree.leaves(primitive.impl(*values, **params)),
+            in_axes=in_axes,
+            axis_size=axis.size,
+        )(*operands)
+        if primitive.multiple_results:
+            return results, [0] * len(results)
+        return results[0], 0
 
-    stats = ADBackfillStats(
-        scanned=scanned,
-        missing_transpose=missing,
-        installed=installed,
-        skipped_no_impl=skipped_no_impl,
-        skipped_not_allowlisted=skipped_not_allowlisted,
-    )
-    _debug(
-        "AD backfill summary scanned=%d missing=%d installed=%d skipped_no_impl=%d skipped_not_allowlisted=%d",
-        stats.scanned,
-        stats.missing_transpose,
-        stats.installed,
-        stats.skipped_no_impl,
-        stats.skipped_not_allowlisted,
-    )
-    return stats
+    return rule

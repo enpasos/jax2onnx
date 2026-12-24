@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from types import ModuleType
-from typing import Any, ClassVar, Final, TypeAlias, cast
+from typing import Any, ClassVar, Final, cast
 
 import jax
 import jax.numpy as jnp
@@ -25,7 +25,6 @@ from jax2onnx._compat.jax import (
     JaxprEqn,
     Primitive,
     ShapedArray,
-    batching,
 )
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.plugin_system import (
@@ -333,27 +332,3 @@ def _depth_to_space_prim_impl(inputs: ArrayLike, *, block_size: int) -> jax.Arra
 
 
 DmPixDepthToSpacePlugin._PRIM.def_abstract_eval(DmPixDepthToSpacePlugin.abstract_eval)
-
-
-BatchDim: TypeAlias = int | None
-
-
-def _depth_to_space_batch_rule(
-    batched_args: tuple[jax.Array, ...],
-    batch_dims: tuple[BatchDim, ...],
-    *,
-    block_size: int,
-) -> tuple[jax.Array, BatchDim]:
-    (inputs,), (bdim,) = batched_args, batch_dims
-    if bdim is None:
-        out = DmPixDepthToSpacePlugin._PRIM.bind(inputs, block_size=block_size)
-        return out, batching.not_mapped
-
-    moved = batching.bdim_at_front(inputs, bdim, inputs.shape[bdim])
-    out = jax.vmap(
-        lambda x: DmPixDepthToSpacePlugin._PRIM.bind(x, block_size=block_size)
-    )(moved)
-    return out, 0
-
-
-batching.primitive_batchers[DmPixDepthToSpacePlugin._PRIM] = _depth_to_space_batch_rule

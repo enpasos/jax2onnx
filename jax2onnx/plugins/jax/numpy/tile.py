@@ -13,7 +13,6 @@ from jax2onnx._compat.jax import (
     ShapedArray,
     Tracer,
     batching,
-    tile_primitive,
 )
 import jax.numpy as jnp
 import numpy as np
@@ -26,10 +25,6 @@ from jax2onnx.converter.typing_support import (
     SymbolicDimOrigin,
 )
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax._autodiff_utils import (
-    register_allowlisted_original_rule_forwarding,
-    register_jvp_via_jax_jvp,
-)
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.plugins._ir_shapes import (
@@ -578,13 +573,3 @@ def _tile_batch_rule(
 
 
 batching.primitive_batchers[JnpTilePlugin._PRIM] = _tile_batch_rule
-
-
-if tile_primitive is None:
-    register_jvp_via_jax_jvp(JnpTilePlugin._PRIM, _tile_impl)
-else:
-    register_allowlisted_original_rule_forwarding(
-        orig_prim=tile_primitive,
-        new_prim=JnpTilePlugin._PRIM,
-        forward_batching=False,
-    )

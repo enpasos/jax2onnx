@@ -19,7 +19,6 @@ from numpy.typing import ArrayLike
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.plugins.jax.numpy.diag import (
     is_static_int_shape,
@@ -236,9 +235,6 @@ def _diagonal_impl(
 ) -> jax.Array:
     orig = get_orig_impl(JnpDiagonalPlugin._PRIM, JnpDiagonalPlugin._FUNC_NAME)
     return orig(a, offset=offset, axis1=axis1, axis2=axis2)
-
-
-register_jvp_via_jax_jvp(JnpDiagonalPlugin._PRIM, _diagonal_impl)
 
 
 def _diagonal_batch_rule(

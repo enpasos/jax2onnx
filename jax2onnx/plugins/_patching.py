@@ -6,6 +6,7 @@ import functools
 import inspect
 import logging
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
 from importlib import import_module
 from typing import Any, Callable, Final, Iterator, Tuple, Union
@@ -19,6 +20,9 @@ from jax2onnx.plugins._compile_time import computes_now, original_results
 from jax2onnx.plugins._optional_libraries import is_usable
 
 logger: logging.Logger = logging.getLogger(__name__)
+
+# Whether a patched function runs, which may still decline the call.
+inside_a_patch: ContextVar[bool] = ContextVar("jax2onnx_inside_a_patch", default=False)
 
 _MISSING: Final[object] = object()
 _POSITIONAL: Final = (
@@ -265,6 +269,7 @@ def _wrap_patch(
         if translated is not None and not any(
             _is_complex(leaf) for leaf in jax.tree.leaves(translated)
         ):
+            token = inside_a_patch.set(True)
             try:
                 with nullcontext() if scope is None else scope(args[0]):
                     result = patched(*translated[0], **translated[1])
@@ -275,6 +280,8 @@ def _wrap_patch(
                 raise
             except NotImplementedError as refusal:
                 declined = refusal
+            finally:
+                inside_a_patch.reset(token)
             # The patch has no ONNX equivalent for this call. The original
             # implementation consists of simpler operations that may have one.
             logger.debug("Tracing %r as it is: %s", original, declined)

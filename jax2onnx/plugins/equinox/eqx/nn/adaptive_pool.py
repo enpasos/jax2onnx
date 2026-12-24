@@ -101,7 +101,7 @@ def _adaptive_pool_forward(
             )
         )(arr)
 
-    raise ValueError(
+    raise NotImplementedError(
         f"AdaptivePool expects rank {spatial_rank + 1} (no batch) or "
         f"{spatial_rank + 2} (batched); got {arr.ndim}."
     )
@@ -206,7 +206,7 @@ class AdaptivePoolPlugin(PrimitiveLeafPlugin):
         spatial_rank = len(target_shape)
 
         if rank not in {spatial_rank + 1, spatial_rank + 2}:
-            raise ValueError(
+            raise NotImplementedError(
                 f"AdaptivePool expected rank {spatial_rank + 1} or "
                 f"{spatial_rank + 2}; got {rank}."
             )

@@ -11,7 +11,6 @@ from jax2onnx._compat.jax import (
     JaxprEqn,
     Primitive,
     ShapedArray,
-    batching,
 )
 import jax.numpy as jnp
 import numpy as np
@@ -20,7 +19,6 @@ from numpy.typing import ArrayLike
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax.lax.dot_general import DotGeneralPlugin
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -246,12 +244,3 @@ def _scaled_dot_general_impl(
         configs=None,
         implementation=None,
     )
-
-
-dot_batch_rule: Callable[..., object] | None = batching.fancy_primitive_batchers.get(
-    jax.lax.dot_general_p
-)
-if dot_batch_rule is not None:
-    batching.fancy_primitive_batchers[ScaledDotGeneralPlugin._PRIM] = dot_batch_rule
-
-register_jvp_via_jax_jvp(ScaledDotGeneralPlugin._PRIM, _scaled_dot_general_impl)

@@ -8,6 +8,7 @@ import equinox as eqx
 import jax
 import jax.core as jax_core
 import jax.numpy as jnp
+import numpy as np
 import onnx_ir as ir
 from jax.core import ShapedArray
 from jax.extend.core import Primitive
@@ -85,12 +86,12 @@ def _max_pool_forward(
     elif arr.ndim == num_spatial + 2:
         squeeze_batch = False
     else:
-        raise ValueError(
+        raise NotImplementedError(
             f"eqx MaxPool expects rank {num_spatial + 1} (no batch) or "
             f"{num_spatial + 2} (with batch); got {arr.ndim}."
         )
 
-    init = jnp.asarray(-jnp.inf, dtype=arr.dtype)
+    init = np.asarray(-np.inf, dtype=arr.dtype)
     window_dims = (1, 1, *kernel_size)
     window_strides = (1, 1, *strides)
     pad_cfg = ((0, 0), (0, 0), *padding)

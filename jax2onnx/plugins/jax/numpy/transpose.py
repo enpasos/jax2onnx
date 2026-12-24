@@ -20,9 +20,6 @@ from jax2onnx.plugins._complex_utils import pack_for_transpose
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
-from jax2onnx.plugins.jax._autodiff_utils import (
-    register_allowlisted_original_rule_forwarding,
-)
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins.plugin_system import (
@@ -348,10 +345,3 @@ def _transpose_batch_rule(
 
 
 batching.primitive_batchers[JnpTransposePlugin._PRIM] = _transpose_batch_rule
-
-
-register_allowlisted_original_rule_forwarding(
-    orig_prim=jax.lax.transpose_p,
-    new_prim=JnpTransposePlugin._PRIM,
-    forward_batching=False,
-)

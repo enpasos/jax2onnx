@@ -6,15 +6,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import onnx
-import onnx_ir as ir
 import onnxruntime as ort  # type: ignore[import-untyped]
 import pytest
 
 from jax2onnx import to_onnx
 from tests.extra_tests.helpers.runtime import assert_matches_jax
-from jax2onnx._compat.jax import ShapedArray, Var, new_jaxpr_eqn
-from jax2onnx.converter.ir_context import IRContext
-from jax2onnx.plugins.jax.lax import gather as gather_module
 from tests.extra_tests.test_precision_control_flow import (
     _assert_exact,
     _check_native_and_ort,
@@ -133,72 +129,42 @@ def test_complex_gather_equal_components_use_exact_typed_fill(dtype):
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("fill_bits", ["negative-zero", "nan-payload"])
-def test_complex_gather_adapter_keeps_source_equation_and_fill_bits(
-    dtype, fill_bits, monkeypatch
-):
+def test_complex_gather_keeps_fill_bits(dtype, fill_bits):
     component = np.float32 if dtype is np.complex64 else np.float64
     word_dtype = np.uint32 if dtype is np.complex64 else np.uint64
     sign = 1 << (np.dtype(word_dtype).itemsize * 8 - 1)
     nan = 0x7FC12345 if dtype is np.complex64 else 0x7FF8000000001234
     word = sign if fill_bits == "negative-zero" else nan
     fill = np.asarray([word, word], word_dtype).view(dtype)[0]
-    data = np.zeros((4, 2), dtype)
-    data_var = Var(ShapedArray(data.shape, dtype))
-    indices_var = Var(ShapedArray((2, 1), np.int32))
-    out_var = Var(ShapedArray((2, 2), dtype))
     dimensions = jax.lax.GatherDimensionNumbers(
         offset_dims=(1,), collapsed_slice_dims=(0,), start_index_map=(0,)
     )
-    eqn = new_jaxpr_eqn(
-        [data_var, indices_var],
-        [out_var],
-        jax.lax.gather_p,
-        {
-            "dimension_numbers": dimensions,
-            "slice_sizes": (1, 2),
-            "mode": jax.lax.GatherScatterMode.FILL_OR_DROP,
-            "fill_value": fill,
-            "unique_indices": False,
-            "indices_are_sorted": False,
-        },
-        frozenset(),
+
+    def source(data, indices):
+        result = jax.lax.gather(
+            data,
+            indices,
+            dimensions,
+            (1, 2),
+            mode=jax.lax.GatherScatterMode.FILL_OR_DROP,
+            fill_value=fill,
+        )
+        return result.real, result.imag
+
+    with jax.enable_x64(dtype is np.complex128):
+        model = to_onnx(
+            source,
+            [jax.ShapeDtypeStruct((4, 2), dtype), jax.ShapeDtypeStruct((2, 1), "i4")],
+        )
+    session = ort.InferenceSession(
+        model.SerializeToString(), providers=["CPUExecutionProvider"]
     )
-    original_params = dict(eqn.params)
-    original_avals = data_var.aval, out_var.aval
-    ctx = IRContext(opset=23)
-    packed_data = ctx.bind_const_for_var(data_var, data)
-    ctx.bind_const_for_var(indices_var, np.asarray([[2], [0]], np.int32))
-    captured = []
-    compile_to_gir = gather_module.compile_to_gir
-
-    def capture(physical_eqn, constant_indices):
-        captured.append(physical_eqn)
-        return compile_to_gir(physical_eqn, constant_indices)
-
-    monkeypatch.setattr(gather_module, "compile_to_gir", capture)
-    gather_module.GatherPlugin().lower(ctx, eqn)
-    (physical,) = captured
-    assert physical.invars[0] is not data_var
-    assert physical.outvars[0] is not out_var
-    assert physical.invars[1] is indices_var
-    assert physical.invars[0].aval.shape == (4, 2, 2)
-    assert physical.outvars[0].aval.shape == (2, 2, 2)
-    assert physical.invars[0].aval.dtype == np.dtype(component)
-    assert physical.outvars[0].aval.dtype == np.dtype(component)
-    assert physical.params["slice_sizes"] == (1, 2, 2)
-    assert physical.params["dimension_numbers"].offset_dims == (1, 2)
-    assert physical.params["dimension_numbers"].start_index_map == (0,)
-    assert physical.params["dimension_numbers"].collapsed_slice_dims == (0,)
-    assert np.asarray(physical.params["fill_value"]).dtype == np.dtype(component)
-    assert np.asarray(physical.params["fill_value"]).tobytes() == fill.real.tobytes()
-    assert all(eqn.params[key] is value for key, value in original_params.items())
-    assert data_var.aval is original_avals[0] and out_var.aval is original_avals[1]
-    assert ctx.require_value_for_var(data_var) is packed_data
-    assert ctx.require_value_for_var(physical.invars[0]) is packed_data
-    assert packed_data.dtype == ir.DataType.from_numpy(np.dtype(component))
-    assert packed_data.shape == ir.Shape((4, 2, 2))
-    assert ctx.try_evaluate_const(data_var) is data
-    assert ctx.require_value_for_var(out_var).shape == ir.Shape((2, 2, 2))
+    names = [value.name for value in session.get_inputs()]
+    data = np.ones((4, 2, 2), component)
+    for part in session.run(None, dict(zip(names, [data, np.int32([[2], [9]])]))):
+        assert part.dtype == component
+        assert part[0].tolist() == [1, 1]
+        assert part[1].view(word_dtype).tolist() == [word, word]
 
 
 @pytest.mark.parametrize("fill", [7 + 8j, None])

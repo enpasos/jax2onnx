@@ -85,7 +85,7 @@ def _avg_pool_forward(
     elif arr.ndim == num_spatial + 2:
         squeeze_batch = False
     else:
-        raise ValueError(
+        raise NotImplementedError(
             f"eqx AvgPool expects rank {num_spatial + 1} (no batch) or "
             f"{num_spatial + 2} (with batch); got {arr.ndim}."
         )

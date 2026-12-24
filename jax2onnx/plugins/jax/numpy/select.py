@@ -14,7 +14,6 @@ from jax2onnx._compat.jax import (
     AbstractValue,
     JaxprEqn,
     ShapedArray,
-    ad,
     batching,
 )
 
@@ -24,7 +23,6 @@ from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_rule
 from jax2onnx.plugins.jax.numpy._common import (
     abstract_eval_via_jax,
     get_orig_impl,
@@ -290,35 +288,6 @@ def _select_impl(
     default = operands[-1]
     orig = get_orig_impl(JnpSelectPlugin._PRIM, JnpSelectPlugin._FUNC_NAME)
     return orig(list(condlist), list(choicelist), default=default)
-
-
-def _select_jvp_rule(
-    primals: tuple[jax.Array, ...],
-    tangents: tuple[jax.Array, ...],
-    *,
-    num_conds: int,
-    num_choices: int,
-) -> tuple[jax.Array, jax.Array]:
-    conds = primals[:num_conds]
-    choices = primals[num_conds : num_conds + num_choices]
-    default = primals[-1]
-
-    choice_tangents = tuple(
-        ad.instantiate_zeros(t) for t in tangents[num_conds : num_conds + num_choices]
-    )
-    default_tangent = ad.instantiate_zeros(tangents[-1])
-
-    try:
-        orig = get_orig_impl(JnpSelectPlugin._PRIM, JnpSelectPlugin._FUNC_NAME)
-    except RuntimeError:
-        orig = jnp.select
-
-    primal_out = orig(list(conds), list(choices), default=default)
-    tangent_out = orig(list(conds), list(choice_tangents), default=default_tangent)
-    return primal_out, tangent_out
-
-
-register_jvp_rule(JnpSelectPlugin._PRIM, _select_jvp_rule)
 
 
 JnpSelectPlugin._PRIM.def_abstract_eval(JnpSelectPlugin.abstract_eval)

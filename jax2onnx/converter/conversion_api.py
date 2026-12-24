@@ -37,7 +37,7 @@ from jax2onnx.plugins.plugin_system import (
     import_conversion_plugins,
     leaf_plugin_classes,
 )
-from jax2onnx.plugins.jax._autodiff_utils import backfill_missing_transpose_rules
+from jax2onnx.plugins.jax._autodiff_utils import derive_missing_rules
 from jax2onnx.plugins._ir_shapes import _as_ir_dim_label
 from jax2onnx.plugins._runtime_flags import runtime_flag_scope
 from jax2onnx.plugins._module_state import trace_module_state
@@ -45,6 +45,7 @@ from jax2onnx.plugins._function_calls import drop_unused_state
 from jax2onnx.plugins.jax.random._physicalize import physicalize_closed_jaxpr
 
 from .ir_context import IRContext
+from .branch_outputs import separate_branch_outputs
 from .bfloat16_legalization import legalize_bfloat16_operators
 from .unsupported_fusions import avoid_unsupported_fusions
 from .runtime_types import use_supported_types
@@ -315,6 +316,7 @@ def _build_and_finalize_ir_model(
     use_supported_types(ir_model)
     compare_int64_exactly(ir_model)
     avoid_unsupported_fusions(ir_model)
+    separate_branch_outputs(ir_model)
 
     _finalize_model_value_shapes(ir_model)
     raise_ir_version_for_dtypes(ir_model)
@@ -335,7 +337,7 @@ def _activate_plugin_worlds() -> Iterator[None]:
             prim = getattr(plugin_class, "_PRIM", None)
             if isinstance(prim, jcore_ext.Primitive):
                 leaf_prims.append(prim)
-        backfill_missing_transpose_rules(leaf_prims)
+        derive_missing_rules(leaf_prims)
         # Last, so that the scopes surround the patched calls.
         stack.enter_context(module_call_scopes())
         yield

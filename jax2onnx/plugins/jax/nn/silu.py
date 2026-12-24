@@ -11,7 +11,6 @@ from jax2onnx._compat.jax import (
     JaxprEqn,
     Primitive,
     ShapedArray,
-    ad,
 )
 from numpy.typing import ArrayLike
 
@@ -19,7 +18,6 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_by_precision
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_rule
 from jax2onnx.plugins.jax.nn._builder_utils import (
     floating_like,
     register_unary_elementwise_batch_rule,
@@ -233,25 +231,3 @@ def _silu_impl(x: ArrayLike) -> ArrayLike:
 
 
 register_unary_elementwise_batch_rule(SiluPlugin._PRIM)
-
-
-def _silu_jvp_rule(
-    primals: tuple[ArrayLike, ...], tangents: tuple[ArrayLike, ...], **_: object
-) -> tuple[ArrayLike, ArrayLike]:
-    (x,) = primals
-    (x_dot,) = tangents
-    x_dot = ad.instantiate_zeros(x_dot)
-
-    one = jnp.asarray(1.0, dtype=x.dtype)
-    neg_x = jax.lax.neg(x)
-    sigmoid_x = jax.lax.div(one, jax.lax.add(one, jax.lax.exp(neg_x)))
-    primal_out = jax.lax.mul(x, sigmoid_x)
-
-    one_minus_sigmoid = jax.lax.sub(one, sigmoid_x)
-    x_times = jax.lax.mul(x, one_minus_sigmoid)
-    grad_factor = jax.lax.mul(sigmoid_x, jax.lax.add(one, x_times))
-    tangent_out = jax.lax.mul(x_dot, grad_factor)
-    return primal_out, tangent_out
-
-
-register_jvp_rule(SiluPlugin._PRIM, _silu_jvp_rule)
