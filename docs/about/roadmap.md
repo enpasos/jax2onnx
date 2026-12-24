@@ -47,6 +47,27 @@ inspect how it works and upgrade without surprises.
 
 ### **jax2onnx 0.21.1**
 
+#### Linear algebra for matrices of any size
+
+[@yutomi7a](https://github.com/yutomi7a) described these gaps in the
+[design notes of jaxodide](https://github.com/yutomi7a/jaxodide)
+([#352](https://github.com/enpasos/jax2onnx/issues/352)).
+
+* **`jnp.linalg.inv`, `solve` and `slogdet` export for every static size.** They
+  failed above 2 × 2. Functions built on them now work too, for example
+  `jnp.linalg.tensorinv` and `jax.scipy.stats.multivariate_normal.logpdf`.
+* **The graph no longer grows with the matrix.** LU and Cholesky factorizations
+  and triangular systems take one `Loop` step per column. A 20 × 20 Cholesky
+  factorization had 9,426 nodes. It now has 66, like one of any other size.
+  All of them accept several batch axes and symbolic batch sizes. See
+  [Linear Algebra](../user_guide/known_limitations.md#linear-algebra) for the
+  decompositions that still have limits.
+* **`jnp.linalg.cholesky` returns only NaN for a matrix that is not positive
+  definite,** as JAX does. Some entries were numbers before.
+* **`lax.switch` with more than two branches and `lax.platform_dependent`
+  export.** Both failed. The export takes the branch for CPUs, or else the
+  default branch.
+
 #### Integer shifts
 
 [@yutomi7a](https://github.com/yutomi7a) fixed the export of logical shifts on

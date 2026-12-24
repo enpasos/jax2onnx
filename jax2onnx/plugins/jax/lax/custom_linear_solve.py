@@ -92,17 +92,8 @@ class CustomLinearSolvePlugin(PrimitiveLeafPlugin):
         jaxprs = params.get("jaxprs")
         if jaxprs is None or len(jaxprs) != 4:
             raise ValueError("custom_linear_solve missing expected jaxprs tuple")
-        _matvec_jaxpr, vecmat_jaxpr, solve_jaxpr, _transpose_jaxpr = jaxprs
-
-        # Forward conversion only needs `solve`. We reject variants that require vecmat consts.
-        if vecmat_jaxpr is not None and vecmat_nconsts > 0:
-            raise NotImplementedError(
-                "custom_linear_solve with vecmat constants is not yet supported"
-            )
-        if transpose_nconsts > 0:
-            raise NotImplementedError(
-                "custom_linear_solve with transpose_solve constants is not yet supported"
-            )
+        # The other functions are for derivatives, which are traced by now.
+        solve_jaxpr = jaxprs[2]
         if solve_jaxpr is None:
             raise NotImplementedError("custom_linear_solve requires a solve jaxpr")
 

@@ -111,6 +111,7 @@ jobs:
           tests/extra_tests/test_integer_arithmetic.py \
           tests/extra_tests/test_integer_dot_general.py \
           tests/extra_tests/test_integer_conversion_precision.py \
+          tests/extra_tests/test_matrix_solvers.py \
           tests/extra_tests/test_state_inputs_contract.py \
           tests/primitives/test_linen.py \
           tests/extra_tests/test_bfloat16_capability_matrix.py \

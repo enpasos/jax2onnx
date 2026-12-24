@@ -57,6 +57,26 @@ export then adds one strided `Slice` of the padded input per kernel position
 and sums their products with the kernel entries. Kernels with several channels
 per group raise `NotImplementedError` and need a static batch size.
 
+## Linear Algebra
+
+These functions export real matrices of any static size, with any number of
+batch axes: `jnp.linalg.inv`, `solve`, `slogdet` and `cholesky`, and
+`lu_factor`, `cho_factor` and `solve_triangular` of `jax.scipy.linalg`. Batch
+sizes can be symbolic. The model takes one `Loop` step per column, so the number
+of nodes does not depend on the matrix. Complex matrices raise
+`NotImplementedError`.
+
+Other decompositions have limits:
+
+| Function | What can be exported |
+| --- | --- |
+| `jnp.linalg.svd` | 1 × 1 matrices, and the singular values alone if one side has length 2 |
+| `jnp.linalg.eigh` | Matrices up to 2 × 2. Eigenvectors can have the opposite sign |
+| `jnp.linalg.eig` | 1 × 1 matrices, and the eigenvalues alone for 2 × 2 |
+| `jnp.linalg.qr` | One matrix of any static size, with a number of nodes that grows with the matrix |
+
+`jnp.linalg.pinv`, `lstsq`, `cond` and `matrix_rank` need `svd`.
+
 ## Inference Behavior
 
 The exported ONNX model represents the traced callable behavior.
