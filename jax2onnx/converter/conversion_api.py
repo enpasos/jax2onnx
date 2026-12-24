@@ -51,6 +51,7 @@ from .ir_context import IRContext
 from .bfloat16_legalization import legalize_bfloat16_operators
 from .float64_fusions import avoid_unsupported_float64_fusions
 from .runtime_types import use_supported_types
+from .int64_extrema import compare_int64_exactly
 from .ir_versions import raise_ir_version_for_dtypes
 from .ir_optimizations import optimize_graph
 from .interface_names import (
@@ -460,6 +461,7 @@ def _build_and_finalize_ir_model(
     # leaving a model that the target opset rejects.
     legalize_bfloat16_operators(ir_model)
     use_supported_types(ir_model)
+    compare_int64_exactly(ir_model)
     avoid_unsupported_float64_fusions(ir_model)
 
     try:

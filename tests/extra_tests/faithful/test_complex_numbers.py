@@ -159,7 +159,7 @@ def test_fourier_layer_accepts_a_symbolic_batch(batch: int) -> None:
     ("name", "function"),
     [
         ("asin", lambda z: jnp.arcsin(z)),
-        ("lu", lambda z: jnp.linalg.inv(z[:, :3])),
+        ("qr", lambda z: jnp.linalg.qr(z)),
         ("reduce_max", lambda z: jnp.max(z)),
     ],
 )

@@ -22,7 +22,8 @@ import pytest
 
 from jax2onnx import to_onnx
 
-_X = np.ones((8, 16), dtype=np.float32)
+# With this many rows, a mask shared by each row never drops all or none of them.
+_X = np.ones((128, 4), dtype=np.float32)
 _FLAG = jax.ShapeDtypeStruct((), jnp.bool_)
 
 Dropout = Callable[[jax.Array, Any], jax.Array]
