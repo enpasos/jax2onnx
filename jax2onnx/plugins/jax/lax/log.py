@@ -29,10 +29,6 @@ from jax2onnx.plugins.plugin_system import (
             "component": "ReduceLogSum",
             "doc": "https://onnx.ai/onnx/operators/onnx__ReduceLogSum.html",
         },
-        {
-            "component": "ReduceLogSumExp",
-            "doc": "https://onnx.ai/onnx/operators/onnx__ReduceLogSumExp.html",
-        },
     ],
     since="0.2.0",
     context="primitives.lax",
@@ -70,7 +66,7 @@ from jax2onnx.plugins.plugin_system import (
             "post_check_onnx_graph": EG(
                 [
                     {
-                        "path": "ReduceLogSumExp:2",
+                        "path": "Exp:2x3 -> ReduceLogSum:2",
                         "inputs": {1: {"const": 1.0}},
                     }
                 ],
@@ -112,25 +108,14 @@ class LogPlugin(PrimitiveLeafPlugin):
             )
 
             if reduce_inputs:
-                reduce_data = reduce_inputs[0]
-                reduce_axes = reduction_axes_from_node(reduce_node)
-
-                exp_getter = getattr(reduce_data, "producer", lambda: None)
-                exp_node = exp_getter() if callable(exp_getter) else None
-                exp_inputs = list(getattr(exp_node, "inputs", ()))
-                if getattr(exp_node, "op_type", "") == "Exp" and exp_inputs:
-                    target_data = exp_inputs[0]
-                    op_type = "ReduceLogSumExp"
-                else:
-                    target_data = reduce_data
-                    op_type = "ReduceLogSum"
+                # ReduceLogSumExp would return finite values where Exp overflows.
                 result = builder_reduce_with_axes(
                     ctx,
-                    target_data,
-                    op_type=op_type,
-                    axes=reduce_axes,
+                    reduce_inputs[0],
+                    op_type="ReduceLogSum",
+                    axes=reduction_axes_from_node(reduce_node),
                     keepdims=keepdims,
-                    name_hint=op_type.lower(),
+                    name_hint="reducelogsum",
                     output_name=desired_name,
                 )
                 if getattr(out_spec, "type", None) is not None:

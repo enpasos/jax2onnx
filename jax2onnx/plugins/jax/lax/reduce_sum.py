@@ -221,7 +221,7 @@ class ReduceSumPlugin(PrimitiveLeafPlugin):
         elif producer_op_type == "Pow" and len(producer_inputs) >= 2:
             base, exponent = producer_inputs[:2]
             exponent_scalar = _const_scalar(exponent)
-            if exponent_scalar is not None and np.allclose(exponent_scalar, 2):
+            if exponent_scalar == 2:
                 target_base = base
                 op_name = "ReduceSumSquare"
 
