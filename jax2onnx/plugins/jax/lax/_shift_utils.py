@@ -9,7 +9,7 @@ import onnx_ir as ir
 
 from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.converter.typing_support import NativeLoweringContext
-from jax2onnx.ir_utils import numpy_dtype_to_ir
+from jax2onnx.ir_utils import const_value_to_numpy, numpy_dtype_to_ir
 from jax2onnx.plugins._utils import cast_value_to_dtype
 
 # Source type -> (unsigned type of the same width, type BitShift runs in).
@@ -39,8 +39,12 @@ def lower_shift(
     as the unsigned type of the result's width and the result is cast back. CPU
     ONNX Runtime 1.31 lacks a uint16 kernel; 16-bit operands are zero-extended
     to uint32, which preserves the shifted bits once the result is truncated
-    back to 16 bits. A negative shift amount becomes a count of at least the bit
-    width, which yields zero in a logical shift as in JAX.
+    back to 16 bits.
+
+    A logical shift by the bit width or more yields zero in JAX, and so does a
+    negative amount, which becomes such a count. ONNX leaves the result open, and
+    ONNX Runtime before 1.27 returns other values, so the result is multiplied by
+    zero for such amounts, unless all amounts are known to be smaller.
 
     An ``arithmetic`` right shift fills with copies of the top bit, also for
     unsigned types. If that bit is set, the operand is inverted before and after
@@ -76,8 +80,8 @@ def lower_shift(
     count = to_work(amount, f"{prefix}_amount")
     shifted = output if dtype == work else new_value("shifted", output.shape)
 
+    info = np.iinfo(unsigned.numpy())
     if arithmetic:
-        info = np.iinfo(unsigned.numpy())
         last_bit = ctx.bind_const_for_var(
             object(), np.asarray(info.bits - 1, dtype=work.numpy())
         )
@@ -107,9 +111,26 @@ def lower_shift(
         )
         ctx.builder.op("BitwiseXor", [logical, mask], output=shifted)
     else:
+        known = const_value_to_numpy(amount)
+        is_defined = known is not None and np.all((known >= 0) & (known < info.bits))
+        logical = shifted if is_defined else new_value("logical", output.shape)
         ctx.builder.op(
-            "BitShift", [bits, count], {"direction": direction}, output=shifted
+            "BitShift", [bits, count], {"direction": direction}, output=logical
         )
+        if not is_defined:
+            width = ctx.bind_const_for_var(
+                object(), np.asarray(info.bits, dtype=work.numpy())
+            )
+            is_smaller = ir.Value(
+                name=ctx.fresh_name(f"{prefix}_is_smaller"),
+                type=ir.TensorType(ir.DataType.BOOL),
+                shape=count.shape,
+            )
+            ctx.builder.op("Less", [count, width], output=is_smaller)
+            factor = cast_value_to_dtype(
+                ctx, is_smaller, work, name_hint=f"{prefix}_factor"
+            )
+            ctx.builder.op("Mul", [logical, factor], output=shifted)
 
     if dtype != work:
         if dtype != unsigned:

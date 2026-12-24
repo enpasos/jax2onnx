@@ -40,7 +40,7 @@ from jax2onnx.plugins.plugin_system import (
             "expected_output_shapes": [(4,)],
             "expected_output_dtypes": [np.uint32],
             "post_check_onnx_graph": EG(
-                ["BitShift:4"],
+                ["BitShift:4 -> Mul:4"],
                 no_unused_inputs=True,
             ),
         },
@@ -54,7 +54,7 @@ from jax2onnx.plugins.plugin_system import (
             "expected_output_shapes": [()],
             "expected_output_dtypes": [np.uint32],
             "post_check_onnx_graph": EG(
-                ["BitShift"],
+                ["BitShift -> Mul"],
                 no_unused_inputs=True,
             ),
         },
@@ -68,7 +68,7 @@ from jax2onnx.plugins.plugin_system import (
             "expected_output_shapes": [(4,)],
             "expected_output_dtypes": [np.int32],
             "post_check_onnx_graph": EG(
-                ["Cast:4 -> BitShift:4 -> Cast:4"],
+                ["Cast:4 -> BitShift:4 -> Mul:4 -> Cast:4"],
                 no_unused_inputs=True,
             ),
         },
@@ -82,7 +82,7 @@ from jax2onnx.plugins.plugin_system import (
             "expected_output_shapes": [(4,)],
             "expected_output_dtypes": [np.int32],
             "post_check_onnx_graph": EG(
-                ["Cast:4 -> BitShift:4 -> Cast:4"],
+                ["Cast:4 -> BitShift:4 -> Mul:4 -> Cast:4"],
                 no_unused_inputs=True,
             ),
         },
@@ -96,7 +96,7 @@ from jax2onnx.plugins.plugin_system import (
             "expected_output_shapes": [(4,)],
             "expected_output_dtypes": [np.int8],
             "post_check_onnx_graph": EG(
-                ["Cast:4 -> BitShift:4 -> Cast:4"],
+                ["Cast:4 -> BitShift:4 -> Mul:4 -> Cast:4"],
                 no_unused_inputs=True,
             ),
         },
@@ -110,7 +110,7 @@ from jax2onnx.plugins.plugin_system import (
             "expected_output_shapes": [(4,)],
             "expected_output_dtypes": [np.int16],
             "post_check_onnx_graph": EG(
-                ["Cast:4 -> Cast:4 -> BitShift:4 -> Cast:4 -> Cast:4"],
+                ["Cast:4 -> Cast:4 -> BitShift:4 -> Mul:4 -> Cast:4 -> Cast:4"],
                 no_unused_inputs=True,
             ),
         },

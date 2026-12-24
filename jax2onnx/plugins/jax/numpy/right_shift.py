@@ -145,7 +145,7 @@ def lower_right_shift_core(
             "expected_output_shapes": [(4,)],
             "expected_output_dtypes": [np.uint16],
             "post_check_onnx_graph": EG(
-                ["Cast:4 -> BitShift:4 -> Cast:4"],
+                ["Cast:4 -> BitShift:4 -> Mul:4 -> Cast:4"],
                 no_unused_inputs=True,
             ),
         },
