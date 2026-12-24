@@ -72,7 +72,7 @@ primitive-specific lowering policy such as how `lax.conv_general_dilated`,
 | `jax2onnx/converter/function_scope.py` | Child context used to stage ONNX Function bodies. |
 | `jax2onnx/converter/ir_optimizations.py` | IR-only optimizer pass registry. |
 | `jax2onnx/converter/bfloat16_legalization.py` | Keeps bfloat16 nodes inside the ONNX schemas of the target opset: float32 work casts, or a rejection. |
-| `jax2onnx/converter/runtime_types.py`, `float64_fusions.py` | Avoid types and float64 patterns for which ONNX Runtime has no kernel. |
+| `jax2onnx/converter/runtime_types.py`, `unsupported_fusions.py` | Avoid types for which ONNX Runtime has no kernel, and patterns that it fuses wrongly. |
 | `jax2onnx/converter/int64_extrema.py` | Compares INT64 numbers with operators that every supported ONNX Runtime version computes correctly. |
 | `jax2onnx/converter/work_types.py` | The casts and names that these passes use, across subgraphs and Function bodies. |
 | `jax2onnx/converter/ir_postprocess.py` | Export preparation: loosen intermediate shapes while preserving input/output types and shapes. |
@@ -192,7 +192,7 @@ After graph outputs are bound, `IRBuilder.to_ir_model(...)` creates the
 - applies late attribute overrides and fills missing `Concat(axis=0)` attributes;
 - legalizes bfloat16 operators with `legalize_bfloat16_operators`;
 - replaces types and float64 patterns that ONNX Runtime cannot run, with
-  `use_supported_types` and `avoid_unsupported_float64_fusions`, and INT64 extrema
+  `use_supported_types` and `avoid_unsupported_fusions`, and INT64 extrema
   that older versions compute wrongly, with `compare_int64_exactly`;
 - normalizes value shapes so symbolic dimensions are represented as
   `ir.SymbolicDim` objects where needed.

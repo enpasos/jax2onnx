@@ -282,6 +282,8 @@ class RandomCategoricalPlugin(PrimitiveLeafPlugin):
             int(np.prod(batch_shape)) if batch_shape is not None and batch_shape else 1
         )
 
+        rows = num_distributions if batch_shape is not None else None
+
         # Materialize key so RNG plumbing remains explicit in traced graphs.
         ctx.get_value_for_var(key_var, name_hint=ctx.fresh_name("categorical_key"))
 
@@ -307,8 +309,7 @@ class RandomCategoricalPlugin(PrimitiveLeafPlugin):
             _outputs=[ctx.fresh_name("categorical_logits_2d")],
         )
         logits_2d.type = logits_val.type
-        if batch_shape is not None:
-            logits_2d.shape = ir.Shape((num_distributions, int(class_count)))
+        logits_2d.shape = ir.Shape((rows, int(class_count)))
 
         probs = ctx.builder.Softmax(
             logits_2d,
@@ -316,8 +317,7 @@ class RandomCategoricalPlugin(PrimitiveLeafPlugin):
             _outputs=[ctx.fresh_name("categorical_probs")],
         )
         probs.type = logits_2d.type
-        if getattr(logits_2d, "shape", None) is not None:
-            probs.shape = logits_2d.shape
+        probs.shape = logits_2d.shape
 
         opset = int(getattr(ctx.builder, "opset", 21))
         if opset <= 21:
@@ -329,8 +329,7 @@ class RandomCategoricalPlugin(PrimitiveLeafPlugin):
                 seed=0.0,
             )
             sampled.type = ir.TensorType(ir.DataType.INT64)
-            if batch_shape is not None:
-                sampled.shape = ir.Shape((num_distributions, 1))
+            sampled.shape = ir.Shape((rows, 1))
 
             squeeze_axes = ctx.builder.add_initializer_from_array(
                 name=ctx.fresh_name("categorical_squeeze_axes"),
@@ -342,8 +341,7 @@ class RandomCategoricalPlugin(PrimitiveLeafPlugin):
                 _outputs=[ctx.fresh_name("categorical_sampled_1d")],
             )
             sampled_1d.type = sampled.type
-            if batch_shape is not None:
-                sampled_1d.shape = ir.Shape((num_distributions,))
+            sampled_1d.shape = ir.Shape((rows,))
         else:
             # ORT does not implement Multinomial(22) yet; use Gumbel-max fallback.
             rng_dtype = getattr(
@@ -411,8 +409,7 @@ class RandomCategoricalPlugin(PrimitiveLeafPlugin):
                 select_last_index=0,
             )
             sampled_1d.type = ir.TensorType(ir.DataType.INT64)
-            if batch_shape is not None:
-                sampled_1d.shape = ir.Shape((num_distributions,))
+            sampled_1d.shape = ir.Shape((rows,))
 
         out_dtype = getattr(getattr(out_spec, "type", None), "dtype", ir.DataType.INT32)
         sampled_cast = ctx.builder.Cast(
@@ -421,8 +418,7 @@ class RandomCategoricalPlugin(PrimitiveLeafPlugin):
             to=int(out_dtype.value),
         )
         sampled_cast.type = ir.TensorType(out_dtype)
-        if getattr(sampled_1d, "shape", None) is not None:
-            sampled_cast.shape = sampled_1d.shape
+        sampled_cast.shape = sampled_1d.shape
 
         if batch_shape is not None:
             out_shape_source = ctx.builder.add_initializer_from_array(

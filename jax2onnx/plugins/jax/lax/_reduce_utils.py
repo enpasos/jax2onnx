@@ -352,7 +352,9 @@ def lower_boolean_reduction(
         # identity and remains equivalent for non-empty boolean inputs.
         reduce_op_type = "ReduceSum"
     else:
-        reduce_op_type = "ReduceMin"
+        # The product of zeros and ones is one for an empty dimension, where
+        # ReduceMin returns zero in ONNX Runtime 1.24.
+        reduce_op_type = "ReduceProd"
     reduce_out = builder_reduce_with_axes(
         ctx,
         int_operand,

@@ -247,6 +247,16 @@ def lower_batched_matmul(
             ),
         },
         {
+            "testcase": "dot_matrix_with_vector",
+            "callable": lambda x, y: (x @ y, y @ x[0], y @ y),
+            "input_shapes": [("B", 4, 4), (4,)],
+            "post_check_onnx_graph": EG(
+                ["MatMul:Bx4", "MatMul:4", "MatMul"],
+                must_absent=["Einsum"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
             "testcase": "dot_contract_inner_lhs_with_middle_rhs",
             "callable": lambda x, y: jax.lax.dot_general(
                 x, y, (((1,), (0,)), ((), ()))
@@ -438,6 +448,19 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         rhs_shape = tuple(getattr(rhs_var.aval, "shape", ()))
         out_shape = tuple(getattr(out_var.aval, "shape", ()))
 
+        if any(lhs_shape[axis] == 0 for axis in lhs_contract):
+            zeros = self._empty_contraction(
+                ctx,
+                (lhs_val, lhs_shape, lhs_batch, lhs_contract),
+                (rhs_val, rhs_shape, rhs_batch, rhs_contract),
+                numpy_dtype_to_ir(out_var.aval.dtype),
+            )
+            zeros.name = out_spec.name
+            _stamp_type_and_shape(zeros, out_shape)
+            _ensure_value_metadata(ctx, zeros)
+            ctx.bind_value_for_var(out_var, zeros)
+            return
+
         if all(
             dtype in (np.dtype(np.int8), np.dtype(np.uint8)) for dtype in input_dtypes
         ) and np.dtype(out_var.aval.dtype) == np.dtype(np.int32):
@@ -553,8 +576,34 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         )
         ctx.bind_value_for_var(out_var, result)
 
+    def _empty_contraction(
+        self,
+        ctx: LoweringContextProtocol,
+        lhs: tuple[ir.Value, tuple[Any, ...], tuple[int, ...], tuple[int, ...]],
+        rhs: tuple[ir.Value, tuple[Any, ...], tuple[int, ...], tuple[int, ...]],
+        dtype: ir.DataType,
+    ) -> ir.Value:
+        """The zeros of a contraction over an axis of size zero.
+
+        ONNX Runtime can leave this result of ``MatMulInteger``, and of ``MatMul``
+        with a vector, uninitialized. Each operand comes with its shape, its batch
+        axes and its contracted axes.
+        """
+        sizes: list[tuple[ir.Value, tuple[Any, ...], tuple[int, ...]]] = [
+            (lhs[0], lhs[1], (axis,)) for axis in lhs[2]
+        ]
+        for value, shape, batch, contract in (lhs, rhs):
+            for axis in range(len(shape)):
+                if axis not in batch and axis not in contract:
+                    sizes.append((value, shape, (axis,)))
+        shape_tensor, _ = self._shape_tensor(ctx, sizes, "dot_zero_shape")
+        zero = ir.AttrTensor("value", ir.tensor([0], dtype=dtype))
+        result = ctx.builder.op("ConstantOfShape", [shape_tensor], {"value": zero})
+        result.type = ir.TensorType(dtype)
+        return result
+
     @staticmethod
-    def _integer_shape_tensor(
+    def _shape_tensor(
         ctx: LoweringContextProtocol,
         groups: list[tuple[ir.Value, tuple[Any, ...], tuple[int, ...]]],
         name_hint: str,
@@ -648,28 +697,6 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         ]
         output_groups.extend((rhs, rhs_shape, (axis,)) for axis in rhs_free)
 
-        if any(
-            isinstance(lhs_shape[axis], (int, np.integer)) and int(lhs_shape[axis]) == 0
-            for axis in lhs_contract
-        ):
-            # ORT's CPU MatMulInteger kernel can leave K=0 outputs uninitialized.
-            # An empty contraction is the additive identity, including scalar
-            # results and outputs whose free dimensions are symbolic or empty.
-            shape_tensor, _ = self._integer_shape_tensor(
-                ctx, output_groups, "dot_integer_zero_shape"
-            )
-            result = ctx.builder.op(
-                "ConstantOfShape",
-                [shape_tensor],
-                {"value": ir.AttrTensor("value", ir.tensor(np.asarray([0], np.int32)))},
-            )
-            result.name = out_spec.name
-            result.type = ir.TensorType(ir.DataType.INT32)
-            _stamp_type_and_shape(result, out_shape)
-            _ensure_value_metadata(ctx, result)
-            ctx.bind_value_for_var(out_var, result)
-            return
-
         def reshape_integer(
             value: ir.Value, shape_tensor: ir.Value, shape: tuple[Any, ...]
         ) -> ir.Value:
@@ -715,7 +742,7 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
             # Keep the ordinary matrix case free of extra reshape nodes.
             if all(len(axes) == 1 for _, _, axes in groups):
                 return prepared, tuple(shape[axes[0]] for _, _, axes in groups)
-            shape_tensor, matrix_shape = self._integer_shape_tensor(ctx, groups, prefix)
+            shape_tensor, matrix_shape = self._shape_tensor(ctx, groups, prefix)
             prepared = reshape_integer(prepared, shape_tensor, matrix_shape)
             prepared.type = value.type
             _stamp_type_and_shape(prepared, matrix_shape)
@@ -836,7 +863,7 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         _ensure_value_metadata(ctx, result)
 
         if len(lhs_free) != 1 or len(rhs_free) != 1:
-            shape_tensor, _ = self._integer_shape_tensor(
+            shape_tensor, _ = self._shape_tensor(
                 ctx, output_groups, "dot_integer_output_shape"
             )
             result = reshape_integer(result, shape_tensor, out_shape)
@@ -866,6 +893,14 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         # ONNX Runtime implements Gemm for floating-point types only, so an
         # integer matrix product takes the MatMul form of the batched case.
         integer = lhs_val.dtype is not None and lhs_val.dtype.is_integer()
+        if min(len(lhs_shape), len(rhs_shape)) == 1:
+            return self._try_lower_vector_product(
+                ctx,
+                (lhs_val, lhs_shape, lhs_contract),
+                (rhs_val, rhs_shape, rhs_contract),
+                out_spec,
+                out_shape,
+            )
         # So does a matrix applied to the last axis of a higher-rank array, because
         # ONNX Runtime fuses quantized MatMul nodes but not Einsum. Bfloat16 keeps
         # Einsum, which is computed in float32 below opset 28: ONNX Runtime has no
@@ -959,6 +994,37 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
             or numpy_dtype_to_ir(bias_dtype)
         )
         result.type = ir.TensorType(result_dtype)
+        _ensure_value_metadata(ctx, result)
+        return result
+
+    @staticmethod
+    def _try_lower_vector_product(
+        ctx: LoweringContextProtocol,
+        lhs: tuple[ir.Value, tuple[Any, ...], tuple[int, ...]],
+        rhs: tuple[ir.Value, tuple[Any, ...], tuple[int, ...]],
+        out_spec: ir.Value,
+        out_shape: tuple[Any, ...],
+    ) -> ir.Value | None:
+        """Multiply a vector with a vector or with the last axes of an array.
+
+        Each operand comes with its shape and its contracted axes.
+        """
+        vector, (array, shape, axes) = lhs[0], rhs
+        if len(rhs[1]) == 1:
+            vector, (array, shape, axes) = rhs[0], lhs
+        dtype = array.dtype
+        if len(axes) != 1 or dtype is None or dtype == ir.DataType.BFLOAT16:
+            return None
+        if axes[0] == len(shape) - 1:
+            operands = [array, vector]
+        elif axes[0] == len(shape) - 2:
+            operands = [vector, array]
+        else:
+            return None
+        result = ctx.builder.op("MatMul", operands)
+        result.name = out_spec.name or ctx.fresh_name("MatMul")
+        result.type = ir.TensorType(dtype)
+        _stamp_type_and_shape(result, out_shape)
         _ensure_value_metadata(ctx, result)
         return result
 

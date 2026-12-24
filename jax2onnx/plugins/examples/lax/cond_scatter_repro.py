@@ -14,7 +14,7 @@ from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.plugin_system import register_example
 
 
-def model_with_cond_and_scatter() -> tuple[jax.Array, jax.Array]:
+def model_with_cond_and_scatter(predicate: jax.Array) -> tuple[jax.Array, jax.Array]:
     """Reproducer where lax.cond branches capture local scatter operands."""
     base_vals: np.ndarray[Any, np.dtype[np.float64]] = np.arange(
         0.0, 2 * 4 * 1 * 1, 1.0, dtype=np.float64
@@ -25,8 +25,6 @@ def model_with_cond_and_scatter() -> tuple[jax.Array, jax.Array]:
     reshaped_updates_for_slices_val = jnp.reshape(raw_updates_data_val, (1, 4, 1, 1))
 
     indices_for_axis_0_val = jnp.array([1])
-
-    predicate = jnp.array(True)
 
     branch_operands = (
         original_operand_val,
@@ -66,14 +64,13 @@ register_example(
         {
             "testcase": "cond_scatter_repro_f64",
             "callable": model_with_cond_and_scatter,
-            "input_shapes": [],
-            "input_dtypes": [],
+            "input_values": [np.array(True)],
             "expected_output_shapes": [(2, 4, 1, 1), ()],
             "expected_output_dtypes": [jnp.float64, jnp.int64],
             "run_only_f64_variant": True,
             "post_check_onnx_graph": EG(
                 [
-                    "Cast -> If:2x4x1x1",
+                    "If:2x4x1x1",
                 ],
                 no_unused_inputs=True,
             ),

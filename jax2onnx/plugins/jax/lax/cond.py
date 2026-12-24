@@ -86,23 +86,25 @@ def _extract_branches(
             ),
             "input_shapes": [],
             "expected_output_shapes": [()],
+            # Only the branch of a predicate that is known at export is written.
             "post_check_onnx_graph": EG(
-                ["Cast -> If"],
+                ["Add"],
+                must_absent=["If", "Sub"],
                 no_unused_inputs=True,
             ),
         },
         {
             "testcase": "cond_multiple_operands_in_tuple",
-            "callable": lambda: jax.lax.cond(
-                True,
+            "callable": lambda pred: jax.lax.cond(
+                pred,
                 lambda tup: tup[0] + tup[1] - tup[2],
                 lambda tup: tup[0] - tup[1] + tup[2],
                 (np.array(10, np.int32), np.array(5, np.int32), np.array(2, np.int32)),
             ),
-            "input_shapes": [],
+            "input_values": [np.array(True)],
             "expected_output_shapes": [()],
             "post_check_onnx_graph": EG(
-                ["Cast -> If"],
+                ["If"],
                 no_unused_inputs=True,
             ),
         },
@@ -120,7 +122,7 @@ def _extract_branches(
             "expected_output_dtypes": [with_requested_dtype(), with_requested_dtype()],
             "post_check_onnx_graph": EG(
                 [
-                    "Greater:11x3x4 -> Cast:11x3x4 -> ReduceMin -> Cast -> If",
+                    "Greater:11x3x4 -> Cast:11x3x4 -> ReduceProd -> Cast -> If",
                 ],
             ),
         },
@@ -168,7 +170,8 @@ def _extract_branches(
             "expected_output_dtypes": [np.float64],
             "run_only_f64_variant": True,
             "post_check_onnx_graph": EG(
-                ["Cast -> If:2x4"],
+                ["Add:2x4"],
+                must_absent=["If", "Mul"],
                 no_unused_inputs=True,
             ),
         },
@@ -191,7 +194,7 @@ def _extract_branches(
         {
             "testcase": "cond_with_scatter",
             "callable": lambda operand, updates: jax.lax.cond(
-                True,
+                updates[0, 0] > 0,
                 lambda op, upd: jax.lax.scatter_add(
                     op,
                     jnp.array([[1], [3]], dtype=jnp.int32),
@@ -210,7 +213,7 @@ def _extract_branches(
                 np.ones((5, 3), dtype=np.float32),
                 np.ones((2, 3), dtype=np.float32) * 9,
             ],
-            "post_check_onnx_graph": EG(["Cast -> If:5x3"]),
+            "post_check_onnx_graph": EG(["Greater -> If:5x3"]),
         },
         {
             "testcase": "switch_four_branches",
@@ -244,6 +247,9 @@ class CondPlugin(PrimitiveLeafPlugin):
         platforms = eqn.params.get("branches_platforms")
         if platforms is not None:
             branches = (branches[exported_platform(platforms)],)
+        index = ctx.try_evaluate_const(eqn.invars[0])
+        if len(branches) > 1 and index is not None:
+            branches = (branches[min(max(int(index), 0), len(branches) - 1)],)
         if len(branches) == 1 or len(branches) > 2:
             lower_decomposition(ctx, eqn, _select_branch, branches=branches)
             return

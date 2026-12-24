@@ -75,7 +75,7 @@ def _slice_vars(seq: Iterable[Any], start: int, length: int) -> list[Any]:
                 np.asarray([1.0, -1.0], dtype=np.float32),
             ],
             "post_check_onnx_graph": EG(
-                ["Einsum -> Einsum"],
+                ["MatMul:2 -> MatMul:2"],
                 no_unused_inputs=True,
             ),
         },

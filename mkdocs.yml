@@ -62,6 +62,7 @@ nav:
       - RL Policy Deployment: user_guide/rl_policy_deployment.md
       - Quantized Models (Q/DQ): user_guide/quantization_qdq.md
       - Quantized MNIST: user_guide/quantized_mnist.md
+      - Readable Models: user_guide/readable_models.md
       - Known Limitations: user_guide/known_limitations.md
       - Browser/WASM Deployment: user_guide/browser_wasm.md
       - API Reference: user_guide/api.md
@@ -105,6 +106,8 @@ nav:
   - About:
       - Roadmap: about/roadmap.md
       - Past Versions: about/past_versions.md
+      - Compatibility: about/compatibility.md
+      - Migrating to 1.0: about/migration.md
       - Contributing: about/contributing.md
       - Dependencies: about/dependencies.md
       - License: about/license.md

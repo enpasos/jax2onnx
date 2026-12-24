@@ -47,6 +47,8 @@ inspect how it works and upgrade without surprises.
 
 #### Before you upgrade
 
+[Migrating to 1.0](migration.md) shows what to change in your code.
+
 * **Training mode is no longer exported as inference.** BatchNorm and Dropout
   layers in training mode compute what they compute in JAX. If a Flax NNX model
   would lose a state update or a random draw, `to_onnx` raises
@@ -100,6 +102,8 @@ inspect how it works and upgrade without surprises.
   kinds of indexing.
 * **Invalid models are refused.** Every node is checked against the operator
   schemas of the target opset. The error explains what is missing.
+* **Derivatives through `lax.cond` and `lax.switch`** can be exported.
+* **Empty arrays.** On ONNX Runtime 1.24, `jnp.all` of an empty array was false.
 * **Dense and normalization layers accept a single vector.** `nnx.Linear`,
   `nnx.LoRALinear`, `linen.Dense` and `BatchNorm` gave models that did not load.
 
@@ -123,14 +127,21 @@ when it happens. It computes what JAX computes at that moment.
 
 #### Readable models
 
-* **Names come from the model.** Weights, nodes and functions are named after
+* **[Names come from the model](../user_guide/readable_models.md).** Weights, nodes and functions are named after
   modules, attributes, dictionary keys, `jax.named_scope` and `checkpoint_name`.
   They are unique in each graph.
 * **Inputs and outputs can be pytrees.** Every array gets a name such as
   `state.norm.mean`.
-* **Smaller graphs.** Unused nodes, needless casts and transposes are gone.
-  Exporting a model twice gives the same graph.
+* **Simpler graphs.** Unused nodes, needless casts and transposes are gone. If the
+  predicate of `lax.cond` is known at export, the graph contains only that branch.
+  A matrix times a vector is a `MatMul`, no longer an `Einsum`.
+* **Repeatable exports.** Exporting a model twice gives the same graph.
 * **Errors name the source line** of the operation that cannot be exported.
+
+#### Predictable upgrades
+
+* **[Compatibility](compatibility.md)** states what stays the same in all 1.x
+  releases: the Python interface, and the inputs and outputs of an exported model.
 
 #### Types
 

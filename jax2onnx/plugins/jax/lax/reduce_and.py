@@ -22,8 +22,8 @@ from jax2onnx.plugins.plugin_system import (
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.lax.reduce_and.html",
     onnx=[
         {
-            "component": "ReduceMin",
-            "doc": "https://onnx.ai/onnx/operators/onnx__ReduceMin.html",
+            "component": "ReduceProd",
+            "doc": "https://onnx.ai/onnx/operators/onnx__ReduceProd.html",
         }
     ],
     since="0.6.1",
@@ -36,7 +36,7 @@ from jax2onnx.plugins.plugin_system import (
             "input_shapes": [(3, 3)],
             "input_dtypes": [jnp.bool_],
             "post_check_onnx_graph": EG(
-                ["Cast:3x3 -> ReduceMin -> Cast"],
+                ["Cast:3x3 -> ReduceProd -> Cast"],
                 no_unused_inputs=True,
             ),
         },
@@ -45,7 +45,7 @@ from jax2onnx.plugins.plugin_system import (
             "callable": lambda x: jax.lax.reduce_and(x, axes=tuple(range(x.ndim))),
             "input_values": [np.array([[True, True], [True, False]], dtype=np.bool_)],
             "post_check_onnx_graph": EG(
-                ["Cast:2x2 -> ReduceMin -> Cast"],
+                ["Cast:2x2 -> ReduceProd -> Cast"],
                 no_unused_inputs=True,
             ),
         },
@@ -59,14 +59,14 @@ from jax2onnx.plugins.plugin_system import (
             "input_shapes": [(3, 4)],
             "input_dtypes": [jnp.bool_],
             "post_check_onnx_graph": EG(
-                ["Cast:3x4 -> ReduceMin:3 -> Cast:3 -> Reshape:3x1"],
+                ["Cast:3x4 -> ReduceProd:3 -> Cast:3 -> Reshape:3x1"],
                 no_unused_inputs=True,
             ),
         },
     ],
 )
 class ReduceAndPlugin(PrimitiveLeafPlugin):
-    """Lower ``lax.reduce_and`` via ReduceMin + Cast."""
+    """Lower ``lax.reduce_and`` via ReduceProd + Cast."""
 
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
         lower_boolean_reduction(ctx, eqn, mode="reduce_and")

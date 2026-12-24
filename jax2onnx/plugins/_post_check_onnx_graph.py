@@ -23,7 +23,7 @@ from collections import deque
 import numpy as np
 import onnx_ir as ir
 
-from jax2onnx.converter.float64_fusions import MATMUL_EQUATIONS
+from jax2onnx.converter.unsupported_fusions import MATMUL_EQUATIONS
 
 # Optional ONNX helper (disabled; kept for API compatibility without importing onnx)
 _onnx_numpy_helper: Final[Any | None] = None
@@ -279,7 +279,8 @@ def _strip_numeric_suffix(op: str) -> str:
 def _op_type(node: Any) -> str:
     """The operator of ``node``; a matrix product written as ``Einsum`` is ``MatMul``.
 
-    Float64 models use this form, see ``converter/float64_fusions.py``.
+    Some float64 and quantized products use this form, see
+    ``converter/unsupported_fusions.py``.
     """
     op_type = str(getattr(node, "op_type", ""))
     if op_type == "Einsum" and any(

@@ -48,7 +48,7 @@ from jax2onnx.plugins.jax.random._physicalize import physicalize_closed_jaxpr
 
 from .ir_context import IRContext
 from .bfloat16_legalization import legalize_bfloat16_operators
-from .float64_fusions import avoid_unsupported_float64_fusions
+from .unsupported_fusions import avoid_unsupported_fusions
 from .runtime_types import use_supported_types
 from .int64_extrema import compare_int64_exactly
 from .ir_versions import raise_ir_version_for_dtypes
@@ -451,7 +451,7 @@ def _build_and_finalize_ir_model(
     legalize_bfloat16_operators(ir_model)
     use_supported_types(ir_model)
     compare_int64_exactly(ir_model)
-    avoid_unsupported_float64_fusions(ir_model)
+    avoid_unsupported_fusions(ir_model)
 
     try:
         _finalize_model_value_shapes(ir_model)

@@ -179,6 +179,9 @@ class JnpUniquePlugin(PrimitiveLeafPlugin):
             sorted=int(sorted_flag),
         )
         if needs_unique_cast:
+            unique_vals.type = unique_in.type
+            _stamp_type_and_shape(unique_vals, (None,))
+            _ensure_value_metadata(ctx, unique_vals)
             unique_vals = ctx.builder.Cast(
                 unique_vals,
                 _outputs=[ctx.fresh_name("unique_vals_cast_back")],

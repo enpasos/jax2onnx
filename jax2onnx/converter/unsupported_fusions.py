@@ -1,14 +1,17 @@
-# jax2onnx/converter/float64_fusions.py
+# jax2onnx/converter/unsupported_fusions.py
 
-"""Write float64 patterns in a form that ONNX Runtime can load.
+"""Write patterns that ONNX Runtime fuses wrongly in a form that it keeps.
 
-The graph optimizer of ONNX Runtime replaces some patterns by operators of its own,
-although it has no float64 kernel for them. The session then cannot be created:
+The graph optimizer of ONNX Runtime replaces some patterns by operators of its own
+that cannot compute them:
 
-- A matrix product with a transposed operand becomes ``FusedMatMul`` before 1.26.
-- ``x * sigmoid(x)`` becomes ``QuickGelu`` before 1.31.
+- A float64 matrix product with a transposed operand becomes ``FusedMatMul`` before
+  1.26, and a float64 ``x * sigmoid(x)`` becomes ``QuickGelu`` before 1.31. Neither
+  has a float64 kernel, so the session cannot be created.
+- The product of a vector and a dequantized matrix becomes an integer product that
+  rejects the vector or returns wrong values.
 
-The replacements compute the same values in float64 and match neither pattern.
+The replacements compute the same values and match none of these patterns.
 """
 
 from __future__ import annotations
@@ -24,6 +27,9 @@ from .work_types import STANDARD_DOMAINS, FreshNames, model_graphs, tensor_dtype
 _KEEPS_TRANSPOSE: Final[frozenset[str]] = frozenset(
     {"MatMul", "Einsum", "Gemm", "Conv", "Reshape", "Gather", "GatherND", "Loop", "If"}
 )
+
+
+_FUSED: Final[frozenset[str]] = frozenset({"MatMul", "Sigmoid"})
 
 
 def _is_transposed(value: ir.Value | None) -> bool:
@@ -56,6 +62,20 @@ def _matmul_equation(left: int, right: int) -> str:
 MATMUL_EQUATIONS: Final[frozenset[str]] = frozenset(
     _matmul_equation(left, right) for left in range(1, 9) for right in range(1, 9)
 )
+
+
+def _is_dequantized_vector_product(node: ir.Node) -> bool:
+    """Whether ``node`` multiplies a vector, and an operand is dequantized."""
+    ranks: list[int] = [
+        len(operand.shape)
+        for operand in node.inputs
+        if operand is not None and operand.shape is not None
+    ]
+    producers = [None if v is None else v.producer() for v in node.inputs]
+    return 1 in ranks and any(
+        producer is not None and producer.op_type == "DequantizeLinear"
+        for producer in producers
+    )
 
 
 def _use_einsum(node: ir.Node, names: FreshNames) -> None:
@@ -120,19 +140,18 @@ def _use_logistic_formula(sigmoid: ir.Node, names: FreshNames) -> None:
     )
 
 
-def avoid_unsupported_float64_fusions(model: ir.Model) -> None:
-    """Rewrite the float64 patterns that ONNX Runtime fuses but cannot run."""
+def avoid_unsupported_fusions(model: ir.Model) -> None:
+    """Rewrite the patterns that ONNX Runtime fuses but computes wrongly or not."""
     names: FreshNames = FreshNames(model)
     for graph, _ in model_graphs(model):
         for node in list(graph.all_nodes()):
-            if (
-                node.domain not in STANDARD_DOMAINS
-                or node.op_type not in {"MatMul", "Sigmoid"}
-                or tensor_dtype(node.inputs[0]) is not ir.DataType.DOUBLE
-            ):
+            if node.domain not in STANDARD_DOMAINS or node.op_type not in _FUSED:
                 continue
+            is_float64: bool = tensor_dtype(node.inputs[0]) is ir.DataType.DOUBLE
             if node.op_type == "MatMul":
-                if any(_is_transposed(operand) for operand in node.inputs):
+                if _is_dequantized_vector_product(node) or (
+                    is_float64 and any(_is_transposed(v) for v in node.inputs)
+                ):
                     _use_einsum(node, names)
-            elif _multiplies_its_input(node):
+            elif is_float64 and _multiplies_its_input(node):
                 _use_logistic_formula(node, names)
