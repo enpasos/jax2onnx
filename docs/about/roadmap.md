@@ -168,6 +168,9 @@ when it happens. It computes what JAX computes at that moment.
 
 * **`python -m jax2onnx.validation`** checks an installation without a checkout. The
   [results of each release](validation_results.md) are part of the documentation.
+* **The examples in the docstrings of JAX** are exported every night. With JAX
+  0.12.1, 1,573 of 1,601 examples give the results of JAX. The others need, for
+  example, a Python callback or the Schur form of a matrix.
 * **More browsers.** `allclose` can run a model in Node.js, Chromium, Firefox and
   WebKit. Before, this needed a checkout and supported Node.js and Chromium.
 * **`allclose(..., runtime=..., optimize=...)`** compares with ONNX Runtime Web, or

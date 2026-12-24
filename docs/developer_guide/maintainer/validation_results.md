@@ -20,5 +20,18 @@ request:
 The script refuses reports with failures and reports about a source tree.
 
 The nightly workflow repeats the validation with the newest versions that
-`pip install` selects. A failure there means that a new release of a dependency
+`pip install` selects. It also exports the examples in the docstrings of JAX and
+compares the results. A failure there means that a new release of a dependency
 needs attention.
+
+## Examples in the docstrings of JAX
+
+The docstrings are a measure of coverage that does not come from this project:
+
+```bash
+poetry run python scripts/check_jax_examples.py --only jax.numpy.linalg
+```
+
+Without `--only`, the script checks about 1,600 examples in 8 minutes. `--part 0/3`
+checks every third function, so that several processes can share the work. If an
+example cannot work, add its function to `KNOWN` in the script with the reason.

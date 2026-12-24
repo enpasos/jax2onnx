@@ -63,11 +63,7 @@ _EMPTY_PRIM_NAME: Final[str] = getattr(
 class EmptyPlugin(PrimitiveLeafPlugin):
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
         (out_var,) = eqn.outvars
-        params = dict(getattr(eqn, "params", {}) or {})
-
-        aval = getattr(out_var, "aval", None)
-        shape = params.get("shape", getattr(aval, "shape", ()))
-        dtype = np.dtype(params.get("dtype", getattr(aval, "dtype", np.float32)))
+        shape, dtype = out_var.aval.shape, out_var.aval.dtype
         if any(not isinstance(dim, (int, np.integer)) for dim in shape):
             lower_decomposition(ctx, eqn, partial(jnp.zeros, shape, dtype))
             return

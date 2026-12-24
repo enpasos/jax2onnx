@@ -47,7 +47,7 @@ jobs:
     name: installed package with the newest dependencies
     # Dependencies change without commits here, so this job always runs.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       JAX_PLATFORMS: cpu
 
@@ -75,6 +75,17 @@ jobs:
         venv/bin/python -m jax2onnx.validation --opset 18 --opset 23 \
           --markdown validation.md
         cat validation.md >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Export the examples in the docstrings of JAX
+      working-directory: ${{ runner.temp }}
+      run: |
+        for part in 0 1 2; do
+          venv/bin/python -W ignore \
+            "$GITHUB_WORKSPACE/scripts/check_jax_examples.py" --part "$part/3" &
+        done
+        status=0
+        for job in $(jobs -p); do wait "$job" || status=1; done
+        exit "$status"
 
   onnxruntime-web-full:
     name: onnxruntime-web full pytest
