@@ -103,6 +103,8 @@ inspect how it works and upgrade without surprises.
   kinds of indexing.
 * **Invalid models are refused.** Every node is checked against the operator
   schemas of the target opset. The error explains what is missing.
+* **An internal error stops the export.** If a graph optimization failed, the
+  half-changed model was returned with a warning in the log.
 * **Derivatives through `lax.cond` and `lax.switch`** can be exported.
 * **Empty arrays.** On ONNX Runtime 1.24, `jnp.all` of an empty array was false.
 * **Dense and normalization layers accept a single vector.** `nnx.Linear`,
@@ -128,9 +130,9 @@ when it happens. It computes what JAX computes at that moment.
 
 #### Readable models
 
-* **[Names come from the model](../user_guide/readable_models.md).** Weights, nodes and functions are named after
-  modules, attributes, dictionary keys, `jax.named_scope` and `checkpoint_name`.
-  They are unique in each graph.
+* **[Names come from the model](../user_guide/readable_models.md).** Weights, nodes
+  and functions are named after modules, attributes, dictionary keys,
+  `jax.named_scope` and `checkpoint_name`. They are unique in each graph.
 * **Inputs and outputs can be pytrees.** Every array gets a name such as
   `state.norm.mean`.
 * **Simpler graphs.** Unused nodes, needless casts and transposes are gone. If the

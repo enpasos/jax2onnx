@@ -2524,7 +2524,15 @@ def _run_optimizer_pass(opt_pass: _OptimizerPass, model: ir.Model) -> None:
 def optimize_graph(ir_model: ir.Model) -> ir.Model:
     """Run every pass on the main graph and on all functions before the next one."""
     _dbg("optimize_graph invoked")
-    # The passes change the model in place, so an error is not caught here.
     for opt_pass in _OPTIMIZER_PASSES:
-        _run_optimizer_pass(opt_pass, ir_model)
+        try:
+            _run_optimizer_pass(opt_pass, ir_model)
+        except Exception as error:
+            # The passes change the model in place. After an error it can compute
+            # something else, so the export must not continue with it.
+            error.add_note(
+                f"The error occurred in the graph optimization '{opt_pass.name}'. "
+                "Please report it at https://github.com/enpasos/jax2onnx/issues."
+            )
+            raise
     return ir_model

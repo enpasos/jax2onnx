@@ -460,14 +460,10 @@ def _activate_full_plugin_worlds_for_body() -> Iterator[None]:
         # Leaf plugins' binding_specs (e.g., nnx/jnp/lax rewrites)
         leaf_prims: list[Primitive] = []
         for cls in leaf_plugin_classes():
-            try:
-                stack.enter_context(cls.plugin_binding())
-                prim = getattr(cls, "_PRIM", None)
-                if isinstance(prim, Primitive):
-                    leaf_prims.append(prim)
-            except Exception:
-                # Best-effort; a non-leaf or misconfigured plugin should not crash nested tracing
-                logger.debug("Skipping leaf binding for %r", cls, exc_info=True)
+            stack.enter_context(cls.plugin_binding())
+            prim = getattr(cls, "_PRIM", None)
+            if isinstance(prim, Primitive):
+                leaf_prims.append(prim)
         backfill_missing_transpose_rules(leaf_prims)
         # Last, so that the scopes surround the patched calls.
         stack.enter_context(module_call_scopes())
@@ -997,10 +993,7 @@ def _iter_patch_specs() -> Iterator[PatchSpec]:
         pinfo = getattr(plugin, "patch_info", None)
         # Only function plugins implement patch_info() in this system.
         if callable(pinfo):
-            try:
-                info = pinfo()
-            except Exception:
-                continue
+            info = pinfo()
             if not info:
                 continue
             patch_fn = info.get("patch_function")

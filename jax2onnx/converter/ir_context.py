@@ -4,7 +4,6 @@ from __future__ import annotations
 from typing import (
     Any,
     Sequence,
-    Dict,
     Tuple,
     Optional,
     TYPE_CHECKING,
@@ -241,7 +240,6 @@ class IRContext:
         self._function_registry: Optional["FunctionRegistry"] = None
         self._ir_functions: list[ir.Function] = []
         # name -> {attr_name: python_value or TensorProto}
-        self._attr_overrides: Dict[str, Dict[str, Any]] = {}
         # Set by FunctionScope while emitting FunctionProto
         self._inside_function_scope: bool = False
         # Function plugin bookkeeping mirrors (always initialised for typed access)
@@ -366,12 +364,6 @@ class IRContext:
     def ir_functions(self) -> list[ir.Function]:
         return self._ir_functions
 
-    # ------------------------------- Attr overrides -----------------------------
-
-    @property
-    def attr_overrides(self) -> Dict[str, Dict[str, Any]]:
-        return self._attr_overrides
-
     @contextmanager
     def equation_name_scope(self, eqn: JaxprEqn) -> Iterator[None]:
         """Name what a lowering creates after the place of ``eqn`` in the program."""
@@ -405,34 +397,6 @@ class IRContext:
         count = self._dim_counters.get(base, 0)
         self._dim_counters[base] = count + 1
         return f"{base}_{count}"
-
-    # Record an attribute override to be applied on the final ModelProto
-    def add_node_attr_override(self, node_name: str, attrs: dict[str, object]) -> None:
-        if not node_name:
-            return
-        current = self._attr_overrides.get(node_name)
-        if current is None:
-            self._attr_overrides[node_name] = dict(attrs or {})
-        else:
-            current.update(attrs or {})
-
-    # ------------------------------------------------------------------
-    # Helper: set attributes in a way that works for both:
-    #   - function bodies (need onnx_ir Attr objects)
-    #   - top-level graphs (stash raw values, applied later in to_onnx)
-    # ------------------------------------------------------------------
-    def set_node_attrs(self, node: ir.Node, attrs: Dict[str, Any]) -> None:
-        node_name = node.name
-        if not node_name:
-            prefix = node.op_type or "node"
-            node_name = self.builder.fresh_name(prefix)
-            node.name = node_name
-        merged = dict(self._attr_overrides.get(node_name, {}))
-        merged.update(attrs)
-        self._attr_overrides[node_name] = merged
-
-    def get_node_attrs(self, node: ir.Node) -> Dict[str, Any]:
-        return self._attr_overrides.get(node.name or "", {})
 
     # ---------- Scope-agnostic external flag as graph input (top) or local value (function)
     def set_external_flag_resolver(

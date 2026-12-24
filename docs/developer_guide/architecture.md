@@ -106,7 +106,6 @@ Raw onnx_ir graph
     |
     | - attach ONNX Function bodies
     | - run IR optimizer
-    | - apply late attribute overrides and compatibility fixes
     | - replace types without support in the target opset or runtime
     | - normalize value shapes and symbolic dims
     v
@@ -150,8 +149,7 @@ materialize the referenced parameter as an explicit graph input.
 ### 2. Context Setup
 
 `IRContext` owns the active `IRBuilder`, the JAX-var-to-IR-value map, symbolic
-dimension origins, function registry, and attribute overrides. Before lowering,
-the converter:
+dimension origins and function registry. Before lowering, the converter:
 
 - binds JAXPR constants as initializers in top-level graphs;
 - emits `Constant` nodes instead when inside ONNX Function bodies;
@@ -189,7 +187,6 @@ After graph outputs are bound, `IRBuilder.to_ir_model(...)` creates the
 
 - attaches staged ONNX Functions to the model function store;
 - runs `optimize_graph`;
-- applies late attribute overrides and fills missing `Concat(axis=0)` attributes;
 - legalizes bfloat16 operators with `legalize_bfloat16_operators`;
 - replaces types and float64 patterns that ONNX Runtime cannot run, with
   `use_supported_types` and `avoid_unsupported_fusions`, and INT64 extrema
@@ -197,13 +194,12 @@ After graph outputs are bound, `IRBuilder.to_ir_model(...)` creates the
 - normalizes value shapes so symbolic dimensions are represented as
   `ir.SymbolicDim` objects where needed.
 
-Optimizer failures are non-fatal by default and logged. Set
-`JAX2ONNX_STRICT_OPTIMIZER_FAILURES=1` when the optimizer must fail the export.
+A failure in any of these steps stops the export, because a model that was
+changed halfway can compute something else.
 
-The two steps after the optimizer are not optimizations, and their failures
-always stop the export. ONNX admitted bfloat16 operator by operator, so a node
-can be invalid at the target opset although its lowering is correct (`Conv`
-before opset 22, `TopK` before 24, `Einsum` before 28). The first step casts the
+ONNX admitted bfloat16 operator by operator, so a node can be invalid at the
+target opset although its lowering is correct (`Conv` before opset 22, `TopK`
+before 24, `Einsum` before 28). `legalize_bfloat16_operators` casts the
 affected inputs to float32 and the results back to bfloat16, in the top-level
 graph, control-flow bodies and Function bodies, and raises where casts cannot
 express the fix. Plugins therefore lower bfloat16 like any other float type and
@@ -286,7 +282,7 @@ a call is recorded.
 receives. Inputs, outputs, and nodes belong to its native graph rather than a
 second project-specific function representation. Finalization clones the body
 graph to keep its values independent of the construction context and preserves
-opsets, names, and late attribute overrides.
+opsets and names.
 
 ## Control Flow
 
@@ -326,8 +322,8 @@ runtime dimension from the correct tensor instead of guessing from labels alone.
 
 ## Optimizer Boundary
 
-The optimizer runs after raw IR lowering and before late attribute overrides.
-Its pass order is documented in the [IR Optimizer Guide](advanced_topics/ir_optimizer.md).
+The optimizer runs after raw IR lowering and before the steps that adapt the model
+to the target opset and the runtime. Its pass order is documented in the [IR Optimizer Guide](advanced_topics/ir_optimizer.md).
 The [graph rewrite reference](advanced_topics/ir_optimizer.md#graph-rewrite-reference)
 demonstrates typed outputs, metadata preservation, and native ownership.
 

@@ -114,6 +114,5 @@ class FunctionScope:
             graph=body_graph,
             attributes=[],
         )
-        setattr(function, "_attr_overrides", dict(self.ctx.attr_overrides))
         self._state = "sealed"
         return function

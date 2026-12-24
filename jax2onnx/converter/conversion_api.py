@@ -14,7 +14,6 @@ from typing import (
     Sequence,
     Tuple,
     Union,
-    cast,
 )
 from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass, replace
@@ -24,7 +23,6 @@ import jax
 from jax import export as jax_export
 import numpy as np
 import onnx_ir as ir
-from onnx_ir import Attr, AttributeType
 from onnx_ir.traversal import RecursiveGraphIterator
 
 from jax2onnx.ir_utils import (
@@ -73,7 +71,6 @@ InputSpec = Union[jax.ShapeDtypeStruct, ShapeTupleSpec]
 
 _ORT_SAFE_IR_VERSION: int = 10
 _LOGGER: logging.Logger = logging.getLogger(__name__)
-_STRICT_OPTIMIZER_FAILURES_ENV: str = "JAX2ONNX_STRICT_OPTIMIZER_FAILURES"
 _NHWC_TO_NCHW_PERM: tuple[int, int, int, int] = (0, 3, 1, 2)
 _NCHW_TO_NHWC_PERM: tuple[int, int, int, int] = (0, 2, 3, 1)
 _current_eqn_scope: Callable[..., object] = _lowering_dispatch.current_eqn_scope
@@ -103,45 +100,6 @@ def _to_ir_shape(shape_tuple: Sequence[ShapeDimSpec]) -> "ir.Shape":
         shape_tuple,
         parse_integer_like=False,
     )
-
-
-def _convert_ir_attr(name: str, value: object) -> Optional[Attr]:
-    if isinstance(value, Attr):
-        return value
-
-    attr_value: object = value
-    attr_type: Optional[AttributeType] = None
-    if isinstance(value, (np.bool_, np.integer)):
-        attr_value = int(value)
-    elif isinstance(value, np.floating):
-        attr_value = float(value)
-    elif isinstance(value, (list, tuple)):
-        if all(isinstance(x, (bool, np.bool_, int, np.integer)) for x in value):
-            attr_value = [int(x) for x in value]
-            attr_type = AttributeType.INTS
-        elif all(isinstance(x, (float, np.floating)) for x in value):
-            attr_value = [float(x) for x in value]
-            attr_type = AttributeType.FLOATS
-        elif all(isinstance(x, str) for x in value):
-            attr_value = list(value)
-            attr_type = AttributeType.STRINGS
-
-    try:
-        return ir.convenience.convert_attribute(name, cast(Any, attr_value), attr_type)
-    except (TypeError, ValueError):
-        pass
-
-    try:
-        tensor_value = (
-            attr_value
-            if hasattr(attr_value, "data_type")
-            else ir.tensor(np.asarray(attr_value))
-        )
-        return ir.convenience.convert_attribute(
-            name, cast(Any, tensor_value), AttributeType.TENSOR
-        )
-    except Exception:
-        return None
 
 
 def _as_sds_list(inputs: Sequence[InputSpec]) -> List["jax.ShapeDtypeStruct"]:
@@ -226,39 +184,6 @@ def _validate_layout_indices(
         seen.add(idx)
         normalized.append(idx)
     return tuple(normalized)
-
-
-def _log_nonfatal_stage_failure(stage: str, exc: BaseException) -> None:
-    _LOGGER.warning("%s skipped after %s: %s", stage, type(exc).__name__, exc)
-    _LOGGER.debug("Nonfatal export failure in %s", stage, exc_info=exc)
-
-
-def _env_flag_enabled(name: str) -> bool:
-    value = os.getenv(name)
-    if value is None:
-        return False
-    return value.strip().lower() not in {"", "0", "false", "no", "off"}
-
-
-def _resolve_strict_optimizer_failures(
-    strict_optimizer_failures: Optional[bool],
-) -> bool:
-    if strict_optimizer_failures is not None:
-        return strict_optimizer_failures
-    return _env_flag_enabled(_STRICT_OPTIMIZER_FAILURES_ENV)
-
-
-def _optimize_graph_with_failure_policy(
-    model: ir.Model,
-    *,
-    strict_optimizer_failures: Optional[bool],
-) -> None:
-    try:
-        optimize_graph(model)
-    except Exception as exc:
-        if _resolve_strict_optimizer_failures(strict_optimizer_failures):
-            raise
-        _log_nonfatal_stage_failure("optimize_graph", exc)
 
 
 # Deprecated compatibility alias for TYPE_CHECKING-only legacy plugin imports.
@@ -368,68 +293,11 @@ def _finalize_model_value_shapes(model_proto: ir.Model) -> None:
             _normalize_value_shape(value)
 
 
-def _apply_ir_attr_overrides_to_graph(
-    gr: ir.Graph, overrides: dict[str, dict[str, object]]
-) -> None:
-    if not overrides:
-        return
-    name2node: Dict[str, ir.Node] = {
-        node.name: node for node in gr.all_nodes() if node.name
-    }
-
-    for nm, kv in (overrides or {}).items():
-        node = name2node.get(nm)
-        if node is None or kv is None:
-            continue
-        for attr_name, attr_value in kv.items():
-            attr_obj = _convert_ir_attr(attr_name, attr_value)
-            if attr_obj is not None:
-                node.attributes[attr_name] = attr_obj
-
-
-def _fix_concat_axis_in_graph(gr: ir.Graph) -> None:
-    for node in gr.all_nodes():
-        if node.op_type != "Concat":
-            continue
-        if "axis" in node.attributes:
-            continue
-        node.attributes["axis"] = ir.convenience.convert_attribute("axis", 0)
-
-
-def _apply_late_ir_attr_overrides(ir_model: ir.Model, ctx: IRContext) -> None:
-    _apply_ir_attr_overrides_to_graph(ir_model.graph, ctx.attr_overrides)
-    _fix_concat_axis_in_graph(ir_model.graph)
-
-    missing_overrides = object()
-    for fn in iter_ir_functions(ir_model.functions):
-        try:
-            graph_obj = getattr(fn, "graph", None)
-            if graph_obj is None:
-                continue
-            raw_overrides: object = missing_overrides
-            if hasattr(fn, "_attr_overrides"):
-                raw_overrides = object.__getattribute__(fn, "_attr_overrides")
-            if raw_overrides is missing_overrides:
-                fn_overrides = dict(ctx.attr_overrides or {})
-            elif isinstance(raw_overrides, Mapping):
-                fn_overrides = dict(
-                    cast(Mapping[str, dict[str, object]], raw_overrides)
-                )
-            else:
-                fn_overrides = {}
-            _apply_ir_attr_overrides_to_graph(graph_obj, fn_overrides)
-            _fix_concat_axis_in_graph(graph_obj)
-        except Exception as exc:
-            fn_name = getattr(fn, "name", "<unnamed function>")
-            _log_nonfatal_stage_failure(f"function postprocess for {fn_name}", exc)
-
-
 def _build_and_finalize_ir_model(
     ctx: IRContext,
     *,
     model_name: str,
     protective_clone: bool,
-    strict_optimizer_failures: Optional[bool] = None,
 ) -> ir.Model:
     ir_model = ctx.builder.to_ir_model(
         name=model_name,
@@ -439,12 +307,7 @@ def _build_and_finalize_ir_model(
 
     _attach_ir_functions(ir_model, ctx)
 
-    _optimize_graph_with_failure_policy(
-        ir_model,
-        strict_optimizer_failures=strict_optimizer_failures,
-    )
-
-    _apply_late_ir_attr_overrides(ir_model, ctx)
+    optimize_graph(ir_model)
 
     # Not an optimization: a failure here must stop the export instead of
     # leaving a model that the target opset rejects.
@@ -453,11 +316,7 @@ def _build_and_finalize_ir_model(
     compare_int64_exactly(ir_model)
     avoid_unsupported_fusions(ir_model)
 
-    try:
-        _finalize_model_value_shapes(ir_model)
-    except Exception as exc:
-        _log_nonfatal_stage_failure("finalize_model_value_shapes", exc)
-
+    _finalize_model_value_shapes(ir_model)
     raise_ir_version_for_dtypes(ir_model)
     return ir_model
 
@@ -727,7 +586,6 @@ def to_onnx(
     input_names: Optional[Sequence[str]] = None,
     output_names: Optional[Sequence[str]] = None,
     normalization_mode: str = "auto",
-    strict_optimizer_failures: Optional[bool] = None,
     state: Optional[StateInputs] = None,
     source: Optional[Callable[..., Any]] = None,
 ) -> ir.Model:
@@ -779,7 +637,6 @@ def to_onnx(
         ctx,
         model_name=model_name,
         protective_clone=protective_clone,
-        strict_optimizer_failures=strict_optimizer_failures,
     )
     name_interface(
         model.graph,
