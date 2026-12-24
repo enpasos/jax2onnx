@@ -2,24 +2,27 @@
 
 from __future__ import annotations
 
-from typing import ClassVar, Final
+from collections.abc import Callable
+from typing import ClassVar
 
 import equinox as eqx
+import jax
 from jax.core import ShapedArray
 from jax.extend.core import Primitive
 
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
+    construct_and_call,
     register_native_primitive,
 )
 
-_EQX_BATCH_NORM: Final[eqx.nn.BatchNorm] = eqx.nn.BatchNorm(
-    input_size=3,
-    axis_name="batch",
-    inference=True,
-    mode="ema",
-)
-_EQX_BATCH_NORM_STATE: Final[eqx.nn.State] = eqx.nn.State(_EQX_BATCH_NORM)
+
+def _batch_norm_inference() -> Callable[[jax.Array], jax.Array]:
+    layer = eqx.nn.BatchNorm(
+        input_size=3, axis_name="batch", inference=True, mode="ema"
+    )
+    state = eqx.nn.State(layer)
+    return lambda x: layer(x, state)[0]
 
 
 @register_native_primitive(
@@ -37,11 +40,7 @@ _EQX_BATCH_NORM_STATE: Final[eqx.nn.State] = eqx.nn.State(_EQX_BATCH_NORM)
     testcases=[
         {
             "testcase": "eqx_batch_norm_inference",
-            "callable": lambda x, _mod=_EQX_BATCH_NORM, _state=_EQX_BATCH_NORM_STATE: _mod(
-                x, _state
-            )[
-                0
-            ],
+            "callable": construct_and_call(_batch_norm_inference),
             "input_shapes": [(3, 4, 4)],
             "expected_output_shapes": [(3, 4, 4)],
             "run_only_f32_variant": True,

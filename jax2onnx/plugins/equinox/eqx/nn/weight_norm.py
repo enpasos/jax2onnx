@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, ClassVar, Final
+from typing import Any, Callable, ClassVar
 
 import equinox as eqx
 import jax
@@ -13,15 +13,20 @@ from jax.extend.core import Primitive
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
+    construct_and_call,
     register_native_primitive,
+    with_prng_key,
 )
 
-_EQX_WEIGHT_NORM_LINEAR: Final[eqx.nn.WeightNorm] = eqx.nn.WeightNorm(
-    eqx.nn.Linear(8, 4, key=jax.random.PRNGKey(0))
-)
-_EQX_WEIGHT_NORM_CONV2D: Final[eqx.nn.WeightNorm] = eqx.nn.WeightNorm(
-    eqx.nn.Conv2d(3, 5, kernel_size=3, key=jax.random.PRNGKey(1))
-)
+
+def _batched_linear(*, key: jax.Array) -> Callable[[jax.Array], jax.Array]:
+    layer = eqx.nn.WeightNorm(eqx.nn.Linear(8, 4, key=key))
+    batched: Callable[[jax.Array], jax.Array] = jax.vmap(layer)
+    return batched
+
+
+def _conv2d(*, key: jax.Array) -> eqx.nn.WeightNorm:
+    return eqx.nn.WeightNorm(eqx.nn.Conv2d(3, 5, kernel_size=3, key=key))
 
 
 @register_native_primitive(
@@ -37,14 +42,14 @@ _EQX_WEIGHT_NORM_CONV2D: Final[eqx.nn.WeightNorm] = eqx.nn.WeightNorm(
     testcases=[
         {
             "testcase": "eqx_weight_norm_linear",
-            "callable": lambda x, _mod=_EQX_WEIGHT_NORM_LINEAR: jax.vmap(_mod)(x),
+            "callable": construct_and_call(_batched_linear, key=with_prng_key(0)),
             "input_shapes": [("B", 8)],
             "expected_output_shapes": [("B", 4)],
             "run_only_f32_variant": True,
         },
         {
             "testcase": "eqx_weight_norm_conv2d",
-            "callable": _EQX_WEIGHT_NORM_CONV2D,
+            "callable": construct_and_call(_conv2d, key=with_prng_key(1)),
             "input_shapes": [(3, 8, 8)],
             "expected_output_shapes": [(5, 6, 6)],
             "run_only_f32_variant": True,

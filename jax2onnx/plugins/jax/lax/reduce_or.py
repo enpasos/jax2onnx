@@ -6,6 +6,7 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
@@ -42,9 +43,7 @@ from jax2onnx.plugins.plugin_system import (
         {
             "testcase": "reduce_or_one_true",
             "callable": lambda x: jax.lax.reduce_or(x, axes=tuple(range(x.ndim))),
-            "input_values": [
-                jnp.array([[False, False], [True, False]], dtype=jnp.bool_)
-            ],
+            "input_values": [np.array([[False, False], [True, False]], dtype=np.bool_)],
             "post_check_onnx_graph": EG(
                 ["Cast:2x2 -> ReduceSum -> Cast"],
                 no_unused_inputs=True,
@@ -67,7 +66,7 @@ from jax2onnx.plugins.plugin_system import (
         {
             "testcase": "reduce_or_no_axes",
             "callable": lambda x: jax.lax.reduce_or(x, axes=()),
-            "input_values": [jnp.array([False, True, False], dtype=jnp.bool_)],
+            "input_values": [np.array([False, True, False], dtype=np.bool_)],
             "post_check_onnx_graph": EG(
                 ["Identity:3"],
                 no_unused_inputs=True,

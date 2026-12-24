@@ -115,7 +115,8 @@ Read the relevant guide before editing a subsystem:
   Each dtype variant must configure the callable. Keep fixed
   `expected_output_dtypes` fixed; use `with_requested_dtype()` only for results
   that vary with the prepared dtype. Use `with_prng_key(...)` for JAX key
-  arguments; do not construct random module state at import, and split keys
+  arguments; do not construct models or JAX arrays at import (a test rejects
+  plugins that compile while they load; use NumPy test inputs), and split keys
   before separate consumers. Primitive parameters must be hashable.
 - **Keep metadata and validation aligned.** Put `expect_graph` assertions beside
   testcase metadata and update them when lowering changes. Add numeric,

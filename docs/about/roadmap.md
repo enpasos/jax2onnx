@@ -97,7 +97,9 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 
 * **Installation with JAX 0.12.2.** Flax up to 0.12.12 cannot be imported with
   JAX 0.12.2, which made every export fail. jax2onnx now requires an older
-  JAX, and an export without a working Flax names the cause and the fix. See [Dependencies](dependencies.md#jax-0122-does-not-work-with-flax-01212).
+  JAX. Where Flax still cannot be imported, a warning names the cause and the
+  fix, and models without Flax can be exported. See
+  [Dependencies](dependencies.md#jax-0122-does-not-work-with-flax-01212).
 * **`lax.cumlogsumexp` no longer overflows.** Entries above about 88 returned
   `inf` in float32, and entries below about -104 returned `-inf`. The export now
   sums relative to the running maximum in a `Loop`, which matches JAX but runs
@@ -106,6 +108,20 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   now declare the [IR version](dependencies.md#ir-version-of-exported-models)
   that introduced `INT2`, `UINT2`, `FLOAT4E2M1` or `FLOAT8E8M0`. Other models
   keep IR version 10.
+
+#### Faster start
+
+[@yutomi7a](https://github.com/yutomi7a) reported both points in the
+[design notes of jaxodide](https://github.com/yutomi7a/jaxodide)
+([#352](https://github.com/enpasos/jax2onnx/issues/352)).
+
+* **The first export starts about eight seconds earlier.** Loading the plugins
+  built Equinox test models and compiled small JAX programs. This now happens
+  only in the tests, and an export no longer loads the examples. The first
+  export of a small function took 1.2 instead of 9.4 seconds of CPU time.
+* **Flax, Equinox and dm-pix can be missing.** An export needs only the
+  [libraries that the model uses](dependencies.md#exports-without-flax-equinox-or-dm-pix).
+  Before, a missing one led to many tracebacks and usually to a failed export.
 
 ## Current Version
 

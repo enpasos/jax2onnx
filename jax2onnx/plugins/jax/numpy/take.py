@@ -11,7 +11,6 @@ import numpy as np
 from jax.typing import DTypeLike
 from numpy.typing import ArrayLike
 import onnx_ir as ir
-from flax import nnx
 from jax2onnx._compat.jax import (
     JaxprEqn,
     ShapedArray,
@@ -33,31 +32,21 @@ from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     construct_and_call,
     register_native_primitive,
+    with_prng_key,
     with_requested_dtype,
-    with_rng_seed,
 )
 
 
 _TAKE_PRIM: Final = make_jnp_primitive("jax.numpy.take")
 
 
-class _ArangeTakeModule(nnx.Module):
-    def __init__(
-        self,
-        num_embeddings: int,
-        features: int,
-        *,
-        dtype: DTypeLike = jnp.float32,
-        rngs: nnx.Rngs,
-    ):
-        self.embedding = nnx.Param(
-            jax.random.normal(rngs.params(), (num_embeddings, features), dtype=dtype)
-        )
+def _take_positions(*, dtype: DTypeLike, key: jax.Array) -> Callable[..., jax.Array]:
+    embedding = jax.random.normal(key, (10, 16), dtype=dtype)
 
-    def __call__(self, x: jax.Array) -> jax.Array:
-        seq_len = x.shape[1]
-        indices = jnp.arange(seq_len)
-        return jnp.take(self.embedding.value, indices, axis=0)
+    def take(x: jax.Array) -> jax.Array:
+        return jnp.take(embedding, jnp.arange(x.shape[1]), axis=0)
+
+    return take
 
 
 def _canonical_axis(axis: int, rank: int) -> int:
@@ -110,11 +99,7 @@ def _as_int64(
         {
             "testcase": "take_data_dependent_indices",
             "callable": construct_and_call(
-                _ArangeTakeModule,
-                num_embeddings=10,
-                features=16,
-                dtype=with_requested_dtype(),
-                rngs=with_rng_seed(0),
+                _take_positions, dtype=with_requested_dtype(), key=with_prng_key(0)
             ),
             "input_shapes": [(3, 10)],
             "input_dtypes": [jnp.float32],

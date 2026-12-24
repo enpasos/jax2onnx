@@ -8,6 +8,7 @@ from typing import Any, Callable, ClassVar, Final
 import equinox as eqx
 import jax.core as jax_core
 import jax.numpy as jnp
+import numpy as np
 import onnx_ir as ir
 from jax.extend.core import Primitive
 from jax.interpreters import batching
@@ -19,17 +20,13 @@ from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._utils import cast_param_like
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
+    construct_and_call,
     register_native_primitive,
 )
 
 
 EQX_PRELU_PRIM: Final[Primitive] = Primitive("eqx.nn.prelu")
 EQX_PRELU_PRIM.multiple_results = False
-
-_EQX_PRELU_DEFAULT: Final[eqx.nn.PReLU] = eqx.nn.PReLU()
-_EQX_PRELU_CHANNELWISE: Final[eqx.nn.PReLU] = eqx.nn.PReLU(
-    init_alpha=jnp.asarray([0.1, 0.2, 0.3], dtype=jnp.float32)
-)
 
 
 @register_native_primitive(
@@ -44,7 +41,7 @@ _EQX_PRELU_CHANNELWISE: Final[eqx.nn.PReLU] = eqx.nn.PReLU(
     testcases=[
         {
             "testcase": "eqx_prelu_default",
-            "callable": _EQX_PRELU_DEFAULT,
+            "callable": construct_and_call(eqx.nn.PReLU),
             "input_shapes": [("B", 5)],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
@@ -55,7 +52,9 @@ _EQX_PRELU_CHANNELWISE: Final[eqx.nn.PReLU] = eqx.nn.PReLU(
         },
         {
             "testcase": "eqx_prelu_channelwise",
-            "callable": _EQX_PRELU_CHANNELWISE,
+            "callable": construct_and_call(
+                eqx.nn.PReLU, init_alpha=np.asarray([0.1, 0.2, 0.3], np.float32)
+            ),
             "input_shapes": [(2, 3)],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(

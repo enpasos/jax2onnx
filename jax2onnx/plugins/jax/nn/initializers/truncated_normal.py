@@ -45,7 +45,7 @@ def _initializer_callable(key: Any) -> Any:
         {
             "testcase": "initializer",
             "callable": _initializer_callable,
-            "input_values": [jax.random.PRNGKey(0)],
+            "input_values": [np.zeros(2, np.uint32)],
             "expected_output_shapes": [(4, 5)],
             "expected_output_dtypes": [jnp.float32],
             "run_only_f32_variant": True,
@@ -59,7 +59,7 @@ def _initializer_callable(key: Any) -> Any:
             "callable": lambda key: jax.random.truncated_normal(
                 key, -2.0, 2.0, (3, 3), jnp.float32
             ),
-            "input_values": [jax.random.PRNGKey(0)],
+            "input_values": [np.zeros(2, np.uint32)],
             "expected_output_shapes": [(3, 3)],
             "expected_output_dtypes": [jnp.float32],
             "run_only_f32_variant": True,
@@ -89,8 +89,8 @@ def _initializer_callable(key: Any) -> Any:
                 key, -2.0, 2.0, (x.shape[-1], 128), jnp.float32
             ),
             "input_values": [
-                jax.random.PRNGKey(0),
-                jnp.ones((1, 10), dtype=jnp.float32),
+                np.zeros(2, np.uint32),
+                np.ones((1, 10), np.float32),
             ],
             "expected_output_shapes": [(10, 128)],
             "expected_output_dtypes": [jnp.float32],

@@ -12,54 +12,51 @@ from jax.extend.core import Primitive
 from jax.interpreters import batching
 
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
-from jax2onnx.plugins.flax.nnx import group_norm as nnx_group_norm
-from jax2onnx.plugins.plugin_system import register_native_primitive
+from jax2onnx.plugins import _group_norm
+from jax2onnx.plugins.plugin_system import (
+    construct_and_call,
+    register_native_primitive,
+)
 
 
 _GROUP_NORM_STATE_SENTINEL: Final = (
     inspect.signature(eqx.nn.GroupNorm.__call__).parameters["state"].default
 )
 
-_EQX_GROUP_NORM: Final[eqx.nn.GroupNorm] = eqx.nn.GroupNorm(
-    groups=4,
-    channels=8,
-    eps=1e-5,
-    channelwise_affine=True,
-)
-_EQX_GROUP_NORM_NO_AFFINE: Final[eqx.nn.GroupNorm] = eqx.nn.GroupNorm(
-    groups=4,
-    channels=None,
-    eps=1e-5,
-    channelwise_affine=False,
-)
-EXPECT_GROUP_NORM_FALLBACK: Final = nnx_group_norm.EXPECT_GROUP_NORM_EXPLICIT_SLOW
+EXPECT_GROUP_NORM_FALLBACK: Final = _group_norm.EXPECT_GROUP_NORM_EXPLICIT_SLOW
 
 
 @register_native_primitive(
     jaxpr_primitive="eqx.nn.group_norm",
     jax_doc="https://docs.kidger.site/equinox/api/nn/normalisation/#equinox.nn.GroupNorm",
-    onnx=nnx_group_norm.GROUP_NORM_EXPLICIT_COMPONENTS,
+    onnx=_group_norm.GROUP_NORM_EXPLICIT_COMPONENTS,
     since="0.12.2",
     context="primitives.eqx",
     component="group_norm",
     testcases=[
         {
             "testcase": "eqx_group_norm_rank3",
-            "callable": _EQX_GROUP_NORM,
+            "callable": construct_and_call(
+                eqx.nn.GroupNorm, groups=4, channels=8, eps=1e-5
+            ),
             "input_shapes": [(8, 4, 4)],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EXPECT_GROUP_NORM_FALLBACK,
         },
         {
             "testcase": "eqx_group_norm_no_affine",
-            "callable": _EQX_GROUP_NORM_NO_AFFINE,
+            "callable": construct_and_call(
+                eqx.nn.GroupNorm, groups=4, eps=1e-5, channelwise_affine=False
+            ),
             "input_shapes": [(8, 4, 4)],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EXPECT_GROUP_NORM_FALLBACK,
         },
         {
             "testcase": "eqx_group_norm_opset18",
-            "callable": _EQX_GROUP_NORM,
+            "callable": construct_and_call(
+                eqx.nn.GroupNorm, groups=4, channels=8, eps=1e-5
+            ),
             "input_shapes": [(8, 4, 4)],
             "run_only_f32_variant": True,
             "opset_version": 18,
@@ -67,7 +64,7 @@ EXPECT_GROUP_NORM_FALLBACK: Final = nnx_group_norm.EXPECT_GROUP_NORM_EXPLICIT_SL
         },
     ],
 )
-class GroupNormPlugin(nnx_group_norm.GroupNormPlugin):
+class GroupNormPlugin(_group_norm.GroupNormLowering):
     """IR-only framework-faithful decomposition for ``equinox.nn.GroupNorm``."""
 
     _PRIM: ClassVar[Primitive] = Primitive("eqx.nn.group_norm")
@@ -138,30 +135,7 @@ class GroupNormPlugin(nnx_group_norm.GroupNormPlugin):
         return wrapped
 
 
-@GroupNormPlugin._PRIM.def_impl
-def _impl_group_norm(
-    x: Any,
-    scale: Any,
-    bias: Any,
-    *,
-    epsilon: float,
-    num_groups: int,
-    channel_axis: int,
-    use_fast_variance: bool,
-    clamp_negative_variance: bool,
-    batch_rank: int,
-) -> Any:
-    return nnx_group_norm._impl_group_norm(
-        x,
-        scale,
-        bias,
-        epsilon=epsilon,
-        num_groups=num_groups,
-        channel_axis=channel_axis,
-        use_fast_variance=use_fast_variance,
-        clamp_negative_variance=clamp_negative_variance,
-        batch_rank=batch_rank,
-    )
+GroupNormPlugin._PRIM.def_impl(_group_norm.group_norm)
 
 
 def _group_norm_batch_rule(
