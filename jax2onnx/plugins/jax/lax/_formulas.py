@@ -521,6 +521,154 @@ def digamma(x: jax.Array) -> jax.Array:
 
 
 @_in_full_precision
+def lgamma(x: jax.Array) -> jax.Array:
+    reflect = x < 0.5
+    z = lax.select(reflect, -x, x - 1)
+    series = _LANCZOS_BASE + sum(
+        coefficient / (z + k) for k, coefficient in enumerate(_LANCZOS, 1)
+    )
+    shift = _LANCZOS_G + 0.5
+    log_t = math.log(shift) + lax.log1p(z / shift)
+    # The product of z and log_t alone could overflow.
+    value = (z + 0.5 - (z + shift) / log_t) * log_t
+    value = math.log(2 * math.pi) / 2 + value + lax.log(series)
+    # The sine has period two, and pi * x is inexact for a large x.
+    distance = lax.abs(x - lax.round(x, lax.RoundingMethod.TO_NEAREST_EVEN))
+    log_sine = lax.log(lax.sin(math.pi * distance))
+    # At a pole, the logarithm is infinite.
+    reflection = lax.select(
+        lax.is_finite(log_sine), math.log(math.pi) - log_sine - value, -log_sine
+    )
+    value = lax.select(reflect, reflection, value)
+    return lax.select(lax.abs(x) == math.inf, lax.abs(x), value)
+
+
+# Chebyshev coefficients of the Bessel function from the Cephes library, for
+# arguments up to 8 and above.
+_I1E_UP_TO_8: Final[tuple[float, ...]] = (
+    2.77791411276104639959e-18,
+    -2.11142121435816608115e-17,
+    1.55363195773620046921e-16,
+    -1.10559694773538630805e-15,
+    7.60068429473540693410e-15,
+    -5.04218550472791168711e-14,
+    3.22379336594557470981e-13,
+    -1.98397439776494371520e-12,
+    1.17361862988909016308e-11,
+    -6.66348972350202774223e-11,
+    3.62559028155211703701e-10,
+    -1.88724975172282928790e-9,
+    9.38153738649577178388e-9,
+    -4.44505912879632808065e-8,
+    2.00329475355213526229e-7,
+    -8.56872026469545474066e-7,
+    3.47025130813767847674e-6,
+    -1.32731636560394358279e-5,
+    4.78156510755005422638e-5,
+    -1.61760815825896745588e-4,
+    5.12285956168575772895e-4,
+    -1.51357245063125314899e-3,
+    4.15642294431288815669e-3,
+    -1.05640848946261981558e-2,
+    2.47264490306265168283e-2,
+    -5.29459812080949914269e-2,
+    1.02643658689847095384e-1,
+    -1.76416518357834055153e-1,
+    2.52587186443633654823e-1,
+)
+_I1E_ABOVE_8: Final[tuple[float, ...]] = (
+    7.51729631084210481353e-18,
+    4.41434832307170791151e-18,
+    -4.65030536848935832153e-17,
+    -3.20952592199342395980e-17,
+    2.96262899764595013876e-16,
+    3.30820231092092828324e-16,
+    -1.88035477551078244854e-15,
+    -3.81440307243700780478e-15,
+    1.04202769841288027642e-14,
+    4.27244001671195135429e-14,
+    -2.10154184277266431302e-14,
+    -4.08355111109219731823e-13,
+    -7.19855177624590851209e-13,
+    2.03562854414708950722e-12,
+    1.41258074366137813316e-11,
+    3.25260358301548823856e-11,
+    -1.89749581235054123450e-11,
+    -5.58974346219658380687e-10,
+    -3.83538038596423702205e-9,
+    -2.63146884688951950684e-8,
+    -2.51223623787020892529e-7,
+    -3.88256480887769039346e-6,
+    -1.10588938762623716291e-4,
+    -9.76109749136146840777e-3,
+    7.78576235018280120474e-1,
+)
+
+
+def _chebyshev(x: jax.Array, coefficients: Sequence[float]) -> jax.Array:
+    """Evaluate a Chebyshev series in ``x / 2``, with the highest order first."""
+    b0 = b1 = b2 = lax.full_like(x, 0)
+    for coefficient in coefficients:
+        b0, b1, b2 = x * b0 - b1 + coefficient, b0, b1
+    return (b0 - b2) / 2
+
+
+@_in_full_precision
+def bessel_i1e(x: jax.Array) -> jax.Array:
+    a = lax.abs(x)
+    near = a * _chebyshev(a / 2 - 2, _I1E_UP_TO_8)
+    # Keep the unused branch finite.
+    far_a = lax.max(a, lax.full_like(x, 8))
+    far = _chebyshev(32 / far_a - 2, _I1E_ABOVE_8) / lax.sqrt(far_a)
+    return lax.sign(x) * lax.select(a <= 8, near, far)
+
+
+# The numbers (2 * k)! / B(2 * k) of the Euler-Maclaurin formula, from k = 12 to 1.
+_ZETA: Final[tuple[float, ...]] = (
+    -7.1661652561756670113e18,
+    1.8152105401943546773e17,
+    -4.5979787224074726105e15,
+    1.1646782814350067249e14,
+    -2.950130727918164224e12,
+    7.47242496e10,
+    -1.8924375803183791606e9,
+    47900160.0,
+    -1209600.0,
+    30240.0,
+    -720.0,
+    12.0,
+)
+
+
+@_in_full_precision
+def zeta(x: jax.Array, q: jax.Array) -> jax.Array:
+    """Compute the Hurwitz zeta function like XLA and the Cephes library."""
+    terms = 10
+    first = sum(lax.pow(q + k, -x) for k in range(terms))
+    a = q + terms
+    power = lax.pow(a, -x)
+    inverse_square = 1 / (a * a)
+    tail = lax.full_like(x, 0)
+    for k, coefficient in enumerate(_ZETA[:-1]):
+        order = 2 * (len(_ZETA) - k) - 1
+        factor = (x + (order - 1)) * (x + (order - 2))
+        tail = factor * (inverse_square * tail + 1 / coefficient)
+    tail = x / a * (1 / _ZETA[-1] + inverse_square * tail)
+    value = first + power * (a / (x - 1)) + power * (0.5 + tail)
+    # Beyond this point the tail adds nothing. For an infinite q it is undefined.
+    small = lax.abs(power) <= lax.abs(first) * float(jnp.finfo(x.dtype).eps)
+    value = lax.select(small, first, value)
+    infinity, undefined = (lax.full_like(value, c) for c in (math.inf, math.nan))
+    # The powers of a negative number are real only for an integer x.
+    is_integer = x == lax.floor(x)
+    value = lax.select((q <= 0) & ~is_integer, undefined, value)
+    is_even = is_integer & (lax.rem(x, lax.full_like(x, 2)) == 0)
+    at_pole = (q <= 0) & (q == lax.floor(q))
+    value = lax.select(at_pole, lax.select(is_even, infinity, undefined), value)
+    return lax.select(x == 1, infinity, lax.select(x < 1, undefined, value))
+
+
+@_in_full_precision
 def polygamma(n: jax.Array, x: jax.Array) -> jax.Array:
     order = n + 1
     sign = 2 * lax.rem(n, lax.full_like(n, 2)) - 1

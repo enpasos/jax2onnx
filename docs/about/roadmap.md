@@ -90,8 +90,8 @@ inspect how it works and upgrade without surprises.
   negative positions, `dynamic_slice`, `dynamic_update_slice` and `x.at[...]`.
   `x.at[...].apply(f)` wrote zeros.
 * **Special functions agree with JAX.** `gammainc`, `betainc`, `erf_inv`,
-  `digamma`, `lgamma`, `tan` and others were inaccurate or wrong for part of their
-  range.
+  `digamma`, `lgamma`, `zeta`, `tan` and others were inaccurate or wrong for part of
+  their range.
 * **More types load and compute correctly.** This covers float64 and integer
   convolutions and pools, float64 activations, float16 attention, small integers
   and booleans, and the largest and smallest of int64 values on ONNX Runtime

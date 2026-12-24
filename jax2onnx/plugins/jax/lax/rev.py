@@ -65,7 +65,13 @@ class RevPlugin(PrimitiveLeafPlugin):
     def lower(self, ctx: NativeLoweringContext, eqn: JaxprEqn) -> None:
         (x_var,), (out_var,) = eqn.invars, eqn.outvars
         x = ctx.require_value_for_var(x_var)
-        axes = tuple(int(axis) for axis in eqn.params["dimensions"])
+        # Reversing up to one entry changes nothing. For an empty axis, ONNX before
+        # 1.24 also infers a wrong size.
+        axes = tuple(
+            int(axis)
+            for axis in eqn.params["dimensions"]
+            if x_var.aval.shape[axis] not in (0, 1)
+        )
         if not axes:
             ctx.bind_value_for_var(out_var, x)
             return

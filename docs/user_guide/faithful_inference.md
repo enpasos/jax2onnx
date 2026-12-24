@@ -157,6 +157,8 @@ follows:
 | A float outside the range of `int32`, `uint32` or `int64`, or NaN, in `astype` | Saturates; NaN gives 0 | Another integer, which depends on the CPU |
 | `x[i]` with an index outside the array that is only known at run time | Uses the nearest valid index | The run fails; `jnp.take(x, i, mode="clip")` exports the JAX behavior |
 | `jnp.take(x, i, axis=0)` or an embedding layer with an index outside the array that is only known at run time | Gives NaN, or the smallest integer | The run fails; `mode="fill"` exports the JAX behavior |
+| A float32 result below `1.2e-38`, or a float64 result below `2.2e-308` | Rounds to 0 | Keeps a small number |
+| `jax.nn.sigmoid(x)` in float32 for `x` below about -10 | Accurate to 7 digits | Has an absolute error near 6e-8 and is 0 from -18 on, so its logarithm is `-inf`. `jax.nn.log_sigmoid` is accurate |
 
 Results of floating-point arithmetic can also differ by rounding; see
 [Numerical Differences](known_limitations.md#numerical-differences).
