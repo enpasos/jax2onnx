@@ -1,6 +1,6 @@
 # Migrating to 1.0
 
-This page lists the changes between 0.21 and 1.0 that can require a change in
+This page lists the changes between 0.22 and 1.0 that can require a change in
 your code. The [release notes](roadmap.md) describe everything else.
 
 ## Quick check
@@ -16,9 +16,9 @@ your code. The [release notes](roadmap.md) describe everything else.
 Outputs were named after the last operation of the graph. They now have fixed
 names:
 
-| Result of the function | 0.21 | 1.0 |
+| Result of the function | 0.22 | 1.0 |
 | --- | --- | --- |
-| `jnp.sin(x)` | `sin_out_0` | `out_0` |
+| `jnp.sin(x)` | `jnp_sin_out_0` | `out_0` |
 | `(jnp.sin(x), x + 1)` | `jnp_sin_out_0`, `add_out_0` | `out_0`, `out_1` |
 | `{"mean": …, "std": …}` | names of operations | `mean`, `std` |
 
@@ -26,7 +26,7 @@ Code that reads outputs by position works as before. To keep an old name, pass
 it in `output_names`:
 
 ```python
-to_onnx(model, [("B", 3)], output_names=["sin_out_0"])
+to_onnx(model, [("B", 3)], output_names=["jnp_sin_out_0"])
 ```
 
 ## Models in training mode
