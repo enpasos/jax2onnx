@@ -43,6 +43,39 @@ jobs:
           echo "should_run=false" >> "${GITHUB_OUTPUT}"
         fi
 
+  newest-dependencies:
+    name: installed package with the newest dependencies
+    # Dependencies change without commits here, so this job always runs.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      JAX_PLATFORMS: cpu
+
+    steps:
+    - name: Check out code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Python 3.13
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.13'
+
+    - name: Build the package and install it like a user
+      run: |
+        pip install build
+        python -m build --wheel
+        python -m venv "$RUNNER_TEMP/venv"
+        "$RUNNER_TEMP/venv/bin/pip" install dist/*.whl
+        "$RUNNER_TEMP/venv/bin/pip" list
+
+    - name: Compare the models of the package with JAX
+      # Outside of the checkout, Python can only import the installed package.
+      working-directory: ${{ runner.temp }}
+      run: |
+        venv/bin/python -m jax2onnx.validation --opset 18 --opset 23 \
+          --markdown validation.md
+        cat validation.md >> "$GITHUB_STEP_SUMMARY"
+
   onnxruntime-web-full:
     name: onnxruntime-web full pytest
     runs-on: ubuntu-latest

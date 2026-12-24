@@ -78,6 +78,29 @@ path described in [Known Limitations](known_limitations.md#bf16-runtime-io).
 For reinforcement-learning actors, also validate the policy-specific public
 interface and action contract in [RL Policy Deployment](rl_policy_deployment.md).
 
+## Check an Installation
+
+This command exports 17 small JAX, Flax and Equinox models, runs them and compares
+the results with JAX. It needs no checkout of the repository:
+
+```bash
+python -m jax2onnx.validation
+```
+
+The models cover attention with a cache, recurrent layers, training steps, control
+flow, random numbers and more. The command checks their outputs for several input
+sizes. On the CPU, it runs them with and without the graph optimizations of ONNX
+Runtime. These options add other opsets and targets, and write a report:
+
+```bash
+python -m jax2onnx.validation --opset 18 --opset 23 \
+  --target cpu --target node --target chromium \
+  --markdown report.md --json report.json
+```
+
+The reports of the releases are the
+[Validation Results](../about/validation_results.md).
+
 ## Dynamic Dimensions
 
 Use symbolic dimensions such as `"B"` for export when the model should accept
@@ -233,61 +256,12 @@ optimized graph. These temporary optimized graphs describe the measured runtime
 and hardware; distribute the standard exported model and let the deployment
 runtime optimize it for its target.
 
-## Browser/WASM Validation
+## Browsers
 
-For browser deployment, export with `export_mode="web"`:
-
-```python
-to_onnx(
-    model,
-    inputs=[("B", 16)],
-    return_mode="file",
-    output_path="model.web.onnx",
-    export_mode="web",
-)
-```
-
-Validate the exported Web artifact directly with `allclose_onnxruntime_web(...)`:
-
-```bash
-npm install
-```
-
-```python
-import numpy as np
-
-from jax2onnx import allclose_onnxruntime_web
-
-
-is_match, message = allclose_onnxruntime_web(
-    "model.web.onnx",
-    inputs=[np.zeros((2, 16), dtype=np.float32)],
-    rtol=1e-5,
-    atol=1e-5,
-)
-
-assert is_match, message
-```
-
-The repository smoke scripts validate representative built-in exports. Use them
-to check the local development environment, not as a substitute for validating a
-specific deployment model:
-
-```bash
-scripts/run_onnxruntime_web_smoke.sh
-npx playwright install chromium
-scripts/run_onnxruntime_web_chrome_smoke.sh
-```
-
-Both runners above use the WASM execution provider, including Chromium. They
-do not validate WebGPU execution.
-
-For full-suite validation, use:
-
-```bash
-JAX2ONNX_RUN_ONNXRUNTIME_WEB=1 ./scripts/run_all_checks.sh
-JAX2ONNX_RUN_ONNXRUNTIME_WEB_CHROME=1 ./scripts/run_all_checks.sh
-```
+`allclose(..., runtime="node")` runs the exported file in ONNX Runtime Web. The
+browsers `"chromium"`, `"firefox"` and `"webkit"` are possible too. See
+[Browser/WASM Deployment](browser_wasm.md#compare-with-jax) for the npm packages
+that this needs.
 
 ## What To Include In Bug Reports
 

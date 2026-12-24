@@ -46,6 +46,85 @@ jobs:
     - name: Run onnxruntime-web smoke checks
       run: scripts/run_onnxruntime_web_smoke.sh
 
+  installed-package:
+    name: installed package (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      JAX_PLATFORMS: cpu
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Python 3.12 resolves the JAX 0.10 stack, 3.13 the JAX 0.12 stack.
+          - python-version: '3.12'
+            browsers: chromium
+          - python-version: '3.13'
+            browsers: chromium firefox webkit
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ matrix.python-version }}
+
+    - name: Set up Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: '22'
+        cache: npm
+
+    - name: Install Poetry
+      run: pip install "poetry>=2.0,<3.0"
+
+    - name: Build and install the package without its development dependencies
+      run: |
+        poetry build --format wheel
+        poetry install --no-interaction --only main --no-root
+        poetry run pip install --no-deps dist/*.whl
+        poetry run pip check
+        echo "PYTHON=$(poetry env info --executable)" >> "$GITHUB_ENV"
+
+    - name: Install ONNX Runtime Web and the browsers
+      run: |
+        npm ci
+        npx playwright install --with-deps ${{ matrix.browsers }}
+
+    - name: Compare the models of the package with JAX
+      # Outside of the checkout, Python can only import the installed package.
+      working-directory: ${{ runner.temp }}
+      run: |
+        targets=(--target cpu --target node)
+        for browser in ${{ matrix.browsers }}; do
+          targets+=(--target "$browser")
+        done
+        "$PYTHON" -m jax2onnx.validation "${targets[@]}" --opset 18 --opset 23 \
+          --npm-directory "$GITHUB_WORKSPACE" \
+          --json validation.json --markdown validation.md
+
+    - name: Show the results
+      if: ${{ !cancelled() }}
+      working-directory: ${{ runner.temp }}
+      run: test ! -f validation.md || cat validation.md >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Keep the results
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: validation-python-${{ matrix.python-version }}
+        path: |
+          ${{ runner.temp }}/validation.json
+          ${{ runner.temp }}/validation.md
+        if-no-files-found: ignore
+
+    - name: Run and type-check the examples of the documentation
+      working-directory: ${{ runner.temp }}
+      run: |
+        "$PYTHON" -m pip install "mypy==2.3.1"
+        "$PYTHON" "$GITHUB_WORKSPACE/scripts/check_documentation_examples.py" --types
+
   minimum-dependencies:
     name: minimum dependency versions
     runs-on: ubuntu-latest
@@ -122,6 +201,18 @@ jobs:
           tests/extra_tests/test_float16_cpu_inference.py \
           tests/extra_tests/test_fourier_transforms.py \
           tests/extra_tests/test_log1p_expm1_precision.py
+
+    - name: Compare exports with JAX on the minimum versions
+      env:
+        JAX_PLATFORMS: cpu
+      run: |
+        poetry run pytest -q \
+          tests/extra_tests/framework/test_compatibility.py \
+          tests/extra_tests/faithful \
+          tests/extra_tests/converter/test_onnx_function_calls.py \
+          tests/extra_tests/converter/test_readable_names.py \
+          tests/extra_tests/converter/test_unsupported_fusions.py \
+          tests/extra_tests/converter/test_int64_extrema.py
 
   qwix-w8a8:
     name: Qwix W8A8 integration (Python 3.12)

@@ -231,6 +231,9 @@ def validate(
         "jax2onnx": _own_version(),
         **{name: metadata.version(name) for name in _PACKAGES},
     }
+    for target in targets:
+        if target != "cpu":  # a missing browser shows up before the exports
+            environment |= run_on_web([], target, npm_directory=npm_directory).versions
     cases = [
         Case(model, dtype, opset)
         for model, opset in itertools.product(models, opsets)
@@ -258,7 +261,6 @@ def validate(
             target,
             npm_directory=npm_directory,
         )
-        environment |= answers.versions
         for export, answer in zip(exports, answers.models, strict=True):
             export.case.results[target] = (
                 Outcome(answer) if isinstance(answer, str) else _compare(export, answer)

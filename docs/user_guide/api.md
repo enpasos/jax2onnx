@@ -252,51 +252,14 @@ paths covered by the tests. See [Known
 Limitations](known_limitations.md#scope-of-the-fixed-layernorm-limits) for the
 fixed LayerNorm acceptance limits, test conditions, and deployment guidance.
 
-## Browser/WASM Validation
+## Validation
 
-The generated test harness can optionally validate exported models with
-`onnxruntime-web/wasm` in Node.js or Chrome/Chromium:
-
-```bash
-npm install
-JAX2ONNX_VALIDATE_ONNXRUNTIME_WEB=1 poetry run pytest -q tests/primitives/test_nn.py
-```
-
-For the browser runner, add:
-
-```bash
-npx playwright install chromium
-JAX2ONNX_VALIDATE_ONNXRUNTIME_WEB=1 \
-JAX2ONNX_ONNXRUNTIME_WEB_RUNNER=chrome \
-poetry run pytest -q tests/primitives/test_nn.py
-```
-
-When this flag is enabled, generated tests export with `export_mode="web"`, keep
-the existing JAX-vs-Python-ONNX-Runtime CPU check, then compare the same ONNX
-model and inputs against `onnxruntime-web/wasm`.
-
-For a smaller local smoke run that covers the Quickstart Web model plus
-representative generated LAX/JAX NumPy examples, run the explicit smoke scripts:
-
-```bash
-scripts/run_onnxruntime_web_smoke.sh
-scripts/run_onnxruntime_web_chrome_smoke.sh
-```
-
-When Web runtime validation is requested through the central repository check
-runner, it runs the full pytest suite with `export_mode="web"` and the selected
-runtime runner:
-
-```bash
-JAX2ONNX_RUN_ONNXRUNTIME_WEB=1 ./scripts/run_all_checks.sh
-JAX2ONNX_RUN_ONNXRUNTIME_WEB_CHROME=1 ./scripts/run_all_checks.sh
-```
-
-For browser loading code, validation helpers, CI usage, and troubleshooting, see
-[Browser/WASM Deployment](browser_wasm.md).
+`allclose(...)` runs an exported file with ONNX Runtime and compares the results
+with JAX. With `runtime="node"`, `"chromium"`, `"firefox"` or `"webkit"`, the file
+runs in ONNX Runtime Web instead. See [Browser/WASM Deployment](browser_wasm.md)
+and [Validation & Deployment Readiness](validation.md).
 
 Use [`@onnx_function`](onnx_functions.md) when repeated callables should become
-reusable ONNX functions, and `allclose(...)` when you want a quick numerical
-check against ONNX Runtime after export.
+reusable ONNX functions.
 
 ::: jax2onnx.user_interface

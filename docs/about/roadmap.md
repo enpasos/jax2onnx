@@ -96,6 +96,7 @@ inspect how it works and upgrade without surprises.
   convolutions and pools, float64 activations, float16 attention, small integers
   and booleans, and the largest and smallest of int64 values on ONNX Runtime
   before 1.32.
+* **Fourier transforms** work from opset 17. They needed opset 20.
 * **Complex numbers.** Structural and elementwise operations, control flow,
   Fourier transforms and linear algebra accept them.
 * **Symbolic sizes** work in random numbers, `arange`, transforms, pooling and more
@@ -134,7 +135,6 @@ when it happens. It computes what JAX computes at that moment.
   `state.norm.mean`.
 * **Simpler graphs.** Unused nodes, needless casts and transposes are gone. If the
   predicate of `lax.cond` is known at export, the graph contains only that branch.
-  A matrix times a vector is a `MatMul`, no longer an `Einsum`.
 * **Repeatable exports.** Exporting a model twice gives the same graph.
 * **Errors name the source line** of the operation that cannot be exported.
 
@@ -153,7 +153,10 @@ when it happens. It computes what JAX computes at that moment.
 
 #### Validation
 
-* **`python -m jax2onnx.validation`** checks an installation without a checkout.
+* **`python -m jax2onnx.validation`** checks an installation without a checkout. The
+  [results of each release](validation_results.md) are part of the documentation.
+* **More browsers.** `allclose` can run a model in Node.js, Chromium, Firefox and
+  WebKit. Before, this needed a checkout and supported Node.js and Chromium.
 * **`allclose(..., runtime=..., optimize=...)`** compares with ONNX Runtime Web, or
   with the graph optimizations of the runtime turned on.
 

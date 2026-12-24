@@ -116,6 +116,36 @@ def test_dequantized_matrix_with_a_vector(
     )
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize(
+    "function",
+    [
+        lambda a, v: a.T @ v,
+        lambda a, v: v @ a.T,
+        lambda a, v: jnp.einsum("ij,i->j", a, v),
+        lambda a, v: jnp.dot(jnp.swapaxes(a, 0, 1) * 2, v) + 1,
+        lambda a, v: jax.vmap(lambda row: a.T @ row)(a),
+        lambda a, v: jax.lax.scan(lambda c, _: (jnp.sin(a).T @ c, None), v, None, 2)[0],
+    ],
+    ids=["left", "right", "einsum", "scaled", "vmap", "scan"],
+)
+def test_transposed_matrix_with_a_vector(function: Any, dtype: Any) -> None:
+    rng = np.random.default_rng(0)
+    # A square matrix hides an ignored transposition from shape checks.
+    matrix, vector = rng.normal(size=(3, 3)), rng.normal(size=3)
+    arguments = [matrix.astype(dtype), vector.astype(dtype)]
+    with jax.enable_x64(dtype is np.float64):
+        model = to_onnx(function, arguments)
+        expected = np.asarray(function(*map(jnp.asarray, arguments)))
+    onnx.checker.check_model(model, full_check=True)
+    session = ort.InferenceSession(
+        model.SerializeToString(), providers=["CPUExecutionProvider"]
+    )
+    names = [entry.name for entry in session.get_inputs()]
+    (result,) = session.run(None, dict(zip(names, arguments)))
+    np.testing.assert_allclose(result, expected, rtol=1e-5)
+
+
 @pytest.mark.parametrize(
     "function",
     [

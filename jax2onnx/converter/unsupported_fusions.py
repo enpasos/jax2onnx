@@ -8,8 +8,9 @@ that cannot compute them:
 - A float64 matrix product with a transposed operand becomes ``FusedMatMul`` before
   1.26, and a float64 ``x * sigmoid(x)`` becomes ``QuickGelu`` before 1.31. Neither
   has a float64 kernel, so the session cannot be created.
-- The product of a vector and a dequantized matrix becomes an integer product that
-  rejects the vector or returns wrong values.
+- The product of a vector and a transposed matrix becomes a ``FusedMatMul`` that
+  ignores the transposition. With a dequantized matrix, it becomes an integer product
+  that rejects the vector or returns wrong values.
 
 The replacements compute the same values and match none of these patterns.
 """
@@ -64,17 +65,9 @@ MATMUL_EQUATIONS: Final[frozenset[str]] = frozenset(
 )
 
 
-def _is_dequantized_vector_product(node: ir.Node) -> bool:
-    """Whether ``node`` multiplies a vector, and an operand is dequantized."""
-    ranks: list[int] = [
-        len(operand.shape)
-        for operand in node.inputs
-        if operand is not None and operand.shape is not None
-    ]
-    producers = [None if v is None else v.producer() for v in node.inputs]
-    return 1 in ranks and any(
-        producer is not None and producer.op_type == "DequantizeLinear"
-        for producer in producers
+def _multiplies_a_vector(node: ir.Node) -> bool:
+    return any(
+        v is not None and v.shape is not None and len(v.shape) == 1 for v in node.inputs
     )
 
 
@@ -147,11 +140,14 @@ def avoid_unsupported_fusions(model: ir.Model) -> None:
         for node in list(graph.all_nodes()):
             if node.domain not in STANDARD_DOMAINS or node.op_type not in _FUSED:
                 continue
-            is_float64: bool = tensor_dtype(node.inputs[0]) is ir.DataType.DOUBLE
+            dtype: ir.DataType | None = tensor_dtype(node.inputs[0])
+            is_float64: bool = dtype is ir.DataType.DOUBLE
             if node.op_type == "MatMul":
-                if _is_dequantized_vector_product(node) or (
-                    is_float64 and any(_is_transposed(v) for v in node.inputs)
-                ):
+                if (
+                    _multiplies_a_vector(node)
+                    and dtype is not None
+                    and dtype.is_floating_point()
+                ) or (is_float64 and any(_is_transposed(v) for v in node.inputs)):
                     _use_einsum(node, names)
             elif is_float64 and _multiplies_its_input(node):
                 _use_logistic_formula(node, names)

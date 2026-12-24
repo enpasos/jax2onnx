@@ -358,13 +358,16 @@ Example
 ```python
 import numpy as np
 
-w1 = builder.add_initializer_from_array("weight", np.array([1.0], dtype=np.float32))
+w1 = builder.add_initializer_from_array("kernel", np.array([1.0], dtype=np.float32))
 # Re-adding with identical payload reuses the same Value (no-op):
-w2 = builder.add_initializer_from_array("weight", np.array([1.0], dtype=np.float32))
+w2 = builder.add_initializer_from_array("kernel", np.array([1.0], dtype=np.float32))
 assert w1 is w2
 
 # Re-adding with different payload raises:
-builder.add_initializer_from_array("weight", np.array([2.0], dtype=np.float32))  # ValueError
+try:
+    builder.add_initializer_from_array("kernel", np.array([2.0], dtype=np.float32))
+except ValueError as error:
+    print(error)
 ```
 
 Rationale

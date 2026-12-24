@@ -66,6 +66,13 @@ def test_symbolic_batch(name: str) -> None:
     assert_matches_jax(function, image, specs=[("B", 3, 8)], atol=_ATOL)
 
 
+@pytest.mark.parametrize("opset", [17, 19, 20])
+@pytest.mark.parametrize("name", ["fft of one axis", "rfft2", "irfft"])
+def test_axis_before_and_after_opset_20(name: str, opset: int) -> None:
+    """The axis of ``DFT`` was an attribute and became an input."""
+    assert_matches_jax(_REAL_TRANSFORMS[name], _REAL, atol=_ATOL, opset=opset)
+
+
 @pytest.mark.parametrize("length", [1, 4, 5, 8])
 @pytest.mark.parametrize("name", ["fft", "ifft", "fft2", "back and forth"])
 def test_float64(name: str, length: int) -> None:

@@ -118,6 +118,18 @@ def random_sampler(name: str) -> Callable[..., jax.Array] | None:
     return cast(Callable[..., jax.Array], implementation)
 
 
+def resize_implementation() -> Callable[..., jax.Array] | None:
+    """The function behind ``jax.image.resize``, without its checks of the method.
+
+    It takes ``(image, shape, method, antialias, precision)``.
+    """
+    try:
+        from jax._src.image import scale
+    except ImportError:
+        return None
+    return getattr(scale, "_resize", None)
+
+
 def call_hi_primitive_jaxpr(eqn: JaxprEqn) -> ClosedJaxpr:
     """Expand JAX 0.12's pure array HiPrim calls with JAX's flattening rules."""
 

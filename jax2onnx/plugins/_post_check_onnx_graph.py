@@ -279,7 +279,7 @@ def _strip_numeric_suffix(op: str) -> str:
 def _op_type(node: Any) -> str:
     """The operator of ``node``; a matrix product written as ``Einsum`` is ``MatMul``.
 
-    Some float64 and quantized products use this form, see
+    Some float64 products and products with a vector use this form, see
     ``converter/unsupported_fusions.py``.
     """
     op_type = str(getattr(node, "op_type", ""))

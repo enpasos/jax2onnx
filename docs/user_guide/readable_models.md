@@ -51,13 +51,13 @@ that a function reads from its surroundings.
 
 ## Give your own names
 
-JAX does not record the names of variables. `y = x @ w` therefore appears as
-`MatMul_0`. These functions add a name:
+JAX does not record the names of variables. `y = jnp.exp(x)` therefore appears as
+`Exp_0`. These functions add a name:
 
 | Function | Names |
 | --- | --- |
 | `input_names=` and `output_names=` of `to_onnx` | the inputs and outputs of the model |
-| `jax.named_scope("attention")` | all nodes in the block: `attention/MatMul_0` |
+| `jax.named_scope("attention")` | all nodes in the block: `attention/Exp_0` |
 | `jax.ad_checkpoint.checkpoint_name(y, "logits")` | one value |
 | `@onnx_function(type="Encoder")` | the ONNX function |
 | `model_name=` of `to_onnx` | the graph |
@@ -82,7 +82,7 @@ for node in model.graph.node:
 ```
 
 ```text
-attention/MatMul_0 ['keys', 'query'] ['attention/logits']
+attention/Einsum_0 ['keys', 'query'] ['attention/logits']
 attention/Exp_0 ['attention/logits'] ['attention/jnp_exp_out_0']
 attention/Div_0 ['attention/jnp_exp_out_0', 'attention/const_1'] ['out_0']
 ```

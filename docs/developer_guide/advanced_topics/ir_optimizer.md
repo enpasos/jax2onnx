@@ -29,9 +29,9 @@ runtime rejects must not be written. Four modules share the work:
 - `converter/bfloat16_legalization.py` keeps bfloat16 inside the ONNX schemas.
 - `converter/runtime_types.py` runs an operator in another type where ONNX
   Runtime has no kernel for integers, booleans or float16.
-- `converter/unsupported_fusions.py` rewrites float64 patterns and quantized
-  products with a vector that ONNX Runtime would fuse into an operator that cannot
-  compute them.
+- `converter/unsupported_fusions.py` rewrites float64 patterns and products
+  with a vector that ONNX Runtime would fuse into an operator that cannot compute
+  them.
 - `converter/int64_extrema.py` replaces INT64 extrema that ONNX Runtime before 1.32
   computes wrongly.
 

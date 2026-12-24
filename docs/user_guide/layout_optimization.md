@@ -21,18 +21,23 @@ import jax
 import jax.numpy as jnp
 from jax2onnx import to_onnx
 
+kernel = jnp.ones((3, 3, 3, 8)) / 27
+
+
 def my_conv_model(x):
     # x is NHWC in JAX logic
     return jax.lax.conv_general_dilated(
-        x, kernel, (1, 1), 'SAME', ('NHWC', 'HWIO', 'NHWC')
+        x, kernel, (1, 1), "SAME", dimension_numbers=("NHWC", "HWIO", "NHWC")
     )
 
+
 # Convert with layout optimization
-# We tell jax2onnx that input 0 will be provided as NCHW, 
+# We tell jax2onnx that input 0 will be provided as NCHW,
 # and we want output 0 to be NCHW.
 onnx_model = to_onnx(
     my_conv_model,
-    inputs=[jax.ShapeDtypeStruct((1, 32, 32, 3), jnp.float32)], # Shape is still specified as NHWC logic
+    # The shape is still that of the JAX function: NHWC
+    inputs=[jax.ShapeDtypeStruct((1, 32, 32, 3), jnp.float32)],
     inputs_as_nchw=[0],
     outputs_as_nchw=[0],
     input_names=["image_nchw"],

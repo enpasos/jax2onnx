@@ -6,7 +6,6 @@ from itertools import product
 from typing import Any, Callable, ClassVar, Final, Sequence
 
 import equinox as eqx
-from equinox.nn import _pool as eqx_pool
 import jax
 import jax.core as jax_core
 import jax.numpy as jnp
@@ -16,6 +15,7 @@ from jax.core import ShapedArray
 from jax.extend.core import Primitive
 from jax.interpreters import batching
 
+from jax2onnx._compat.equinox import adaptive_pool1d
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
@@ -63,7 +63,7 @@ def _adaptive_pool_unbatched(
 
     out = arr
     for i in range(1, out.ndim):
-        op = jax.vmap(eqx_pool._adaptive_pool1d, (0, None, None), 0)
+        op = jax.vmap(adaptive_pool1d, (0, None, None), 0)
         for j in range(1, out.ndim):
             if i == j:
                 continue
