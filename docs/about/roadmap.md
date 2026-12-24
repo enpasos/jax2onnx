@@ -126,6 +126,11 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   `inf` in float32, and entries below about -104 returned `-inf`. The export now
   sums relative to the running maximum in a `Loop`, which matches JAX but runs
   one step per entry.
+* **A transposed matrix times a vector gives the results of JAX.** For
+  `jnp.dot(a.T, v)` and `jnp.matmul(a.T, v)`, ONNX Runtime ignored the
+  transposition in a session with default options and returned wrong numbers.
+  `a.T @ v` was correct. The export now writes a product with a vector as `Einsum`,
+  which the runtime computes correctly.
 * **Division by a norm gives the results of JAX.** `x / jnp.linalg.norm(x, axis=1)`
   exported as `LpNormalization`. For a square matrix, this node divides each row by
   its own norm, while JAX divides each column by the norm of the row with the same

@@ -22,7 +22,7 @@ from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins._utils import cast_value_to_dtype
+from jax2onnx.plugins._utils import cast_value_to_dtype, matrix_product
 from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.plugins.plugin_system import (
@@ -98,13 +98,13 @@ def _dot_shape(
             "testcase": "jnp_dot_vector_vector",
             "callable": lambda a, b: jnp.dot(a, b),
             "input_shapes": [(4,), (4,)],
-            "post_check_onnx_graph": EG(["MatMul"], no_unused_inputs=True),
+            "post_check_onnx_graph": EG(["Einsum"], no_unused_inputs=True),
         },
         {
             "testcase": "jnp_dot_matrix_vector",
             "callable": lambda a, b: jnp.dot(a, b),
             "input_shapes": [(3, 4), (4,)],
-            "post_check_onnx_graph": EG(["MatMul:3"], no_unused_inputs=True),
+            "post_check_onnx_graph": EG(["Einsum:3"], no_unused_inputs=True),
         },
         {
             "testcase": "jnp_dot_matrix_matrix",
@@ -185,11 +185,7 @@ class JnpDotPlugin(PrimitiveLeafPlugin):
             )
 
         out_name = getattr(out_spec, "name", None) or ctx.fresh_name("MatMul")
-        result = builder.MatMul(
-            a_val,
-            b_val,
-            _outputs=[out_name],
-        )
+        result = matrix_product(ctx, a_val, b_val, name=out_name)
 
         # MatMul preserves the computation operands' dtype.
         a_dtype = a_val.dtype

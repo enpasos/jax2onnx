@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, ClassVar, Final, cast
+from typing import Any, Callable, ClassVar, Final
 
 import jax
 import jax.numpy as jnp
@@ -31,7 +31,7 @@ from jax2onnx.plugins._complex_utils import (
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
-from jax2onnx.plugins._utils import cast_value_to_dtype
+from jax2onnx.plugins._utils import cast_value_to_dtype, matrix_product
 from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.converter.typing_support import LoweringContextProtocol
@@ -111,7 +111,7 @@ def _matmul_shape(
             "callable": lambda a, b: jnp.matmul(a, b),
             "input_shapes": [(4,), (4,)],
             "post_check_onnx_graph": EG(
-                ["MatMul"],
+                ["Einsum"],
                 no_unused_inputs=True,
             ),
         },
@@ -120,7 +120,7 @@ def _matmul_shape(
             "callable": lambda a, b: jnp.matmul(a, b),
             "input_shapes": [(4,), (4, 5)],
             "post_check_onnx_graph": EG(
-                ["MatMul:5"],
+                ["Einsum:5"],
                 no_unused_inputs=True,
             ),
         },
@@ -138,7 +138,7 @@ def _matmul_shape(
             "callable": lambda a, b: jnp.matmul(a, b),
             "input_shapes": [(3, 4), (4,)],
             "post_check_onnx_graph": EG(
-                ["MatMul:3"],
+                ["Einsum:3"],
                 no_unused_inputs=True,
             ),
         },
@@ -272,11 +272,7 @@ class JnpMatmulPlugin(PrimitiveLeafPlugin):
             )
 
         out_name = getattr(out_spec, "name", None) or ctx.fresh_name("MatMul")
-        result = builder.MatMul(
-            a_val,
-            b_val,
-            _outputs=[out_name],
-        )
+        result = matrix_product(ctx, a_val, b_val, name=out_name)
 
         # MatMul preserves the computation operands' dtype.
         a_dtype = a_val.dtype
@@ -363,10 +359,7 @@ class JnpMatmulPlugin(PrimitiveLeafPlugin):
         result_dims = coerce_dim_values(out_shape)
 
         def _matmul(lhs: ir.Value, rhs: ir.Value, name: str) -> ir.Value:
-            value = cast(
-                ir.Value,
-                ctx.builder.MatMul(lhs, rhs, _outputs=[ctx.fresh_name(name)]),
-            )
+            value = matrix_product(ctx, lhs, rhs, name=ctx.fresh_name(name))
             value.type = ir.TensorType(target_dtype)
             value.dtype = target_dtype
             _stamp_type_and_shape(value, result_dims)
