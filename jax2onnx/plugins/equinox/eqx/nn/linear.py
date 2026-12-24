@@ -541,7 +541,8 @@ class LinearPlugin(PrimitiveLeafPlugin):
     def _patch_call(
         orig: Callable[..., jax.Array] | None,
     ) -> Callable[..., jax.Array]:
-        del orig
+        if orig is None:
+            raise RuntimeError("Original eqx.nn.Linear.__call__ not found")
 
         def wrapped(
             self: eqx.nn.Linear,
@@ -549,7 +550,9 @@ class LinearPlugin(PrimitiveLeafPlugin):
             *,
             key: jax.Array | None = None,
         ) -> jax.Array:
-            del key
+            if "scalar" in (self.in_features, self.out_features):
+                # Such a layer has no axis for its input or output features.
+                return orig(self, x, key=key)
             weight, bias = self.weight, self.bias
             if bias is None:
                 bias = jnp.zeros(weight.shape[:1], weight.dtype)

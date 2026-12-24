@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Callable, ClassVar, Final, TypeAlias
 
 import jax
@@ -120,11 +121,7 @@ class JnpCumProdPlugin(PrimitiveLeafPlugin):
         out_dtype = np.dtype(dtype) if dtype is not None else np.dtype(x.dtype)
         out_shape = tuple(x.shape)
         if axis is None:
-            if all(isinstance(d, (int, np.integer)) for d in out_shape):
-                size = int(np.prod([int(d) for d in out_shape], dtype=np.int64))
-                out_shape = (size,)
-            else:
-                out_shape = (None,)
+            out_shape = (math.prod(out_shape),)
         return ShapedArray(out_shape, out_dtype)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:

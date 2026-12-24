@@ -318,9 +318,7 @@ class JnpDigitizePlugin(PrimitiveLeafPlugin):
         if len(bins_shape) != 1:
             raise TypeError("jnp.digitize lowering requires 1-D bins")
         bins_len = bins_shape[0]
-        if not isinstance(bins_len, (int, np.integer)):
-            raise TypeError("jnp.digitize lowering requires static bins length")
-        if int(bins_len) < 1:
+        if isinstance(bins_len, (int, np.integer)) and bins_len < 1:
             raise ValueError("jnp.digitize lowering requires at least one bin")
 
         compare_enum = numpy_dtype_to_ir(
@@ -344,7 +342,7 @@ class JnpDigitizePlugin(PrimitiveLeafPlugin):
         )
 
         bins_broadcast = bins_ready
-        bins_broadcast_shape: tuple[DimInput, ...] = (int(bins_len),)
+        bins_broadcast_shape: tuple[DimInput, ...] = (bins_len,)
         for _ in range(len(x_shape)):
             bins_broadcast_shape = (1, *bins_broadcast_shape)
             bins_broadcast = _unsqueeze(
@@ -363,7 +361,7 @@ class JnpDigitizePlugin(PrimitiveLeafPlugin):
             name_hint="digitize_x_unsqueeze",
         )
 
-        compare_shape: tuple[DimInput, ...] = (*x_shape, int(bins_len))
+        compare_shape: tuple[DimInput, ...] = (*x_shape, bins_len)
         reduce_axis = len(x_shape)
         inc_op = "Less" if right else "LessOrEqual"
         dec_op = "GreaterOrEqual" if right else "Greater"
@@ -398,7 +396,7 @@ class JnpDigitizePlugin(PrimitiveLeafPlugin):
         last_bin = _gather_bin_scalar(
             ctx,
             bins_val,
-            index=int(bins_len) - 1,
+            index=-1,
             name_hint="digitize_last_bin",
         )
         increasing = ctx.builder.GreaterOrEqual(

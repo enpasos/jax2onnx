@@ -80,6 +80,19 @@ def _constant_bound(bound: Any, total: Any) -> Any:
     return bound
 
 
+def _constant_end(start: Any, end: Any, total: Any) -> Any:
+    """A number with the effect of ``end`` in a slice that begins at ``start``."""
+    size = end - start
+    if 0 in _operands(size, "max"):
+        # An end before the start selects nothing, as a size of 0 does.
+        others = [operand for operand in _operands(size, "max") if operand != 0]
+        if len(others) == 1:
+            bound = _constant_bound(start + others[0], total)
+            if isinstance(bound, int):
+                return bound
+    return _constant_bound(end, total)
+
+
 def emit_slice(
     ctx: LoweringContextProtocol,
     x: ir.Value,
@@ -102,14 +115,12 @@ def emit_slice(
     ]
     if not axes:
         return x
+    first = [_constant_bound(starts[axis], shape[axis]) for axis in axes]
+    last = [_constant_end(starts[axis], ends[axis], shape[axis]) for axis in axes]
     inputs = [
         x,
-        *(
-            _lower_i64_vector(
-                ctx, [_constant_bound(bounds[axis], shape[axis]) for axis in axes], name
-            )
-            for bounds, name in ((starts, "slice_starts"), (ends, "slice_ends"))
-        ),
+        _lower_i64_vector(ctx, first, "slice_starts"),
+        _lower_i64_vector(ctx, last, "slice_ends"),
         _const_i64(ctx, axes, "slice_axes"),
     ]
     if any(steps[axis] != 1 for axis in axes):

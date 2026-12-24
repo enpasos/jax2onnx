@@ -11,8 +11,8 @@ import onnx_ir as ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
-from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.jax.lax._sort_utils import (
+    sort_length,
     gather_original_by_sort_indices,
     make_nan_last_sort_key,
     stabilize_nan_last_sort_indices,
@@ -116,11 +116,7 @@ class SortPlugin(PrimitiveLeafPlugin):
             for out_var in outvars
         ]
 
-        axis_size = key_shape[axis] if key_shape else 1
-        if not isinstance(axis_size, (int, np.integer)):
-            raise TypeError("lax.sort currently requires static axis length")
-
-        k_val = _const_i64(ctx, np.asarray([axis_size], dtype=np.int64), "sort_k")
+        k_val = sort_length(ctx, key_val, key_shape, axis)
         current_values = [
             ctx.get_value_for_var(in_var, name_hint=ctx.fresh_name("sort_in"))
             for in_var in invars

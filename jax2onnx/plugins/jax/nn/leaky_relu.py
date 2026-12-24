@@ -135,7 +135,10 @@ class LeakyReluPlugin(PrimitiveLeafPlugin):
             if orig is None:
                 raise RuntimeError("Original jax.nn.leaky_relu not found")
 
-            def _patched(x: ArrayLike, negative_slope: float = 0.01) -> ArrayLike:
+            def _patched(x: ArrayLike, negative_slope: ArrayLike = 0.01) -> ArrayLike:
+                # The attribute cannot hold a learned parameter.
+                if not np.isscalar(negative_slope):
+                    return orig(x, negative_slope)
                 # ORT can merge LeakyRelu(+0) and LeakyRelu(-0). Select a
                 # factor so Where never has to carry a signed zero. For -0,
                 # negate both operands to keep the zero factor positive.

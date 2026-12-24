@@ -9,6 +9,7 @@ import onnx_ir as ir
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.ir_utils import ir_dtype_to_numpy
+from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins._ir_shapes import (
     DimInput,
     _ensure_value_metadata,
@@ -31,6 +32,29 @@ def _is_floating_dtype(dtype: ir.DataType | None) -> bool:
 
 def _as_dim_tuple(shape: tuple[object, ...]) -> tuple[DimInput, ...]:
     return tuple(cast(DimInput, dim) for dim in shape)
+
+
+def sort_length(
+    ctx: LoweringContextProtocol,
+    value: ir.Value,
+    shape: tuple[object, ...],
+    axis: int,
+) -> ir.Value:
+    """The number of entries along ``axis``, as TopK expects it."""
+    length = shape[axis] if shape else 1
+    if isinstance(length, (int, np.integer)):
+        return _const_i64(ctx, [int(length)], "sort_k")
+    size = ctx.builder.op(
+        "Shape",
+        [value],
+        {"start": axis, "end": axis + 1},
+        output=ir.Value(
+            name=ctx.fresh_name("sort_k"), type=ir.TensorType(ir.DataType.INT64)
+        ),
+    )
+    _stamp_type_and_shape(size, (1,))
+    _ensure_value_metadata(ctx, size)
+    return size
 
 
 def make_nan_last_sort_key(

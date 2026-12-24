@@ -13,15 +13,12 @@ from jax2onnx._compat.jax import (
 )
 import jax.numpy as jnp
 import numpy as np
-import onnx_ir as ir
 
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.ir_utils import ir_dtype_to_numpy, numpy_dtype_to_ir
-from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax.lax.nextafter import _float_layout
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -55,53 +52,30 @@ def _abstract_eval_via_orig(
     )
 
 
-def _const(
-    ctx: LoweringContextProtocol,
-    *,
-    dtype_enum: ir.DataType,
-    np_dtype: np.dtype[Any],
-    value: float,
-    name_hint: str,
-) -> ir.Value:
-    const: ir.Value = ctx.builder.add_initializer_from_array(
-        name=ctx.fresh_name(name_hint),
-        array=np.asarray(value, dtype=np_dtype),
+def _frexp(x: jax.Array) -> tuple[jax.Array, jax.Array]:
+    # The 16-bit types take part in float32, which represents them exactly.
+    dtype = jnp.float32 if jnp.finfo(x.dtype).bits == 16 else x.dtype
+    value = x.astype(dtype)
+    info = jnp.finfo(dtype)
+    digits = info.nmant + 1
+    magnitude = jnp.abs(value)
+    ordinary = (magnitude > 0) & (magnitude < np.inf)
+    subnormal = magnitude < info.tiny
+    value = jnp.where(subnormal, value * 2.0**digits, value)
+    value = jnp.where(ordinary, value, 1)
+    # The logarithm is inexact. The addend makes sure that the exponent is
+    # never too small, and at most one too large near a power of two.
+    logarithm = jnp.log(jnp.abs(value)) / np.log(2.0)
+    exponent = jnp.floor(logarithm + 4.0 * info.maxexp * float(info.eps)) + 1
+    mantissa = value * jnp.power(jnp.asarray(2, dtype), -exponent)
+    too_large = jnp.abs(mantissa) < 0.5
+    mantissa = jnp.where(too_large, 2 * mantissa, mantissa)
+    exponent = exponent - too_large.astype(dtype)
+    exponent = jnp.where(subnormal, exponent - digits, exponent)
+    return (
+        jnp.where(ordinary, mantissa.astype(x.dtype), x),
+        jnp.where(ordinary, exponent, 0).astype(jnp.int32),
     )
-    const.type = ir.TensorType(dtype_enum)
-    _stamp_type_and_shape(const, ())
-    _ensure_value_metadata(ctx, const)
-    return const
-
-
-def _cast_to_dtype(
-    ctx: LoweringContextProtocol,
-    val: ir.Value,
-    *,
-    np_dtype: np.dtype[Any],
-    name_hint: str,
-) -> ir.Value:
-    dtype_enum = numpy_dtype_to_ir(np_dtype)
-    if getattr(getattr(val, "type", None), "dtype", None) == dtype_enum:
-        return val
-    cast_val = cast(
-        ir.Value,
-        ctx.builder.Cast(
-            val,
-            to=int(dtype_enum.value),
-            _outputs=[ctx.fresh_name(name_hint)],
-        ),
-    )
-    cast_val.type = ir.TensorType(dtype_enum)
-    cast_val.shape = getattr(val, "shape", None)
-    _ensure_value_metadata(ctx, cast_val)
-    return cast_val
-
-
-def _stamp_like_x(value: ir.Value, x: ir.Value) -> None:
-    if getattr(x, "type", None) is not None:
-        value.type = x.type
-    if getattr(x, "shape", None) is not None:
-        value.shape = x.shape
 
 
 @register_native_primitive(
@@ -114,14 +88,6 @@ def _stamp_like_x(value: ir.Value, x: ir.Value) -> None:
         {
             "component": "Where",
             "doc": "https://onnx.ai/onnx/operators/onnx__Where.html",
-        },
-        {
-            "component": "IsInf",
-            "doc": "https://onnx.ai/onnx/operators/onnx__IsInf.html",
-        },
-        {
-            "component": "IsNaN",
-            "doc": "https://onnx.ai/onnx/operators/onnx__IsNaN.html",
         },
     ],
     since="0.13.0",
@@ -140,7 +106,7 @@ def _stamp_like_x(value: ir.Value, x: ir.Value) -> None:
             "expected_output_dtypes": [np.float32, np.int32],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
-                ["Abs", "Log", "Floor", "Pow", "Div", "Mul"],
+                ["Abs:9", "Log:9", "Floor:9", "Pow:9", "Where:9"],
                 no_unused_inputs=True,
             ),
         },
@@ -153,7 +119,7 @@ def _stamp_like_x(value: ir.Value, x: ir.Value) -> None:
             "expected_output_dtypes": [np.float32, np.int32],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
-                ["IsInf", "IsNaN", "Where", "Cast"],
+                ["Pow:4", "Where:4", "Cast:4"],
                 no_unused_inputs=True,
             ),
         },
@@ -180,188 +146,8 @@ class JnpFrexpPlugin(PrimitiveLeafPlugin):
         )
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
-        (x_var,) = eqn.invars
-        mantissa_var, exponent_var = eqn.outvars
-
-        mantissa_dtype: np.dtype[Any] = np.dtype(mantissa_var.aval.dtype)
-        exponent_dtype: np.dtype[Any] = np.dtype(exponent_var.aval.dtype)
-        mantissa_enum = numpy_dtype_to_ir(mantissa_dtype)
-        exponent_enum = numpy_dtype_to_ir(exponent_dtype)
-        np_dtype = ir_dtype_to_numpy(mantissa_enum, default=mantissa_dtype)
-        if np_dtype is None:
-            np_dtype = mantissa_dtype
-        layout = _float_layout(np_dtype)
-        if layout is None:
-            raise TypeError(f"frexp only supports floating mantissas, got '{np_dtype}'")
-
-        x_val = ctx.get_value_for_var(x_var, name_hint=ctx.fresh_name("frexp_x"))
-        mantissa_spec = ctx.get_value_for_var(
-            mantissa_var, name_hint=ctx.fresh_name("frexp_mantissa")
-        )
-        exponent_spec = ctx.get_value_for_var(
-            exponent_var, name_hint=ctx.fresh_name("frexp_exponent")
-        )
-
-        x_ready = _cast_to_dtype(
-            ctx,
-            x_val,
-            np_dtype=mantissa_dtype,
-            name_hint="frexp_x_cast",
-        )
-
-        zero = _const(
-            ctx,
-            dtype_enum=mantissa_enum,
-            np_dtype=np_dtype,
-            value=0.0,
-            name_hint="zero",
-        )
-        one = _const(
-            ctx, dtype_enum=mantissa_enum, np_dtype=np_dtype, value=1.0, name_hint="one"
-        )
-        half = _const(
-            ctx,
-            dtype_enum=mantissa_enum,
-            np_dtype=np_dtype,
-            value=0.5,
-            name_hint="half",
-        )
-        two = _const(
-            ctx, dtype_enum=mantissa_enum, np_dtype=np_dtype, value=2.0, name_hint="two"
-        )
-        log2 = _const(
-            ctx,
-            dtype_enum=mantissa_enum,
-            np_dtype=np_dtype,
-            value=float(np.log(2.0)),
-            name_hint="log2",
-        )
-
-        abs_x = ctx.builder.Abs(x_ready, _outputs=[ctx.fresh_name("frexp_abs")])
-        _stamp_like_x(abs_x, x_ready)
-
-        x_is_zero = ctx.builder.Equal(
-            abs_x,
-            zero,
-            _outputs=[ctx.fresh_name("frexp_is_zero")],
-        )
-        x_is_inf = ctx.builder.IsInf(x_ready, _outputs=[ctx.fresh_name("frexp_is_inf")])
-        x_is_nan = ctx.builder.IsNaN(x_ready, _outputs=[ctx.fresh_name("frexp_is_nan")])
-        special = ctx.builder.Or(
-            x_is_inf,
-            x_is_nan,
-            _outputs=[ctx.fresh_name("frexp_special")],
-        )
-        special_or_zero = ctx.builder.Or(
-            special,
-            x_is_zero,
-            _outputs=[ctx.fresh_name("frexp_special_or_zero")],
-        )
-
-        safe_abs = ctx.builder.Where(
-            special_or_zero,
-            one,
-            abs_x,
-            _outputs=[ctx.fresh_name("frexp_safe_abs")],
-        )
-        _stamp_like_x(safe_abs, x_ready)
-
-        log_abs = ctx.builder.Log(safe_abs, _outputs=[ctx.fresh_name("frexp_log")])
-        _stamp_like_x(log_abs, x_ready)
-        log2_abs = ctx.builder.Div(
-            log_abs,
-            log2,
-            _outputs=[ctx.fresh_name("frexp_log2")],
-        )
-        _stamp_like_x(log2_abs, x_ready)
-        floor_log2 = ctx.builder.Floor(
-            log2_abs,
-            _outputs=[ctx.fresh_name("frexp_floor_log2")],
-        )
-        _stamp_like_x(floor_log2, x_ready)
-        exponent_float = ctx.builder.Add(
-            floor_log2,
-            one,
-            _outputs=[ctx.fresh_name("frexp_exponent_float")],
-        )
-        _stamp_like_x(exponent_float, x_ready)
-
-        scale = ctx.builder.Pow(
-            two,
-            floor_log2,
-            _outputs=[ctx.fresh_name("frexp_scale")],
-        )
-        _stamp_like_x(scale, x_ready)
-        scaled = ctx.builder.Div(
-            x_ready,
-            scale,
-            _outputs=[ctx.fresh_name("frexp_scaled")],
-        )
-        _stamp_like_x(scaled, x_ready)
-        mantissa_calc = ctx.builder.Mul(
-            scaled,
-            half,
-            _outputs=[ctx.fresh_name("frexp_mantissa_calc")],
-        )
-        _stamp_like_x(mantissa_calc, x_ready)
-
-        mantissa_name = getattr(mantissa_spec, "name", None) or ctx.fresh_name(
-            "frexp_mantissa"
-        )
-        mantissa_producer = getattr(mantissa_spec, "producer", None)
-        if callable(mantissa_producer) and mantissa_producer() is not None:
-            mantissa_name = ctx.fresh_name("frexp_mantissa")
-
-        mantissa_result = ctx.builder.Where(
-            special_or_zero,
-            x_ready,
-            mantissa_calc,
-            _outputs=[mantissa_name],
-        )
-        if getattr(mantissa_spec, "type", None) is not None:
-            mantissa_result.type = mantissa_spec.type
-        else:
-            mantissa_result.type = ir.TensorType(mantissa_enum)
-        if getattr(mantissa_spec, "shape", None) is not None:
-            mantissa_result.shape = mantissa_spec.shape
-        else:
-            _stamp_type_and_shape(
-                mantissa_result, tuple(getattr(mantissa_var.aval, "shape", ()))
-            )
-        _ensure_value_metadata(ctx, mantissa_result)
-
-        exponent_zero = zero
-        exponent_float_safe = ctx.builder.Where(
-            special_or_zero,
-            exponent_zero,
-            exponent_float,
-            _outputs=[ctx.fresh_name("frexp_exponent_float_safe")],
-        )
-        _stamp_like_x(exponent_float_safe, x_ready)
-
-        exponent_name = getattr(exponent_spec, "name", None) or ctx.fresh_name(
-            "frexp_exponent"
-        )
-        exponent_producer = getattr(exponent_spec, "producer", None)
-        if callable(exponent_producer) and exponent_producer() is not None:
-            exponent_name = ctx.fresh_name("frexp_exponent")
-
-        exponent_result = ctx.builder.Cast(
-            exponent_float_safe,
-            to=int(exponent_enum.value),
-            _outputs=[exponent_name],
-        )
-        exponent_result.type = ir.TensorType(exponent_enum)
-        if getattr(exponent_spec, "shape", None) is not None:
-            exponent_result.shape = exponent_spec.shape
-        else:
-            _stamp_type_and_shape(
-                exponent_result, tuple(getattr(exponent_var.aval, "shape", ()))
-            )
-        _ensure_value_metadata(ctx, exponent_result)
-
-        ctx.bind_value_for_var(mantissa_var, mantissa_result)
-        ctx.bind_value_for_var(exponent_var, exponent_result)
+        dtype = eqn.outvars[0].aval.dtype
+        lower_decomposition(ctx, eqn, lambda x: _frexp(x.astype(dtype)))
 
     @classmethod
     def binding_specs(cls) -> list[AssignSpec | MonkeyPatchSpec]:

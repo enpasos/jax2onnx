@@ -52,6 +52,8 @@ _FUNCTIONS: dict[str, Callable[..., jax.Array]] = {
         key_value_seq_lengths=np.array([2, 4], np.int32),
         implementation="xla",
     ),
+    "lengths of the queries": _attention(query_seq_lengths=np.array([5, 3], np.int32)),
+    "lengths of the keys": _attention(key_value_seq_lengths=np.array([3, 4], np.int32)),
 }
 
 
@@ -124,6 +126,49 @@ def test_layers_use_a_constant_mask(name: str) -> None:
     assert_matches_jax(
         lambda x: layer(x, _X[:, :4], _SELF_MASK[..., :4]), _X, atol=1e-5
     )
+
+
+@pytest.mark.parametrize("mapped", ["all", "arrays", "options"])
+@pytest.mark.parametrize("option", ["mask", "bias", "lengths"])
+@pytest.mark.parametrize("batch", [None, 1, 3])
+def test_vmap_over_attention(batch: int | None, option: str, mapped: str) -> None:
+    """The batch and the head axis of a mask or a bias can have the size 1."""
+    if option == "lengths" and batch is None:
+        pytest.skip("JAX requires a batch axis for sequence lengths")
+    rng = np.random.default_rng(0)
+    axis = () if batch is None else (batch,)
+    query = rng.normal(size=(2, *axis, 5, 2, 4)).astype(np.float32)
+    memory = rng.normal(size=(2, *axis, 4, 2, 4)).astype(np.float32)
+    if option == "lengths":
+        extra = {"key_value_seq_lengths": rng.integers(1, 5, (2, *axis), np.int32)}
+    else:
+        shape = (2, *(() if batch is None else (1,)), 1, 5, 4)
+        values = rng.normal(size=shape).astype(np.float32)
+        extra = {option: values > -0.5 if option == "mask" else values}
+    in_axes = {"all": (0, 0), "arrays": (0, None), "options": (None, 0)}[mapped]
+    if in_axes[0] is None:
+        query, memory = query[0], memory[0]
+    if in_axes[1] is None:
+        extra = {name: values[0] for name, values in extra.items()}
+
+    def attention(query: jax.Array, memory: jax.Array, extra: Any) -> jax.Array:
+        return jax.nn.dot_product_attention(query, memory, memory, **extra)
+
+    assert_matches_jax(
+        jax.vmap(attention, in_axes=(in_axes[0], in_axes[0], in_axes[1])),
+        query,
+        memory,
+        extra,
+        atol=1e-5,
+    )
+
+
+@pytest.mark.parametrize("batch", [1, 3])
+def test_vmap_over_a_layer_with_one_mask_for_all(batch: int) -> None:
+    layer = _nnx()
+    mask = nnx.make_causal_mask(np.ones((1, 5)))
+    x = np.random.default_rng(0).normal(size=(2, batch, 5, 8)).astype(np.float32)
+    assert_matches_jax(jax.vmap(lambda x: layer(x, mask=mask)), x, atol=1e-5)
 
 
 @pytest.mark.parametrize("sow", [False, True])

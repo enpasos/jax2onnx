@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any, Callable, ClassVar, Final, TypeAlias, cast
 
 import jax
@@ -13,21 +14,13 @@ from jax2onnx._compat.jax import (
 )
 import jax.numpy as jnp
 import numpy as np
-import onnx_ir as ir
 from numpy.typing import ArrayLike
 
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.ir_utils import numpy_dtype_to_ir
-from jax2onnx.plugins._ir_shapes import (
-    DimInput,
-    _ensure_value_metadata,
-    _stamp_type_and_shape,
-)
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins._utils import cast_value_to_dtype
-from jax2onnx.plugins.jax.lax._index_utils import _const_i64
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.numpy._common import (
     abstract_eval_via_jax,
     get_orig_impl,
@@ -45,106 +38,50 @@ _INTERP_PRIM: Final = make_jnp_primitive("jax.numpy.interp")
 BatchDim: TypeAlias = int | None
 
 
-def _all_static_ints(shape: tuple[object, ...]) -> bool:
-    return all(isinstance(dim, (int, np.integer)) for dim in shape)
-
-
-def _unsqueeze(
-    ctx: LoweringContextProtocol,
-    val: ir.Value,
+def _interp(
+    x: jax.Array,
+    xp: jax.Array,
+    fp: jax.Array,
     *,
-    axis: int,
-    shape: tuple[DimInput, ...],
-    name_hint: str,
-) -> ir.Value:
-    axes = _const_i64(ctx, np.asarray([axis], dtype=np.int64), f"{name_hint}_axes")
-    result = cast(
-        ir.Value,
-        ctx.builder.Unsqueeze(
-            val,
-            axes,
-            _outputs=[ctx.fresh_name(name_hint)],
-        ),
-    )
-    if getattr(val, "type", None) is not None:
-        result.type = val.type
-    _stamp_type_and_shape(result, shape)
-    _ensure_value_metadata(ctx, result)
-    return result
+    known_xp: np.ndarray | None,
+    known_fp: np.ndarray | None,
+) -> jax.Array:
+    """Interpolate like NumPy and the current JAX.
 
+    ``known_xp`` and ``known_fp`` are the values of tables that are constants.
+    """
+    # JAX prepares the positions and the values in separate types.
+    positions, values = jnp.result_type(x, xp, float), jnp.result_type(fp, float)
+    x, xp, fp = x.astype(positions), xp.astype(positions), fp.astype(values)
+    last = xp.shape[0] - 1
 
-def _const_i64_scalar(
-    ctx: LoweringContextProtocol,
-    value: int,
-    *,
-    name_hint: str,
-) -> ir.Value:
-    result: ir.Value = _const_i64(ctx, np.asarray(value, dtype=np.int64), name_hint)
-    _stamp_type_and_shape(result, ())
-    _ensure_value_metadata(ctx, result)
-    return result
-
-
-def _gather(
-    ctx: LoweringContextProtocol,
-    data: ir.Value,
-    indices: ir.Value,
-    *,
-    shape: tuple[DimInput, ...],
-    name_hint: str,
-) -> ir.Value:
-    result = cast(
-        ir.Value,
-        ctx.builder.Gather(
-            data,
-            indices,
-            axis=0,
-            _outputs=[ctx.fresh_name(name_hint)],
-        ),
-    )
-    if getattr(data, "type", None) is not None:
-        result.type = data.type
-    _stamp_type_and_shape(result, shape)
-    _ensure_value_metadata(ctx, result)
-    return result
-
-
-def _binary_float_op(
-    ctx: LoweringContextProtocol,
-    op_type: str,
-    lhs: ir.Value,
-    rhs: ir.Value,
-    *,
-    dtype_enum: ir.DataType,
-    shape: tuple[DimInput, ...],
-    name_hint: str,
-) -> ir.Value:
-    if op_type == "Add":
-        result = cast(
-            ir.Value,
-            ctx.builder.Add(lhs, rhs, _outputs=[ctx.fresh_name(name_hint)]),
+    def read(table: jax.Array, index: ArrayLike) -> jax.Array:
+        return table.at[jnp.asarray(index)].get(
+            mode="promise_in_bounds", wrap_negative_indices=False
         )
-    elif op_type == "Sub":
-        result = cast(
-            ir.Value,
-            ctx.builder.Sub(lhs, rhs, _outputs=[ctx.fresh_name(name_hint)]),
-        )
-    elif op_type == "Mul":
-        result = cast(
-            ir.Value,
-            ctx.builder.Mul(lhs, rhs, _outputs=[ctx.fresh_name(name_hint)]),
-        )
-    elif op_type == "Div":
-        result = cast(
-            ir.Value,
-            ctx.builder.Div(lhs, rhs, _outputs=[ctx.fresh_name(name_hint)]),
-        )
-    else:  # pragma: no cover - defensive guard for internal callers
-        raise ValueError(f"Unsupported interp op: {op_type}")
-    result.type = ir.TensorType(dtype_enum)
-    _stamp_type_and_shape(result, shape)
-    _ensure_value_metadata(ctx, result)
-    return result
+
+    def ends(table: jax.Array, known: np.ndarray | None) -> tuple[Any, Any]:
+        if known is None:
+            return read(table, 0), read(table, last)
+        return tuple(jnp.asarray(known[index], table.dtype) for index in (0, last))
+
+    interval = jnp.clip(jnp.sum(xp <= x[..., None], axis=-1) - 1, 0, last - 1)
+    x0, x1 = read(xp, interval), read(xp, interval + 1)
+    f0, f1 = read(fp, interval), read(fp, interval + 1)
+    result = f0 + (x - x0) / (x1 - x0) * (f1 - f0)
+    if not all(
+        known is not None and np.isfinite(known).all() for known in (known_xp, known_fp)
+    ):
+        # Next to an infinite number, start at the other end of the interval.
+        # A position of the table has its value, whatever the neighbours are.
+        other = f1 + (x - x1) / (x1 - x0) * (f1 - f0)
+        other = jnp.where(jnp.isnan(other) & (f0 == f1), f0, other)
+        other = jnp.where(x == x0, f0, other)
+        result = jnp.where(jnp.isnan(result) & (x == x), other, result)
+    (x_first, x_last), (f_first, f_last) = ends(xp, known_xp), ends(fp, known_fp)
+    result = jnp.where(x < x_first, f_first, result)
+    # The last position belongs here, because the table can repeat it.
+    return jnp.where(x >= x_last, f_last, result)
 
 
 def _abstract_eval_via_orig(
@@ -158,7 +95,7 @@ def _abstract_eval_via_orig(
     fp_shape = tuple(getattr(fp, "shape", ()))
     if len(xp_shape) != 1 or len(fp_shape) != 1:
         raise TypeError("jnp.interp lowering requires 1-D xp and fp")
-    if not _all_static_ints(xp_shape) or not _all_static_ints(fp_shape):
+    if not all(isinstance(dim, (int, np.integer)) for dim in xp_shape + fp_shape):
         raise TypeError("jnp.interp lowering requires static xp/fp lengths")
     if int(xp_shape[0]) != int(fp_shape[0]):
         raise TypeError("jnp.interp lowering requires xp and fp with equal length")
@@ -181,26 +118,16 @@ def _abstract_eval_via_orig(
             "component": "LessOrEqual",
             "doc": "https://onnx.ai/onnx/operators/onnx__LessOrEqual.html",
         },
-        {"component": "Less", "doc": "https://onnx.ai/onnx/operators/onnx__Less.html"},
-        {
-            "component": "Greater",
-            "doc": "https://onnx.ai/onnx/operators/onnx__Greater.html",
-        },
-        {"component": "Cast", "doc": "https://onnx.ai/onnx/operators/onnx__Cast.html"},
         {
             "component": "ReduceSum",
             "doc": "https://onnx.ai/onnx/operators/onnx__ReduceSum.html",
         },
-        {"component": "Max", "doc": "https://onnx.ai/onnx/operators/onnx__Max.html"},
-        {"component": "Min", "doc": "https://onnx.ai/onnx/operators/onnx__Min.html"},
+        {"component": "Clip", "doc": "https://onnx.ai/onnx/operators/onnx__Clip.html"},
         {
             "component": "Gather",
             "doc": "https://onnx.ai/onnx/operators/onnx__Gather.html",
         },
-        {"component": "Sub", "doc": "https://onnx.ai/onnx/operators/onnx__Sub.html"},
         {"component": "Div", "doc": "https://onnx.ai/onnx/operators/onnx__Div.html"},
-        {"component": "Mul", "doc": "https://onnx.ai/onnx/operators/onnx__Mul.html"},
-        {"component": "Add", "doc": "https://onnx.ai/onnx/operators/onnx__Add.html"},
         {
             "component": "Where",
             "doc": "https://onnx.ai/onnx/operators/onnx__Where.html",
@@ -273,266 +200,16 @@ class JnpInterpPlugin(PrimitiveLeafPlugin):
         )
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
-        x_var, xp_var, fp_var = eqn.invars
-        (out_var,) = eqn.outvars
-
-        x_shape: tuple[DimInput, ...] = tuple(getattr(x_var.aval, "shape", ()))
-        xp_shape: tuple[DimInput, ...] = tuple(getattr(xp_var.aval, "shape", ()))
-        fp_shape: tuple[DimInput, ...] = tuple(getattr(fp_var.aval, "shape", ()))
-        if len(xp_shape) != 1 or len(fp_shape) != 1:
-            raise TypeError("jnp.interp lowering requires 1-D xp and fp")
-        if not _all_static_ints(xp_shape) or not _all_static_ints(fp_shape):
-            raise TypeError("jnp.interp lowering requires static xp/fp lengths")
-        xp_len_raw = xp_shape[0]
-        fp_len_raw = fp_shape[0]
-        if not isinstance(xp_len_raw, (int, np.integer)) or not isinstance(
-            fp_len_raw, (int, np.integer)
-        ):
-            raise TypeError("jnp.interp lowering requires static xp/fp lengths")
-        xp_len = int(xp_len_raw)
-        if xp_len != int(fp_len_raw):
-            raise TypeError("jnp.interp lowering requires xp and fp with equal length")
-        if xp_len < 2:
-            raise ValueError("jnp.interp lowering requires at least two samples")
-
-        out_dtype: np.dtype[Any] = np.dtype(out_var.aval.dtype)
-        if np.issubdtype(out_dtype, np.complexfloating):
-            raise TypeError("jnp.interp lowering does not support complex fp values")
-        out_enum = numpy_dtype_to_ir(out_dtype)
-        # JAX prepares x/xp jointly in an inexact type, and fp separately.
-        # true_divide uses that same native inexact preparation. Taking xp[0]
-        # avoids broadcasting unrelated x/xp shapes in this dtype-only query.
-        coord_enum = numpy_dtype_to_ir(
-            abstract_eval_via_jax(
-                lambda x, xp: jnp.true_divide(x, xp[0]), x_var.aval, xp_var.aval
-            ).dtype
-        )
-        fp_enum = numpy_dtype_to_ir(
-            abstract_eval_via_jax(lambda fp: jnp.true_divide(fp, fp), fp_var.aval).dtype
-        )
-
-        x_val = ctx.get_value_for_var(x_var, name_hint=ctx.fresh_name("interp_x"))
-        xp_val = ctx.get_value_for_var(xp_var, name_hint=ctx.fresh_name("interp_xp"))
-        fp_val = ctx.get_value_for_var(fp_var, name_hint=ctx.fresh_name("interp_fp"))
-        out_spec = ctx.get_value_for_var(
-            out_var, name_hint=ctx.fresh_name("interp_out")
-        )
-
-        x_coord = cast_value_to_dtype(
-            ctx, x_val, coord_enum, name_hint="interp_x_coord_cast"
-        )
-        xp_coord = cast_value_to_dtype(
-            ctx, xp_val, coord_enum, name_hint="interp_xp_coord_cast"
-        )
-        fp_ready = cast_value_to_dtype(ctx, fp_val, fp_enum, name_hint="interp_fp_cast")
-
-        xp_broadcast = xp_coord
-        xp_broadcast_shape: tuple[DimInput, ...] = (xp_len,)
-        for _ in range(len(x_shape)):
-            xp_broadcast_shape = (1, *xp_broadcast_shape)
-            xp_broadcast = _unsqueeze(
-                ctx,
-                xp_broadcast,
-                axis=0,
-                shape=xp_broadcast_shape,
-                name_hint="interp_xp_unsqueeze",
-            )
-        x_broadcast = _unsqueeze(
+        _, xp, fp = eqn.invars
+        lower_decomposition(
             ctx,
-            x_coord,
-            axis=len(x_shape),
-            shape=(*x_shape, 1),
-            name_hint="interp_x_unsqueeze",
+            eqn,
+            partial(
+                _interp,
+                known_xp=ctx.try_evaluate_const(xp),
+                known_fp=ctx.try_evaluate_const(fp),
+            ),
         )
-        compare_shape: tuple[DimInput, ...] = (*x_shape, xp_len)
-        segment_lte = ctx.builder.LessOrEqual(
-            xp_broadcast,
-            x_broadcast,
-            _outputs=[ctx.fresh_name("interp_segment_lte")],
-        )
-        segment_lte.type = ir.TensorType(ir.DataType.BOOL)
-        _stamp_type_and_shape(segment_lte, compare_shape)
-        _ensure_value_metadata(ctx, segment_lte)
-
-        i64_enum = numpy_dtype_to_ir(np.int64)
-        segment_hits = ctx.builder.Cast(
-            segment_lte,
-            to=int(i64_enum.value),
-            _outputs=[ctx.fresh_name("interp_segment_hits")],
-        )
-        segment_hits.type = ir.TensorType(i64_enum)
-        _stamp_type_and_shape(segment_hits, compare_shape)
-        _ensure_value_metadata(ctx, segment_hits)
-
-        reduce_axes = _const_i64(
-            ctx,
-            np.asarray([len(x_shape)], dtype=np.int64),
-            "interp_reduce_axes",
-        )
-        hi_unclipped = ctx.builder.ReduceSum(
-            segment_hits,
-            reduce_axes,
-            keepdims=0,
-            _outputs=[ctx.fresh_name("interp_hi_unclipped")],
-        )
-        hi_unclipped.type = ir.TensorType(i64_enum)
-        _stamp_type_and_shape(hi_unclipped, x_shape)
-        _ensure_value_metadata(ctx, hi_unclipped)
-
-        one = _const_i64_scalar(ctx, 1, name_hint="interp_one")
-        last_idx = _const_i64_scalar(ctx, xp_len - 1, name_hint="interp_last_idx")
-        hi_at_least_one = ctx.builder.Max(
-            hi_unclipped,
-            one,
-            _outputs=[ctx.fresh_name("interp_hi_at_least_one")],
-        )
-        hi_at_least_one.type = ir.TensorType(i64_enum)
-        _stamp_type_and_shape(hi_at_least_one, x_shape)
-        _ensure_value_metadata(ctx, hi_at_least_one)
-        hi = ctx.builder.Min(
-            hi_at_least_one,
-            last_idx,
-            _outputs=[ctx.fresh_name("interp_hi")],
-        )
-        hi.type = ir.TensorType(i64_enum)
-        _stamp_type_and_shape(hi, x_shape)
-        _ensure_value_metadata(ctx, hi)
-        lo = ctx.builder.Sub(hi, one, _outputs=[ctx.fresh_name("interp_lo")])
-        lo.type = ir.TensorType(i64_enum)
-        _stamp_type_and_shape(lo, x_shape)
-        _ensure_value_metadata(ctx, lo)
-
-        xp_lo = _gather(ctx, xp_coord, lo, shape=x_shape, name_hint="interp_xp_lo")
-        xp_hi = _gather(ctx, xp_coord, hi, shape=x_shape, name_hint="interp_xp_hi")
-        fp_lo = _gather(ctx, fp_ready, lo, shape=x_shape, name_hint="interp_fp_lo")
-        fp_hi = _gather(ctx, fp_ready, hi, shape=x_shape, name_hint="interp_fp_hi")
-
-        x_delta = _binary_float_op(
-            ctx,
-            "Sub",
-            x_coord,
-            xp_lo,
-            dtype_enum=coord_enum,
-            shape=x_shape,
-            name_hint="interp_x_delta",
-        )
-        xp_delta = _binary_float_op(
-            ctx,
-            "Sub",
-            xp_hi,
-            xp_lo,
-            dtype_enum=coord_enum,
-            shape=x_shape,
-            name_hint="interp_xp_delta",
-        )
-        fp_delta = _binary_float_op(
-            ctx,
-            "Sub",
-            fp_hi,
-            fp_lo,
-            dtype_enum=fp_enum,
-            shape=x_shape,
-            name_hint="interp_fp_delta",
-        )
-        ratio = _binary_float_op(
-            ctx,
-            "Div",
-            x_delta,
-            xp_delta,
-            dtype_enum=coord_enum,
-            shape=x_shape,
-            name_hint="interp_ratio",
-        )
-        # Preserve the coordinate division and fp subtraction result boundaries
-        # before their consumers promote to the final computation type.
-        ratio = cast_value_to_dtype(ctx, ratio, out_enum, name_hint="interp_ratio_cast")
-        fp_delta = cast_value_to_dtype(
-            ctx, fp_delta, out_enum, name_hint="interp_fp_delta_cast"
-        )
-        fp_lo = cast_value_to_dtype(ctx, fp_lo, out_enum, name_hint="interp_fp_lo_cast")
-        scaled = _binary_float_op(
-            ctx,
-            "Mul",
-            ratio,
-            fp_delta,
-            dtype_enum=out_enum,
-            shape=x_shape,
-            name_hint="interp_scaled",
-        )
-        interpolated = _binary_float_op(
-            ctx,
-            "Add",
-            fp_lo,
-            scaled,
-            dtype_enum=out_enum,
-            shape=x_shape,
-            name_hint="interp_interpolated",
-        )
-
-        first_idx = _const_i64_scalar(ctx, 0, name_hint="interp_first_idx")
-        first_xp = _gather(
-            ctx, xp_coord, first_idx, shape=(), name_hint="interp_first_xp"
-        )
-        last_xp = _gather(ctx, xp_coord, last_idx, shape=(), name_hint="interp_last_xp")
-        first_fp = _gather(
-            ctx, fp_ready, first_idx, shape=(), name_hint="interp_first_fp"
-        )
-        last_fp = _gather(ctx, fp_ready, last_idx, shape=(), name_hint="interp_last_fp")
-        first_fp = cast_value_to_dtype(
-            ctx, first_fp, out_enum, name_hint="interp_first_fp_cast"
-        )
-        last_fp = cast_value_to_dtype(
-            ctx, last_fp, out_enum, name_hint="interp_last_fp_cast"
-        )
-
-        below = ctx.builder.Less(
-            x_coord,
-            first_xp,
-            _outputs=[ctx.fresh_name("interp_below")],
-        )
-        below.type = ir.TensorType(ir.DataType.BOOL)
-        _stamp_type_and_shape(below, x_shape)
-        _ensure_value_metadata(ctx, below)
-        above = ctx.builder.Greater(
-            x_coord,
-            last_xp,
-            _outputs=[ctx.fresh_name("interp_above")],
-        )
-        above.type = ir.TensorType(ir.DataType.BOOL)
-        _stamp_type_and_shape(above, x_shape)
-        _ensure_value_metadata(ctx, above)
-
-        left_applied = ctx.builder.Where(
-            below,
-            first_fp,
-            interpolated,
-            _outputs=[ctx.fresh_name("interp_left_applied")],
-        )
-        left_applied.type = ir.TensorType(out_enum)
-        _stamp_type_and_shape(left_applied, x_shape)
-        _ensure_value_metadata(ctx, left_applied)
-
-        desired_name = getattr(out_spec, "name", None) or ctx.fresh_name("interp_out")
-        producer = getattr(out_spec, "producer", None)
-        if callable(producer) and producer() is not None:
-            desired_name = ctx.fresh_name("interp_out")
-        result = ctx.builder.Where(
-            above,
-            last_fp,
-            left_applied,
-            _outputs=[desired_name],
-        )
-        if getattr(out_spec, "type", None) is not None:
-            result.type = out_spec.type
-        else:
-            result.type = ir.TensorType(out_enum)
-        if getattr(out_spec, "shape", None) is not None:
-            result.shape = out_spec.shape
-        else:
-            out_shape: tuple[DimInput, ...] = tuple(getattr(out_var.aval, "shape", ()))
-            _stamp_type_and_shape(result, out_shape)
-        _ensure_value_metadata(ctx, result)
-        ctx.bind_value_for_var(out_var, result)
 
     @classmethod
     def binding_specs(cls) -> list[AssignSpec | MonkeyPatchSpec]:
@@ -553,15 +230,20 @@ class JnpInterpPlugin(PrimitiveLeafPlugin):
                 right: ArrayLike | str | None = None,
                 period: ArrayLike | None = None,
             ) -> jax.Array:
-                if left is not None or right is not None:
-                    raise NotImplementedError(
-                        "jnp.interp with explicit left/right is not supported for ONNX export"
-                    )
-                if period is not None:
-                    raise NotImplementedError(
-                        "jnp.interp with period is not supported for ONNX export"
-                    )
-                return cls._PRIM.bind(jnp.asarray(x), jnp.asarray(xp), jnp.asarray(fp))
+                if (
+                    period is not None
+                    or isinstance(left, str)
+                    or isinstance(right, str)
+                    or jnp.iscomplexobj(fp)
+                ):
+                    return orig(x, xp, fp, left=left, right=right, period=period)
+                x, xp, fp = jnp.asarray(x), jnp.asarray(xp), jnp.asarray(fp)
+                result = cls._PRIM.bind(x, xp, fp)
+                if left is not None:
+                    result = jnp.where(x < xp[0], left, result)
+                if right is not None:
+                    result = jnp.where(x > xp[-1], right, result)
+                return cast(jax.Array, result)
 
             return _patched
 

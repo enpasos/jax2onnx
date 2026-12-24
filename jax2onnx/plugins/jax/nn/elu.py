@@ -12,6 +12,7 @@ from jax2onnx._compat.jax import (
     Primitive,
     ShapedArray,
 )
+import numpy as np
 from numpy.typing import ArrayLike
 
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
@@ -129,7 +130,10 @@ class EluPlugin(PrimitiveLeafPlugin):
             if orig is None:
                 raise RuntimeError("Original jax.nn.elu not found")
 
-            def _patched(x: ArrayLike, alpha: float = 1.0) -> ArrayLike:
+            def _patched(x: ArrayLike, alpha: ArrayLike = 1.0) -> ArrayLike:
+                # The attribute cannot hold a learned parameter.
+                if not np.isscalar(alpha):
+                    return orig(x, alpha)
                 return cls._PRIM.bind(x, alpha=alpha)
 
             return _patched

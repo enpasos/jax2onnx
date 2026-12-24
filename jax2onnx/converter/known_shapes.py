@@ -52,6 +52,9 @@ def _reshape_target(source: Sizes, result: Sizes) -> list[int] | None:
 
 
 def _expand_target(source: Sizes, result: Sizes) -> list[int] | None:
+    # ONNX Runtime drops an Expand whose constant shape makes a size 0.
+    if 0 in result:
+        return None
     aligned = [1] * (len(result) - len(source)) + source
     target: list[int] = []
     for before, after in zip(aligned, result, strict=True):

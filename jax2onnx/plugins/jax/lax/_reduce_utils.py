@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Optional, Sequence, cast
+from typing import Any, Final, Iterable, Optional, Sequence, cast
 
 import numpy as np
 import onnx_ir as ir
@@ -67,6 +67,35 @@ def _maybe_cast_input(
     return cast_val
 
 
+_LARGEST_MAGNITUDE: Final = {
+    ir.DataType.BOOL: 1,
+    ir.DataType.INT8: 2**7,
+    ir.DataType.UINT8: 2**8,
+    ir.DataType.INT16: 2**15,
+    ir.DataType.UINT16: 2**16,
+}
+
+
+def _cannot_overflow(value: ir.Value, extents: Iterable[Any]) -> bool:
+    """Whether a sum over ``extents`` elements of ``value`` fits into INT32."""
+    magnitude = None
+    while magnitude is None:
+        node = value.producer()
+        if node is None or node.op_type != "Cast" or node.inputs[0] is None:
+            return False
+        value = node.inputs[0]
+        magnitude = _LARGEST_MAGNITUDE.get(value.dtype) if value.dtype else None
+    if magnitude == 1:
+        # No array has enough elements to count that far.
+        return True
+    count = 1
+    for extent in extents:
+        if not isinstance(extent, (int, np.integer)):
+            return False
+        count *= int(extent)
+    return count * magnitude < 2**31
+
+
 def _integer_reduce_sum(
     ctx: LoweringContextProtocol,
     operand: ir.Value,
@@ -93,7 +122,24 @@ def _integer_reduce_sum(
         )
 
     reduced_axes = tuple(range(len(shape))) if axes is None else axes
-    if reduced_axes:
+    if reduced_axes and _cannot_overflow(value, [shape[axis] for axis in reduced_axes]):
+        shape = tuple(
+            1 if axis in reduced_axes else extent
+            for axis, extent in enumerate(shape)
+            if keepdims or axis not in reduced_axes
+        )
+        value = builder_reduce_with_axes(
+            ctx,
+            value,
+            op_type="ReduceSum",
+            axes=reduced_axes,
+            keepdims=int(keepdims),
+            name_hint="reduce_sum_count",
+        )
+        value.type = ir.TensorType(work_enum)
+        _stamp_type_and_shape(value, shape)
+        _ensure_value_metadata(ctx, value)
+    elif reduced_axes:
         zero = ctx.builder.add_initializer_from_array(
             name=ctx.fresh_name("reduce_sum_zero"),
             array=np.asarray(0, dtype=work_dtype),

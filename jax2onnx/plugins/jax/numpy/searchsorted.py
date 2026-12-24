@@ -181,8 +181,6 @@ class JnpSearchSortedPlugin(PrimitiveLeafPlugin):
         if len(a_shape) != 1:
             raise TypeError("jnp.searchsorted lowering requires 1-D sorted input 'a'")
         a_len = a_shape[0]
-        if not isinstance(a_len, (int, np.integer)):
-            raise TypeError("jnp.searchsorted lowering requires static length for 'a'")
 
         compare_enum = numpy_dtype_to_ir(promoted_dtype_via_jax(a_var.aval, v_var.aval))
 
@@ -200,7 +198,7 @@ class JnpSearchSortedPlugin(PrimitiveLeafPlugin):
         )
 
         a_broadcast = a_ready
-        a_broadcast_shape: tuple[DimInput, ...] = (int(a_len),)
+        a_broadcast_shape: tuple[DimInput, ...] = (a_len,)
         for _ in range(len(v_shape)):
             a_broadcast_shape = (1, *a_broadcast_shape)
             a_broadcast = _unsqueeze(
@@ -219,7 +217,7 @@ class JnpSearchSortedPlugin(PrimitiveLeafPlugin):
             name_hint="searchsorted_v_unsqueeze",
         )
 
-        compare_shape: tuple[DimInput, ...] = (*v_shape, int(a_len))
+        compare_shape: tuple[DimInput, ...] = (*v_shape, a_len)
         if side == "left":
             comparison = ctx.builder.Less(
                 a_broadcast,

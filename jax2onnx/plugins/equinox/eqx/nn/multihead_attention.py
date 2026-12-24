@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import math
 from functools import partial
+from collections.abc import Sequence
 from typing import Any, Callable, ClassVar, cast
 
 import equinox as eqx
@@ -1741,114 +1742,26 @@ class MultiheadAttentionPlugin(PrimitiveLeafPlugin):
 @MultiheadAttentionPlugin._PRIM.def_impl
 def _multihead_attention_impl(*args: Any, **params: Any) -> jax.Array:
     forward = partial(_mha_forward, **params)
-    if args[0].ndim == 3:
-        # The batching rule binds the primitive to a batch of sequences.
+    # The batching rule adds leading axes to the three sequences.
+    for _ in range(args[0].ndim - 2):
         forward = jax.vmap(forward, in_axes=(0, 0, 0, *[None] * (len(args) - 3)))
     return forward(*args)
 
 
 def _mha_batch_rule(
-    batched_args: tuple[jax.Array, ...],
-    batch_dims: tuple[int | None, ...],
-    **params: Any,
-) -> tuple[jax.Array, int | None]:
-    (
-        query,
-        key,
-        value,
-        q_weight,
-        q_bias,
-        k_weight,
-        k_bias,
-        v_weight,
-        v_bias,
-        o_weight,
-        o_bias,
-    ) = batched_args
-    (
-        q_bdim,
-        k_bdim,
-        v_bdim,
-        qw_bdim,
-        qb_bdim,
-        kw_bdim,
-        kb_bdim,
-        vw_bdim,
-        vb_bdim,
-        ow_bdim,
-        ob_bdim,
-    ) = batch_dims
-
-    if any(
-        dim is not None
-        for dim in (
-            qw_bdim,
-            qb_bdim,
-            kw_bdim,
-            kb_bdim,
-            vw_bdim,
-            vb_bdim,
-            ow_bdim,
-            ob_bdim,
-        )
-    ):
+    args: Sequence[jax.Array], axes: Sequence[int | None], **params: Any
+) -> tuple[jax.Array, int]:
+    leading = [
+        jnp.moveaxis(sequence, axis, 0)
+        for sequence, axis in zip(args[:3], axes[:3], strict=True)
+        if axis is not None
+    ]
+    if len(leading) < 3 or any(axis is not None for axis in axes[3:]):
         raise NotImplementedError(
-            "Batching over MultiheadAttention parameters is not supported."
+            "The operators batch the query, key and value, but not the parameters"
         )
-
-    if q_bdim != k_bdim or q_bdim != v_bdim:
-        raise NotImplementedError("Inconsistent batching of MHA inputs.")
-
-    if q_bdim is None:
-        out = cast(
-            jax.Array,
-            MultiheadAttentionPlugin._PRIM.bind(
-                query,
-                key,
-                value,
-                q_weight,
-                q_bias,
-                k_weight,
-                k_bias,
-                v_weight,
-                v_bias,
-                o_weight,
-                o_bias,
-                **params,
-            ),
-        )
-        return out, None
-
-    if k_bdim is None or v_bdim is None:
-        raise NotImplementedError("Inconsistent batching of MHA inputs.")
-
-    if q_bdim != 0:
-        query = jnp.moveaxis(query, q_bdim, 0)
-    if k_bdim != 0:
-        key = jnp.moveaxis(key, k_bdim, 0)
-    if v_bdim != 0:
-        value = jnp.moveaxis(value, v_bdim, 0)
-
-    out = cast(
-        jax.Array,
-        MultiheadAttentionPlugin._PRIM.bind(
-            query,
-            key,
-            value,
-            q_weight,
-            q_bias,
-            k_weight,
-            k_bias,
-            v_weight,
-            v_bias,
-            o_weight,
-            o_bias,
-            **params,
-        ),
-    )
-    if q_bdim != 0:
-        out = jnp.moveaxis(out, 0, q_bdim)
-    return out, q_bdim
+    out = MultiheadAttentionPlugin._PRIM.bind(*leading, *args[3:], **params)
+    return cast(jax.Array, out), 0
 
 
 batching.primitive_batchers[MultiheadAttentionPlugin._PRIM] = _mha_batch_rule

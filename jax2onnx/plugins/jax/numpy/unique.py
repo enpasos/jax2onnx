@@ -11,6 +11,7 @@ from jax2onnx._compat.jax import (
     ShapedArray,
     batching,
 )
+import jax
 import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
@@ -301,7 +302,17 @@ class JnpUniquePlugin(PrimitiveLeafPlugin):
                 fill_value: ArrayLike | None = None,
                 sorted: bool = True,
             ) -> Any:
-                if return_index or return_inverse or return_counts:
+                if (
+                    return_index
+                    or return_inverse
+                    or return_counts
+                    or axis is not None
+                    or not equal_nan
+                    or not sorted
+                    or size is None
+                    or fill_value is None
+                    or isinstance(fill_value, jax.core.Tracer)
+                ):
                     return orig(
                         ar,
                         return_index=return_index,
@@ -312,34 +323,6 @@ class JnpUniquePlugin(PrimitiveLeafPlugin):
                         size=size,
                         fill_value=fill_value,
                         sorted=sorted,
-                    )
-                if axis is not None:
-                    return orig(
-                        ar,
-                        return_index=False,
-                        return_inverse=False,
-                        return_counts=False,
-                        axis=axis,
-                        equal_nan=equal_nan,
-                        size=size,
-                        fill_value=fill_value,
-                        sorted=sorted,
-                    )
-                if not sorted:
-                    raise NotImplementedError(
-                        "jnp.unique(sorted=False) is not supported in ONNX lowering"
-                    )
-                if not equal_nan:
-                    raise NotImplementedError(
-                        "jnp.unique(equal_nan=False) is not supported in ONNX lowering"
-                    )
-                if size is None:
-                    raise NotImplementedError(
-                        "jnp.unique ONNX lowering currently requires a static `size`"
-                    )
-                if fill_value is None:
-                    raise NotImplementedError(
-                        "jnp.unique ONNX lowering currently requires `fill_value`"
                     )
                 return cls._PRIM.bind(
                     ar,

@@ -28,6 +28,8 @@ _CASES: dict[str, tuple[Callable[[jax.Array], Any], list[str]]] = {
     "without_the_last": (lambda x: x[:-1], ["Slice"]),
     "at_most_three": (lambda x: x[:3], ["Slice"]),
     "the_last_three": (lambda x: x[-3:], ["Slice"]),
+    "without_both_ends": (lambda x: x[1:-1], ["Slice"]),
+    "between_two_numbers": (lambda x: x[2:-3], ["Slice"]),
     "between": (lambda x: x[-3:-1], ["Slice"]),
     "other_axis": (lambda x: x[:, 1:3], ["Slice"]),
     "everything": (lambda x: lax.slice(x, (0, 0), x.shape) + 1, ["Add"]),

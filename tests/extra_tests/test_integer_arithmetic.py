@@ -296,3 +296,21 @@ def test_shifts_by_the_bit_width_or_more(shift: Any, name: str) -> None:
         _assert_same_as_jax(function, model, amounts)
     # A constant amount below the bit width needs no further nodes.
     assert "Less" not in {node.op_type for node in models[-1].graph.node}
+
+
+@pytest.mark.parametrize("shape", [(3, 4), ("B", 4), (0, 4)])
+@pytest.mark.parametrize("axis", [None, 0, 1, (0, 1)])
+@pytest.mark.parametrize("dtype", ["bool", "uint8", "int8", "int16"])
+def test_a_sum_that_cannot_overflow_is_one_operator(
+    dtype: str, axis: Any, shape: tuple[Any, ...]
+) -> None:
+    x = np.zeros((3 if shape[0] == "B" else shape[0], 4), dtype)
+    x[1:] = True if dtype == "bool" else np.iinfo(dtype).max
+    for keepdims in (False, True):
+        function = lambda x: jnp.sum(x, axis=axis, keepdims=keepdims)  # noqa: E731
+        model = _export(function, jax.ShapeDtypeStruct(shape, dtype))
+        _assert_same_as_jax(function, model, x)
+        operators = {node.op_type for node in model.graph.node}
+        bounded = dtype == "bool" or isinstance(shape[0], int) or axis == 1
+        assert ("ReduceSum" in operators) == bounded
+        assert ("CumSum" in operators) != bounded

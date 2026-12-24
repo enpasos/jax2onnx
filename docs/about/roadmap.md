@@ -172,7 +172,7 @@ when it happens. It computes what JAX computes at that moment.
   `state.norm.mean`.
 * **Simpler graphs.** Unused nodes, needless casts and transposes are gone. Reading
   `x[:, positions]` is one `Gather` without a `Transpose`. With a symbolic batch
-  size, `x[-1]`, `x[1:]` and `reshape` no longer calculate sizes at run time.
+  size, `x[-1]`, `x[1:-1]` and `reshape` no longer calculate sizes at run time.
   Elementwise operators broadcast their inputs without an `Expand`. If the
   predicate of `lax.cond` is known at export, the graph contains only that branch.
 * **Repeatable exports.** Exporting a model twice gives the same graph.
@@ -291,6 +291,35 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   transposition in a session with default options and returned wrong numbers.
   `a.T @ v` was correct. The export now writes a product with a vector as `Einsum`,
   which the runtime computes correctly.
+* **`argmax` and `argmin` with a negative axis work under `jax.vmap`.**
+  `jax.vmap(lambda x: jnp.argmax(x, axis=-1))` returned the position along
+  another axis, in most cases with another shape. Positive axes were correct.
+* **Attention with one kind of sequence length gives the results of JAX.** If
+  `jax.nn.dot_product_attention` received only `query_seq_lengths` or only
+  `key_value_seq_lengths`, the export used the number of heads as the other
+  length, and ignored or zeroed positions that JAX uses.
+* **Batched attention with one mask for the whole batch loads.** `jax.vmap` over
+  attention with a mask or bias whose batch axis has size 1 exported a file that
+  ONNX Runtime rejected.
+* **`jnp.nextafter`, `jnp.spacing` and `jnp.frexp` are exact.** Close to a power
+  of two they could return another number, for example a mantissa of 1.0 instead
+  of 0.5. `jnp.nextafter` also failed for arguments of different shapes.
+* **`jnp.interp` handles every table of NumPy.** A position that occurs twice at
+  the end of the table, as in a step function, returned NaN, and so did tables
+  with infinite positions or values. `left` and `right` now export as two `Where`
+  nodes.
+* **Counting exports as `ReduceSum`.** `jnp.sum(mask)` and `jnp.count_nonzero`
+  took three nodes per axis, among them a `CumSum`.
+* **`jnp.nancumprod` needs memory for its result only.** It built a square matrix
+  over the axis, and failed for 8-bit and 16-bit integers.
+* **Sorting works along an axis of symbolic size.** This includes `jnp.sort`,
+  `jnp.argsort`, `jnp.median` and `jnp.quantile` over a batch whose size is not
+  known at export. The table of `jnp.searchsorted` and the bins of
+  `jnp.digitize` can have a symbolic length too.
+* **More arguments export.** The parameter of `elu`, `celu` and `leaky_relu` can
+  be an array, for example a learned slope. `jax.nn.softmax` takes several axes,
+  and `jnp.sort` takes `axis=None`. `eqx.nn.Linear` with `"scalar"` as input or
+  output size exports with the right shape.
 * **Division by a norm gives the results of JAX.** `x / jnp.linalg.norm(x, axis=1)`
   exported as `LpNormalization`. For a square matrix, this node divides each row by
   its own norm, while JAX divides each column by the norm of the row with the same

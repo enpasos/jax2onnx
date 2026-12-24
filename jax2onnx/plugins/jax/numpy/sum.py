@@ -91,13 +91,8 @@ _SUM_PRIM: Final = make_jnp_primitive("jax.numpy.sum")
             "expected_output_dtypes": [np.int32],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
-                [
-                    (
-                        "Cast:3 -> Pad:4 -> CumSum:4 -> Gather",
-                        {"counts": {"Cast": 1, "Pad": 1, "CumSum": 1, "Gather": 1}},
-                    )
-                ],
-                must_absent=["ReduceSum"],
+                ["Cast:3 -> ReduceSum"],
+                must_absent=["CumSum"],
                 no_unused_inputs=True,
             ),
         },
