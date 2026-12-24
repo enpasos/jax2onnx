@@ -842,15 +842,25 @@ def _refresh_elementwise_output_shape(node: ir.Node) -> None:
     else:
         _copy_shape_dtype(outs[0], src)
     candidate_shapes: List[Tuple[Any, ...]] = []
+    constant_shapes: List[Tuple[Any, ...]] = []
+    # The bounds of Clip do not broadcast with its input.
+    constants_broadcast = node.op_type != "Clip"
     for iv in ins:
         if iv is None:
             continue
-        if _is_scalar_const_value(iv):
-            continue
         dims = _shape_dims_seq(iv.shape)
+        if _is_scalar_const_value(iv):
+            if dims is not None:
+                constant_shapes.append(dims)
+            continue
         if dims is None:
+            # A constant's shape alone would not describe the result.
+            constants_broadcast = False
             continue
         candidate_shapes.append(dims)
+    if constants_broadcast:
+        # One element never changes a dimension but can raise the rank: () + (1,).
+        candidate_shapes.extend(constant_shapes)
     merged = _broadcast_shape_dims(candidate_shapes)
     if merged is None:
         return
