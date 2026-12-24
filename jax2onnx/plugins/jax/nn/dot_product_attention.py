@@ -1479,26 +1479,12 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
                     key_value_seq_lengths = key_lengths
                     mask_arg = None
 
-                if query_seq_lengths is not None or key_value_seq_lengths is not None:
-                    batch_size = q.shape[0]
-                    q_len = q.shape[2]
-                    k_len = k.shape[2]
-                    if query_seq_lengths is None:
-                        query_seq_lengths = jnp.full(
-                            (batch_size,), q_len, dtype=jnp.int32
-                        )
-                    else:
-                        query_seq_lengths = jnp.asarray(
-                            query_seq_lengths, dtype=jnp.int32
-                        )
-                    if key_value_seq_lengths is None:
-                        key_value_seq_lengths = jnp.full(
-                            (batch_size,), k_len, dtype=jnp.int32
-                        )
-                    else:
-                        key_value_seq_lengths = jnp.asarray(
-                            key_value_seq_lengths, dtype=jnp.int32
-                        )
+                if query_seq_lengths is not None:
+                    query_seq_lengths = jnp.asarray(query_seq_lengths, jnp.int32)
+                if key_value_seq_lengths is not None:
+                    key_value_seq_lengths = jnp.asarray(
+                        key_value_seq_lengths, jnp.int32
+                    )
 
                 unsupported = {
                     key: value
