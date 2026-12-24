@@ -475,6 +475,12 @@ def maybe_expand_binary_axis0(
     # NumPy-style broadcasting aligns trailing axes, so axis 0 of the operand
     # with the lower rank is not axis 0 of the result.
     aligned_rank = max(len(lhs_shape0), len(rhs_shape0))
+    if override is not None and any(
+        len(dims) == aligned_rank and extent == override
+        for dims, extent in ((lhs_shape0, lhs0_int), (rhs_shape0, rhs0_int))
+    ):
+        # One operand has the full size, so the result gets it by broadcasting.
+        return lhs, rhs, override
 
     def _needs_expand(dim_int: int | None, rank: int) -> bool:
         if override is None or override <= 1:

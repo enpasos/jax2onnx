@@ -380,30 +380,26 @@ class FFTPlugin(PrimitiveLeafPlugin):
         dtype = x.dtype
         assert dtype is not None
 
-        def emit(
-            op_type: str,
-            inputs: list[ir.Value | None],
-            shape: tuple[Any, ...],
-            **attributes: int,
-        ) -> ir.Value:
+        def allocate(shape: tuple[Any, ...]) -> ir.Value:
             output = ir.Value(name=ctx.fresh_name("fft"), type=ir.TensorType(dtype))
             _stamp_type_and_shape(output, shape)
-            return ctx.builder.op(op_type, inputs, attributes, output=output)
+            return output
 
         def constant(value: Any) -> ir.Value:
             return ctx.bind_const_for_var(object(), np.asarray(value, dtype=np.int64))
 
         if added:
-            x = emit("Unsqueeze", [x, constant(added)], (*leading, size, channels))
+            output = allocate((*leading, size, channels))
+            x = ctx.builder.op("Unsqueeze", [x, constant(added)], output=output)
         shape = (*leading, out_var.aval.shape[-1], 2)
-        result = emit(
+        result = ctx.builder.op(
             "DFT",
             # The length is that of the axis.
             [x, None, constant(len(leading))],
-            shape,
-            inverse=int(kind == "IFFT"),
-            onesided=int(kind == "RFFT"),
+            {"inverse": int(kind == "IFFT"), "onesided": int(kind == "RFFT")},
+            output=allocate(shape),
         )
         if not batch:
-            result = emit("Squeeze", [result, constant((0,))], shape[1:])
+            output = allocate(shape[1:])
+            result = ctx.builder.op("Squeeze", [result, constant((0,))], output=output)
         ctx.bind_value_for_var(out_var, result)
