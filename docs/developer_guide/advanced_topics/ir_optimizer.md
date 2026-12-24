@@ -122,7 +122,7 @@ with `graph.register_initializer(value)`.
 
 `rewrite_mul_sigmoid_as_swish_ir` in `converter/ir_optimizations.py` is a
 complete executable reference. It matches `x * Sigmoid(x)` within the live
-graph, requires opset 24+, and replaces the pair with `Swish`. This example
+graph, requires opset 24, and replaces the pair with `Swish`. This example
 builds typed values, runs that production pass, and checks the output contract:
 
 ```python
@@ -195,7 +195,7 @@ belongs to the [canonical plugin example](../plugin_system.md#primitive-plugins)
 | `common_subexpression_elimination` | model | Merge equivalent computations with `onnx_ir.passes.common.CommonSubexpressionEliminationPass`, preserving [signed zero attributes and independent Dropout calls](../../about/dependencies.md#why-jax2onnx-requires-onnx-ir-120). |
 | `lift_constants_to_initializers` | model | Lift eligible `Constant` nodes to graph initializers. |
 | `fold_conv_transpose_constant_bias` | graph + functions | Attach a direct immutable channel bias as an absent ConvTranspose bias input. |
-| `rewrite_mul_sigmoid_as_swish` | graph + functions | Replace an exact input-times-sigmoid pattern with Swish where the opset supports it. |
+| `rewrite_mul_sigmoid_as_swish` | graph + functions | Replace an exact input-times-sigmoid pattern with Swish in opset 24. ONNX Runtime cannot load the operator in later opsets. |
 | `rewrite_mul_rsqrt_as_div` | graph + functions | Rewrite multiplication by reciprocal square root into direct division where the producer chain is exact. |
 | `inline_dropout_training_mode_constants` | graph + functions | Omit a Dropout `training_mode` computed as `Not(True)`; ONNX treats the missing input as False. Dynamic flags and direct constants stay unchanged. |
 | `complete_value_metadata` | graph + functions + nested graphs | Give the results of common operators the type and the shape that a lowering left out. Known types and shapes come from JAX and are never replaced. |

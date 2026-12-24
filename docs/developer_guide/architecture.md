@@ -38,6 +38,29 @@ primitive-specific lowering policy such as how `lax.conv_general_dilated`,
    and explicit conversions determine computation types. Export does not impose
    a global arithmetic dtype.
 
+## Reasons for the Main Decisions
+
+- **High-level calls stay whole.** While the converter traces a program, functions
+  such as `jax.nn.gelu` and layers such as `nnx.LayerNorm` are replaced by one
+  primitive each. The graph then contains `Gelu` or `LayerNormalization`, which
+  people can read and runtimes have fast kernels for. The price is that a
+  replacement must accept every argument of the original and compute the same
+  result. If it cannot, it calls the original function, and JAX decomposes it.
+- **Missing operators are written in JAX.** If ONNX or ONNX Runtime has no accurate
+  operator for a type, the plugin states the formula as a JAX function and lowers
+  its decomposition (`plugins/jax/lax/_formulas.py`). The formula can be tested
+  without an export.
+- **The target opset decides, not the installed runtime.** A model is often exported
+  on one machine and run on another. Errors of a runtime that would give wrong
+  numbers are avoided for everyone, and the
+  [dependency guide](../about/dependencies.md#onnx-runtime-kernel-gaps) lists them.
+- **An export stops when it would lose something.** A model that loads but computes
+  something else is found late or never. State updates, random draws, invalid nodes
+  and internal errors therefore raise an exception.
+- **A function call is recorded when it happens.** Python code can change weights and
+  attributes between two calls of an `@onnx_function`. A body that is traced later
+  would see the last values in both calls.
+
 ## Related Documentation
 
 - [Plugin System Guide](plugin_system.md) - plugin authoring workflow and metadata.

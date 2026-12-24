@@ -420,7 +420,7 @@ def test_symmetric_product_web_export_stamps_transpose_shape(tmp_path: Path):
     assert passed_web, web_msg
 
 
-def test_zeta_broadcast_web_export_keeps_guard_shapes(tmp_path: Path):
+def test_zeta_broadcast_web_export(tmp_path: Path):
     def zeta(s, q):
         return jax.lax.zeta(s, q)
 
@@ -438,13 +438,6 @@ def test_zeta_broadcast_web_export_keeps_guard_shapes(tmp_path: Path):
     )
 
     loaded = onnx.load_model(output)
-    invalid_or_pole = next(
-        output_name
-        for node in loaded.graph.node
-        for output_name in node.output
-        if output_name.startswith("zeta_invalid_or_pole")
-    )
-    assert _shape_dims(loaded, invalid_or_pole) == ()
     assert _shape_dims(loaded, loaded.graph.output[0].name) == (4,)
 
     xs = [

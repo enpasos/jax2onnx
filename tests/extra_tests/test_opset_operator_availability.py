@@ -140,3 +140,18 @@ def test_random_exports_run_on_onnx_runtime_by_default(name: str, opset: int) ->
 
     assert sample.dtype == dtype
     np.testing.assert_allclose(sample, np.asarray(fn()), rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize("dtype", [np.float16, np.float32, np.float64])
+def test_silu_uses_swish_only_where_onnx_runtime_loads_it(dtype: type) -> None:
+    # ONNX Runtime has no kernel for Swish and expands it in opset 24 only.
+    x = np.linspace(-4.0, 4.0, 9, dtype=dtype)
+    with jax.enable_x64(dtype is np.float64):
+        for opset in (23, 24, 25):
+            model = to_onnx(lambda v: jax.nn.silu(v), [jnp.asarray(x)], opset=opset)
+            assert ("Swish" in {n.op_type for n in model.graph.node}) == (opset == 24)
+            (actual,) = _run(model, x)
+            expected = np.asarray(jax.nn.silu(jnp.asarray(x)))
+            assert actual.dtype == expected.dtype
+            tolerance = 8 * float(np.finfo(dtype).eps)
+            np.testing.assert_allclose(actual, expected, tolerance, tolerance)

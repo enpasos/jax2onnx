@@ -112,7 +112,7 @@ _JAX_SILU_ORIG: Final = jax.nn.silu
     ],
 )
 class SiluPlugin(PrimitiveLeafPlugin):
-    """Lower ``jax.nn.silu``/``jax.nn.swish`` to ONNX ``Swish`` or ``Sigmoid`` + ``Mul``."""
+    """Lower ``jax.nn.silu``/``jax.nn.swish`` to ``Sigmoid`` and ``Mul``."""
 
     _PRIM: ClassVar[Primitive] = _SILU_PRIM
     _ABSTRACT_EVAL_BOUND: ClassVar[bool] = False
@@ -135,25 +135,19 @@ class SiluPlugin(PrimitiveLeafPlugin):
         if callable(producer) and producer() is not None:
             desired_name = ctx.fresh_name("silu_out")
 
-        opset = int(getattr(ctx.builder, "opset", 0) or 0)
-        if opset >= 24:
-            result = ctx.builder.Swish(
-                x_val,
-                _outputs=[desired_name],
-            )
-        else:
-            sigmoid_val = ctx.builder.Sigmoid(
-                x_val,
-                _outputs=[ctx.fresh_name("silu_sigmoid")],
-            )
-            if x_type is not None:
-                sigmoid_val.type = x_type
-            sigmoid_val.shape = getattr(x_val, "shape", None)
-            result = ctx.builder.Mul(
-                x_val,
-                sigmoid_val,
-                _outputs=[desired_name],
-            )
+        sigmoid_val = ctx.builder.Sigmoid(
+            x_val,
+            _outputs=[ctx.fresh_name("silu_sigmoid")],
+        )
+        if x_type is not None:
+            sigmoid_val.type = x_type
+        sigmoid_val.shape = getattr(x_val, "shape", None)
+        # The optimizer combines the two nodes to Swish where runtimes accept it.
+        result = ctx.builder.Mul(
+            x_val,
+            sigmoid_val,
+            _outputs=[desired_name],
+        )
         if getattr(out_spec, "type", None) is not None:
             result.type = out_spec.type
         else:

@@ -107,6 +107,11 @@ inspect how it works and upgrade without surprises.
   half-changed model was returned with a warning in the log.
 * **Derivatives through `lax.cond` and `lax.switch`** can be exported.
 * **Empty arrays.** On ONNX Runtime 1.24, `jnp.all` of an empty array was false.
+* **Norms of images load.** `jnp.linalg.norm(x, axis=(1, 2), keepdims=True)` of an
+  array with four axes gave a file that ONNX Runtime cannot load. Norms now export as
+  one `ReduceL2` or `ReduceL1`.
+* **`jax.nn.silu` loads from opset 25.** The export used `Swish`, which ONNX Runtime
+  accepts in opset 24 only.
 * **Dense and normalization layers accept a single vector.** `nnx.Linear`,
   `nnx.LoRALinear`, `linen.Dense` and `BatchNorm` gave models that did not load.
 

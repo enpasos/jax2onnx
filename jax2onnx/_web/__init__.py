@@ -83,7 +83,8 @@ def _tensor(name: str, value: np.ndarray) -> dict[str, Any]:
 
 def _array(tensor: Mapping[str, Any]) -> np.ndarray:
     data = base64.b64decode(tensor["data"])
-    return np.frombuffer(data, dtype=tensor["type"]).reshape(tensor["dims"])
+    flat: np.ndarray = np.frombuffer(data, dtype=tensor["type"])
+    return flat.reshape(tensor["dims"])
 
 
 def _advice(runtime: str, message: str) -> str:

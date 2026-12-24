@@ -561,6 +561,8 @@ MODELS: Final[tuple[ValidationModel, ...]] = (
         "Decoder step that takes and returns a cache of keys and values",
         _jax_decoder_step,
         _ALL,
+        tolerances={"float16": Tolerance(rtol=1e-2, atol=4e-2)},
+        note="The logits reach 42. float16 numbers of this size are 0.03 apart.",
     ),
     ValidationModel(
         "jax_sampling",

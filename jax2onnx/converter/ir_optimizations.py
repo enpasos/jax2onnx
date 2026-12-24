@@ -1959,8 +1959,12 @@ def _value_is_graph_output(graph: ir.Graph, value: ir.Value | None) -> bool:
 
 
 def rewrite_mul_sigmoid_as_swish_ir(graph: ir.Graph) -> None:
-    """Rewrite the exact ``x * Sigmoid(x)`` pattern to ONNX Swish for opset 24+."""
-    if _graph_default_opset(graph) < 24:
+    """Rewrite the exact ``x * Sigmoid(x)`` pattern to ONNX Swish for opset 24.
+
+    ONNX Runtime has no kernel for Swish. It replaces the node by its definition, but
+    only in a model of the opset that introduced the operator.
+    """
+    if _graph_default_opset(graph) != 24:
         return
 
     changed = True
