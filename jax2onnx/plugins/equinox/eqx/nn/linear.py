@@ -550,14 +550,15 @@ class LinearPlugin(PrimitiveLeafPlugin):
             key: jax.Array | None = None,
         ) -> jax.Array:
             del key
-            weight = jnp.asarray(self.weight)
-            bias = self.bias
+            weight, bias = self.weight, self.bias
             if bias is None:
-                out_features = weight.shape[0]
-                bias = jnp.zeros((out_features,), dtype=x.dtype)
-            else:
-                bias = jnp.asarray(bias, dtype=x.dtype)
-            return LinearPlugin._PRIM.bind(x, weight, bias)
+                bias = jnp.zeros(weight.shape[:1], weight.dtype)
+            dtype = jnp.result_type(x, weight, bias)
+            return LinearPlugin._PRIM.bind(
+                jnp.asarray(x, dtype),
+                jnp.asarray(weight, dtype),
+                jnp.asarray(bias, dtype),
+            )
 
         return wrapped
 

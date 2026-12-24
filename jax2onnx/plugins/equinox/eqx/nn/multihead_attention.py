@@ -1652,6 +1652,27 @@ class MultiheadAttentionPlugin(PrimitiveLeafPlugin):
                         "Dropout in MultiheadAttention is not supported"
                     )
 
+                projections = [
+                    self.query_proj,
+                    self.key_proj,
+                    self.value_proj,
+                    self.output_proj,
+                ]
+                parameters = [
+                    array
+                    for projection in projections
+                    for array in (projection.weight, projection.bias)
+                    if array is not None
+                ]
+                if len({array.dtype for array in (query, key_, value)}) != 1 or (
+                    len({array.dtype for array in parameters}) != 1
+                ):
+                    raise NotImplementedError("Attention with several types")
+                dtype = jnp.result_type(query, parameters[0])
+                query, key_, value = (
+                    jnp.asarray(array, dtype) for array in (query, key_, value)
+                )
+
                 q_weight = jnp.asarray(self.query_proj.weight, dtype=query.dtype)
                 k_weight = jnp.asarray(self.key_proj.weight, dtype=key_.dtype)
                 v_weight = jnp.asarray(self.value_proj.weight, dtype=value.dtype)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Callable, ClassVar, List, Optional, Sequence, Tuple, cast
 
 import jax.numpy as jnp
@@ -9,6 +10,7 @@ from flax import linen as nn
 import onnx_ir as ir
 
 from jax2onnx._compat.jax import JaxprEqn, Primitive, ShapedArray
+from jax2onnx.plugins.flax.linen.group_norm import _stage_linen_norm_operands
 from jax2onnx.plugins.flax.test_utils import linen_to_nnx
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -434,56 +436,33 @@ class LayerNormPlugin(PrimitiveLeafPlugin):
             if tuple(sorted(red_axes)) != expected_axes:
                 return call_orig(self, x, mask=mask)
 
-            tail_shape = tuple(x.shape[a] for a in red_axes)
-            if getattr(self, "use_scale", True):
-                scale_param = params.get("scale")
-                if scale_param is None:
-                    return call_orig(self, x, mask=mask)
-                base_scale = (
-                    jnp.reshape(scale_param, tail_shape)
-                    if tuple(scale_param.shape) != tail_shape
-                    else scale_param
-                )
-                base_scale = jnp.asarray(base_scale, dtype=x.dtype)
-            else:
-                base_scale = jnp.ones(tail_shape, dtype=x.dtype)
-
-            if getattr(self, "use_bias", True):
-                bias_param = params.get("bias")
-                if bias_param is None:
-                    return call_orig(self, x, mask=mask)
-                base_bias = (
-                    jnp.reshape(bias_param, tail_shape)
-                    if tuple(bias_param.shape) != tail_shape
-                    else bias_param
-                )
-                base_bias = jnp.asarray(base_bias, dtype=x.dtype)
-            else:
-                base_bias = jnp.zeros(tail_shape, dtype=x.dtype)
-
-            eps = float(getattr(self, "epsilon", 1e-5))
-            needs_flatten = (axis0 != x.ndim - 1) or (len(red_axes) > 1)
-            if needs_flatten:
-                orig_shape = x.shape
-                x_flat = jnp.reshape(x, (*orig_shape[:axis0], -1))
-                scale_vec = jnp.reshape(base_scale, (-1,))
-                bias_vec = jnp.reshape(base_bias, (-1,))
-                y_flat = prim.bind(
-                    x_flat,
-                    scale_vec,
-                    bias_vec,
-                    epsilon=eps,
-                    axis=x_flat.ndim - 1,
-                )
-                return jnp.reshape(y_flat, orig_shape)
-
-            return prim.bind(
+            scale = params.get("scale") if self.use_scale else None
+            bias = params.get("bias") if self.use_bias else None
+            staged = _stage_linen_norm_operands(
                 x,
-                base_scale,
-                base_bias,
-                epsilon=eps,
+                scale,
+                bias,
+                channels=math.prod(x.shape[axis] for axis in red_axes),
+                dtype=self.dtype,
+                use_scale=self.use_scale,
+                use_bias=self.use_bias,
+                force_float32_reductions=self.force_float32_reductions,
+            )
+            if staged is None:
+                return call_orig(self, x, mask=mask)
+            wide, wide_scale, wide_bias, result_dtype = staged
+            given = [value.dtype for value in (x, scale, bias) if value is not None]
+            # ONNX calculates the statistics of half-precision arrays in float32.
+            dtype = result_dtype if set(given) == {result_dtype} else wide.dtype
+            # ONNX scales the same axes that it normalizes: here, the last one.
+            result = prim.bind(
+                jnp.reshape(jnp.asarray(x, dtype), (*x.shape[:axis0], -1)),
+                jnp.reshape(jnp.asarray(wide_scale, dtype), -1),
+                jnp.reshape(jnp.asarray(wide_bias, dtype), -1),
+                epsilon=float(self.epsilon),
                 axis=axis0,
             )
+            return jnp.asarray(jnp.reshape(result, x.shape), result_dtype)
 
         return patched
 

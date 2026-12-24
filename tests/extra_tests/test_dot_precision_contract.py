@@ -275,3 +275,75 @@ def test_unimplemented_dot_algorithm_is_diagnosed_before_artifact(
             output_path=path,
         )
     assert not path.exists()
+
+
+def _run_jax(function, *arrays):
+    try:
+        return jax.jit(function)(*arrays)
+    except ValueError as error:
+        if "not supported by dot_general on CPU" not in str(error):
+            raise
+        pytest.skip(f"JAX {jax.__version__}: {error}")
+
+
+@pytest.mark.parametrize("result_dtype", ["float16", "float32"])
+@pytest.mark.parametrize(
+    ("name", "operand_dtype"),
+    [
+        ("F16_F16_F16", "float16"),
+        ("F16_F16_F16", "float32"),
+        ("F16_F16_F32", "float16"),
+        ("F16_F16_F32", "bfloat16"),
+        ("F16_F16_F32", "float32"),
+        ("BF16_BF16_F32", "float16"),
+        # XLA does not round float32 operands to bfloat16 on CPUs.
+        ("BF16_BF16_F32", "bfloat16"),
+    ],
+)
+def test_half_precision_algorithms_round_like_jax(
+    name: str, operand_dtype: str, result_dtype: str
+) -> None:
+    random = np.random.default_rng(0)
+    lhs, rhs = random.normal(size=(2, 16, 16)).astype(np.float32)
+
+    def multiply(lhs: jax.Array, rhs: jax.Array) -> jax.Array:
+        return jax.lax.dot_general(
+            lhs.astype(operand_dtype),
+            rhs.astype(operand_dtype),
+            (((1,), (0,)), ((), ())),
+            precision=getattr(jax.lax.DotAlgorithmPreset, name),
+            preferred_element_type=result_dtype,
+        )
+
+    expected = np.asarray(_run_jax(multiply, lhs, rhs))
+    model = to_onnx(multiply, [lhs, rhs])
+    session = ort.InferenceSession(
+        model.SerializeToString(), providers=["CPUExecutionProvider"]
+    )
+    names = [value.name for value in session.get_inputs()]
+    (actual,) = session.run(None, dict(zip(names, (lhs, rhs), strict=True)))
+    assert actual.dtype == expected.dtype
+    # The sum can have the other neighbour in float16.
+    is_exact = name != "F16_F16_F16" and result_dtype == "float32"
+    np.testing.assert_allclose(actual, expected, atol=1e-5 if is_exact else 2**-7)
+
+
+def test_gradient_of_half_precision_attention() -> None:
+    random = np.random.default_rng(0)
+    arrays = [random.normal(size=(2, 4, 2, 8)).astype(np.float16) for _ in range(3)]
+
+    def loss(query: jax.Array, key: jax.Array, value: jax.Array) -> jax.Array:
+        mask = jnp.tri(4, dtype=bool)
+        return jax.nn.dot_product_attention(query, key, value, mask=mask).sum()
+
+    gradient = jax.grad(loss, argnums=(0, 1, 2))
+    references = _run_jax(gradient, *arrays)
+    model = to_onnx(gradient, arrays)
+    session = ort.InferenceSession(
+        model.SerializeToString(), providers=["CPUExecutionProvider"]
+    )
+    names = [value.name for value in session.get_inputs()]
+    results = session.run(None, dict(zip(names, arrays, strict=True)))
+    for actual, expected in zip(results, references, strict=True):
+        assert actual.dtype == expected.dtype
+        np.testing.assert_allclose(actual, expected, atol=5e-3)

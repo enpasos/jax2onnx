@@ -11,7 +11,6 @@ import onnx_ir as ir
 
 from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.converter.typing_support import NativeLoweringContext
-from jax2onnx.plugins._loop_extent_meta import propagate_axis0_override
 
 
 def require_default_accuracy(eqn: JaxprEqn) -> None:
@@ -59,7 +58,6 @@ def emit_float16_arithmetic_with_rounding(
         ctx.builder.op(
             "Cast", [value], {"to": int(ir.DataType.FLOAT.value)}, output=operand
         )
-        propagate_axis0_override(value, operand)
         operands.append(operand)
     computed = ir.Value(
         name=ctx.fresh_name(f"{op_type.lower()}_float_result"),

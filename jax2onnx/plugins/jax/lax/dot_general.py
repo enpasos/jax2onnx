@@ -5,7 +5,7 @@ from __future__ import annotations
 import itertools
 import math
 import string
-from typing import Any, Iterator, cast
+from typing import Any, Final, Iterator, cast
 
 import jax
 import numpy as np
@@ -124,6 +124,38 @@ def lower_batched_matmul(
     _stamp_type_and_shape(result, out_shape)
     _ensure_value_metadata(ctx, result)
     return result
+
+
+# The type of the operands and the type of the sum.
+_ALGORITHMS: Final[
+    dict[jax.lax.DotAlgorithmPreset, tuple[ir.DataType, ir.DataType]]
+] = {
+    jax.lax.DotAlgorithmPreset.F16_F16_F16: (
+        ir.DataType.FLOAT16,
+        ir.DataType.FLOAT16,
+    ),
+    jax.lax.DotAlgorithmPreset.F16_F16_F32: (ir.DataType.FLOAT16, ir.DataType.FLOAT),
+    jax.lax.DotAlgorithmPreset.BF16_BF16_F32: (
+        ir.DataType.BFLOAT16,
+        ir.DataType.FLOAT,
+    ),
+    jax.lax.DotAlgorithmPreset.F32_F32_F32: (ir.DataType.FLOAT, ir.DataType.FLOAT),
+    jax.lax.DotAlgorithmPreset.F64_F64_F64: (ir.DataType.DOUBLE, ir.DataType.DOUBLE),
+}
+
+
+def _requested_algorithm(precision: Any) -> tuple[ir.DataType, ir.DataType] | None:
+    """The types of the operands and of the sum if the program prescribes them."""
+    if (
+        not isinstance(precision, (jax.lax.DotAlgorithm, jax.lax.DotAlgorithmPreset))
+        or precision == jax.lax.DotAlgorithmPreset.DEFAULT
+    ):
+        return None
+    if precision not in _ALGORITHMS:
+        raise NotImplementedError(
+            f"dot_general precision {precision!r} is currently not implemented"
+        )
+    return _ALGORITHMS[precision]
 
 
 @register_native_primitive(
@@ -416,30 +448,7 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         rhs_batch = tuple(rhs_batch)
 
         input_dtypes = (np.dtype(lhs_var.aval.dtype), np.dtype(rhs_var.aval.dtype))
-        algorithm_dtype = None
-        precision = params.get("precision")
-        if isinstance(precision, (jax.lax.DotAlgorithm, jax.lax.DotAlgorithmPreset)):
-            if precision == jax.lax.DotAlgorithmPreset.F32_F32_F32:
-                algorithm_dtype = ir.DataType.FLOAT
-            elif precision == jax.lax.DotAlgorithmPreset.F64_F64_F64:
-                algorithm_dtype = ir.DataType.DOUBLE
-            elif precision != jax.lax.DotAlgorithmPreset.DEFAULT:
-                raise NotImplementedError(
-                    f"dot_general precision {precision!r} is currently not implemented"
-                )
-            if algorithm_dtype is not None and (
-                any(
-                    dtype not in (np.dtype(np.float32), np.dtype(np.float64))
-                    for dtype in input_dtypes
-                )
-                or np.dtype(out_var.aval.dtype)
-                not in (np.dtype(np.float32), np.dtype(np.float64))
-            ):
-                raise NotImplementedError(
-                    f"dot_general precision {precision!r} for input dtypes "
-                    f"{input_dtypes!r} and output dtype {out_var.aval.dtype!r} "
-                    "is currently not implemented"
-                )
+        algorithm = _requested_algorithm(params.get("precision"))
 
         lhs_val = ctx.get_value_for_var(lhs_var, name_hint=ctx.fresh_name("dot_lhs"))
         rhs_val = ctx.get_value_for_var(rhs_var, name_hint=ctx.fresh_name("dot_rhs"))
@@ -482,14 +491,22 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
             return
 
         result_dtype = numpy_dtype_to_ir(out_var.aval.dtype)
-        work_dtype = algorithm_dtype or result_dtype
+        work_dtype = result_dtype
+        if algorithm is not None:
+            operand_dtype, work_dtype = algorithm
+            lhs_val = cast_value_to_dtype(
+                ctx, lhs_val, operand_dtype, name_hint="dot_lhs_rounded"
+            )
+            rhs_val = cast_value_to_dtype(
+                ctx, rhs_val, operand_dtype, name_hint="dot_rhs_rounded"
+            )
         if result_dtype.is_floating_point():
             # The operands can differ in type, for example float32 and int32.
             # With homogeneous operands, a narrower preferred result type does
             # not round the inputs before the contraction. An explicit algorithm
             # instead owns its operand and accumulation types.
             if (
-                algorithm_dtype is None
+                algorithm is None
                 and lhs_val.dtype == rhs_val.dtype
                 and lhs_val.dtype is not None
                 and lhs_val.dtype.is_floating_point()

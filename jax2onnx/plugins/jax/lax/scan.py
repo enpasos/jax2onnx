@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import os
-from typing import Any, Final, cast
+from collections.abc import Sequence
+from typing import Any, cast
 
 import jax
 import jax.numpy as jnp
@@ -12,103 +12,34 @@ import onnx_ir as ir
 from jax import lax
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.plugins._ir_shapes import (
-    DimInput,
-    _ensure_value_metadata,
-    _stamp_type_and_shape,
-)
-from jax2onnx.plugins._loop_extent_meta import set_axis0_override
+from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx._compat import jax as jax_compat
-from jax2onnx._compat.jax import DropVar, Var
+from jax2onnx._compat.jax import DropVar, JaxprEqn
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     construct_and_call,
     register_native_primitive,
 )
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.lax._control_flow_utils import (
     LoopCallParameters,
     builder_cast,
     builder_identity,
     builder_loop,
     clone_input_for_subgraph,
-    clone_value_for_subgraph,
     create_loop_header_inputs,
     lower_jaxpr_eqns,
     make_subgraph_context,
     relax_value_to_rank_only,
 )
 from jax2onnx.plugins.jax.lax._index_utils import (
-    _gather_int_scalar,
+    _const_i64,
+    _lower_i64_vector,
     _scalar_i64,
     _shape_of,
 )
-
-
-def _dtype_enum_for_var(var: Any) -> ir.DataType | None:
-    aval = getattr(var, "aval", None)
-    if aval is None:
-        return None
-    aval_dtype = getattr(aval, "dtype", None)
-    if aval_dtype is None:
-        return None
-    try:
-        np_dtype = np.dtype(aval_dtype)
-    except TypeError:
-        return None
-    return numpy_dtype_to_ir(np_dtype)
-
-
-def _set_value_dtype_from_var(
-    ctx: LoweringContextProtocol, value: ir.Value, var: Any
-) -> None:
-    aval = getattr(var, "aval", None)
-    aval_dtype = getattr(aval, "dtype", None)
-    if aval_dtype is None:
-        return
-    try:
-        np_dtype = np.dtype(aval_dtype)
-    except TypeError:
-        return
-    dtype_enum = numpy_dtype_to_ir(np_dtype)
-    value.type = ir.TensorType(dtype_enum)
-    _ensure_value_metadata(ctx, value)
-
-
-def _maybe_cast_value(
-    ctx: LoweringContextProtocol,
-    value: ir.Value,
-    target_enum: ir.DataType | None,
-) -> ir.Value:
-    if target_enum is None:
-        return value
-    current_enum = getattr(getattr(value, "type", None), "dtype", None)
-    if current_enum is None or current_enum == target_enum:
-        return value
-    cast_val = builder_cast(
-        ctx,
-        value,
-        target_enum,
-        name_hint="scan_dtype_fix",
-    )
-    _ensure_value_metadata(ctx, cast_val)
-    return cast_val
-
-
-_JAX_VAR_TYPES: Final[tuple[type, ...]] = (Var,)
-_DROP_VAR_TYPES: Final[tuple[type, ...]] = (DropVar,)
-
-
-def _is_dropvar(obj: Any) -> bool:
-    return bool(_DROP_VAR_TYPES) and isinstance(obj, _DROP_VAR_TYPES)
-
-
-def _is_jax_var(obj: Any) -> bool:
-    return (
-        bool(_JAX_VAR_TYPES)
-        and isinstance(obj, _JAX_VAR_TYPES)
-        and not _is_dropvar(obj)
-    )
+from jax2onnx.plugins.jax.lax._slice_bounds import is_at_most
 
 
 def scan_fn(x: Any) -> Any:
@@ -414,7 +345,7 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
             )[1],
             "input_shapes": [()],
             "input_dtypes": [jnp.float32],
-            "expected_output_shapes": [("JAX2ONNX_DYNAMIC_DIM_SENTINEL",)],
+            "expected_output_shapes": [(5,)],
             "post_check_onnx_graph": EG(
                 ["Loop"], search_functions=True, no_unused_inputs=True
             ),
@@ -423,7 +354,7 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
             "testcase": "scan_fn",
             "callable": scan_fn,
             "input_values": [np.array(0.0, dtype=np.float32)],
-            "expected_output_shapes": [("JAX2ONNX_DYNAMIC_DIM_SENTINEL",)],
+            "expected_output_shapes": [(5,)],
             "post_check_onnx_graph": EG(
                 ["Loop"], search_functions=True, no_unused_inputs=True
             ),
@@ -463,7 +394,7 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
                 )
             ),
             "input_shapes": [],
-            "expected_output_shapes": [("JAX2ONNX_DYNAMIC_DIM_SENTINEL",)],
+            "expected_output_shapes": [(3,)],
             "expected_output_dtypes": [jnp.float32],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
@@ -474,7 +405,7 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
             "testcase": "scan_captured_scalar_f64",
             "callable": _scan_captured_scalar_f64,
             "input_shapes": [],
-            "expected_output_shapes": [("JAX2ONNX_DYNAMIC_DIM_SENTINEL",)],
+            "expected_output_shapes": [(3,)],
             "expected_output_dtypes": [jnp.float64],
             "run_only_f64_variant": True,
             "post_check_onnx_graph": EG(
@@ -491,7 +422,7 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
                 )[1]
             ),
             "input_shapes": [],
-            "expected_output_shapes": [("JAX2ONNX_DYNAMIC_DIM_SENTINEL",)],
+            "expected_output_shapes": [(4,)],
             "expected_output_dtypes": [jnp.float32],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
@@ -502,7 +433,7 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
             "testcase": "scan_rank0_sequence_vectorized_f64",
             "callable": _scan_rank0_sequence_vectorized_f64,
             "input_shapes": [],
-            "expected_output_shapes": [("JAX2ONNX_DYNAMIC_DIM_SENTINEL",)],
+            "expected_output_shapes": [(4,)],
             "expected_output_dtypes": [jnp.float64],
             "run_only_f64_variant": True,
             "post_check_onnx_graph": EG(
@@ -514,8 +445,8 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
             "callable": _two_scans_diff_len_f32,
             "input_shapes": [],
             "expected_output_shapes": [
-                ("JAX2ONNX_DYNAMIC_DIM_SENTINEL",),
-                ("JAX2ONNX_DYNAMIC_DIM_SENTINEL",),
+                (5,),
+                (100,),
             ],
             "expected_output_dtypes": [jnp.float32, jnp.float32],
             "run_only_f32_variant": True,
@@ -533,8 +464,8 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
             "callable": _two_scans_diff_len_f64,
             "input_shapes": [],
             "expected_output_shapes": [
-                ("JAX2ONNX_DYNAMIC_DIM_SENTINEL",),
-                ("JAX2ONNX_DYNAMIC_DIM_SENTINEL",),
+                (5,),
+                (100,),
             ],
             "expected_output_dtypes": [jnp.float64, jnp.float64],
             "run_only_f64_variant": True,
@@ -552,8 +483,8 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
             "callable": _two_scans_len_mismatch_broadcast_f32,
             "input_shapes": [],
             "expected_output_shapes": [
-                ("JAX2ONNX_DYNAMIC_DIM_SENTINEL",),
-                ("JAX2ONNX_DYNAMIC_DIM_SENTINEL",),
+                (5,),
+                (100,),
             ],
             "expected_output_dtypes": [jnp.float32, jnp.float32],
             "run_only_f32_variant": True,
@@ -571,8 +502,8 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
             "callable": _two_scans_len_mismatch_broadcast_f64,
             "input_shapes": [],
             "expected_output_shapes": [
-                ("JAX2ONNX_DYNAMIC_DIM_SENTINEL",),
-                ("JAX2ONNX_DYNAMIC_DIM_SENTINEL",),
+                (5,),
+                (100,),
             ],
             "expected_output_dtypes": [jnp.float64, jnp.float64],
             "run_only_f64_variant": True,
@@ -590,8 +521,8 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
             "callable": _two_scans_diff_len_with_broadcast_f32,
             "input_shapes": [],
             "expected_output_shapes": [
-                ("JAX2ONNX_DYNAMIC_DIM_SENTINEL",),
-                ("JAX2ONNX_DYNAMIC_DIM_SENTINEL",),
+                (5,),
+                (100,),
             ],
             "expected_output_dtypes": [jnp.float32, jnp.float32],
             "run_only_f32_variant": True,
@@ -607,7 +538,7 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
             "testcase": "scan_nested_len_mismatch",
             "callable": _nested_scan_len_mismatch_f32,
             "input_shapes": [],
-            "expected_output_shapes": [("JAX2ONNX_DYNAMIC_DIM_SENTINEL",)],
+            "expected_output_shapes": [(100,)],
             "expected_output_dtypes": [jnp.float32],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
@@ -620,7 +551,7 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
             "testcase": "scan_nested_len_mismatch_f64",
             "callable": _nested_scan_len_mismatch_f64,
             "input_shapes": [],
-            "expected_output_shapes": [("JAX2ONNX_DYNAMIC_DIM_SENTINEL",)],
+            "expected_output_shapes": [(100,)],
             "expected_output_dtypes": [jnp.float64],
             "run_only_f64_variant": True,
             "post_check_onnx_graph": EG(
@@ -641,7 +572,7 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
                 )
             ),
             "input_shapes": [(8,)],
-            "expected_output_shapes": [("JAX2ONNX_DYNAMIC_DIM_SENTINEL",)],
+            "expected_output_shapes": [(8,)],
             "expected_output_dtypes": [jnp.float32],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
@@ -653,7 +584,7 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
             "testcase": "scan_captured_vector_with_xs_f64",
             "callable": _scan_captured_vector_with_xs_f64,
             "input_shapes": [(5, 2)],
-            "expected_output_shapes": [("JAX2ONNX_DYNAMIC_DIM_SENTINEL", 2)],
+            "expected_output_shapes": [(5, 2)],
             "expected_output_dtypes": [jnp.float64],
             "run_only_f64_variant": True,
             "post_check_onnx_graph": EG(
@@ -667,8 +598,8 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
             "input_shapes": [(5, 3), (5, 3)],
             "expected_output_shapes": [
                 (3,),
-                ("JAX2ONNX_DYNAMIC_DIM_SENTINEL", 3),
-                ("JAX2ONNX_DYNAMIC_DIM_SENTINEL", 3),
+                (5, 3),
+                (5, 3),
             ],
             "post_check_onnx_graph": EG(
                 ["Loop -> Slice"], search_functions=True, no_unused_inputs=True
@@ -700,30 +631,39 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
                 reverse=True,
             ),
             "input_shapes": [(3,)],
-            "expected_output_shapes": [(3,), ("JAX2ONNX_DYNAMIC_DIM_SENTINEL", 3)],
+            "expected_output_shapes": [(3,), (4, 3)],
             "post_check_onnx_graph": EG(
                 ["Loop -> Slice"], search_functions=True, no_unused_inputs=True
             ),
         },
         {
             "testcase": "scan_reverse_length_zero",
-            # No inputs: under vmap, a zero-trip Loop reports its stacked
-            # output as (0, 0, 2) for both scan directions (pre-existing).
-            "callable": lambda: jax.lax.scan(
-                lambda carry, x: (carry + x, carry * x),
-                jnp.arange(2.0),
-                jnp.zeros((0, 2)),
-                reverse=True,
+            "callable": lambda carry, xs: jax.lax.scan(
+                lambda carry, x: (carry + x, carry * x), carry, xs, reverse=True
             ),
-            "input_shapes": [],
-            "expected_output_shapes": [(2,), ("JAX2ONNX_DYNAMIC_DIM_SENTINEL", 2)],
-            "post_check_onnx_graph": EG(["Loop"], no_unused_inputs=True),
+            "input_shapes": [(2,), (0, 2)],
+            "expected_output_shapes": [(2,), (0, 2)],
+            "post_check_onnx_graph": lambda model: (
+                "Loop" not in {node.op_type for node in model.graph.node}
+            ),
+        },
+        {
+            "testcase": "scan_other_elements",
+            "callable": lambda x: jax.lax.scan(
+                lambda carry, x: (carry + x, carry * x), x[0], x[1:]
+            ),
+            "input_shapes": [("T", "B")],
+            "run_only_dynamic": True,
+            "post_check_onnx_graph": EG(
+                ["Slice -> Shape:2 -> Gather -> Loop:B", "Loop -> Reshape"],
+                no_unused_inputs=True,
+            ),
         },
         {
             "testcase": "scan_grad",
             "callable": _scan_grad,
             "input_shapes": [(4,), (3, 4)],
-            "expected_output_shapes": [(4,), ("JAX2ONNX_DYNAMIC_DIM_SENTINEL", 4)],
+            "expected_output_shapes": [(4,), (3, 4)],
             "post_check_onnx_graph": EG(
                 [("Loop -> Slice", {"counts": {"Loop": 2, "Slice": 1}})],
                 search_functions=True,
@@ -739,908 +679,234 @@ def _scan_grad_dce_filtered(a: Any, w: Any, xs: Any) -> Any:
     ],
 )
 class ScanPlugin(PrimitiveLeafPlugin):
-    def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
-        params = eqn.params
-        closed_jaxpr = params["jaxpr"]
-        # A reverse scan runs as a forward Loop over flipped indices: step k
-        # reads xs[-1 - k], and the stacked ys are flipped back afterwards.
-        reverse = bool(params.get("reverse", False))
-
-        jaxpr = closed_jaxpr.jaxpr
-        num_consts, num_carry, num_scan = jax_compat.scan_arity(
-            params, len(jaxpr.invars)
-        )
-        length = params.get("length")
-
-        if num_scan == 0:
-            node_outputs = self._lower_without_scan_inputs(
-                ctx, eqn, closed_jaxpr, num_carry, num_consts, length
-            )
-        else:
-            node_outputs = self._lower_with_scan_inputs(
-                ctx,
-                eqn,
-                closed_jaxpr,
-                num_carry,
-                num_consts,
-                num_scan,
-                length,
-                reverse=reverse,
-            )
-
-        carry_outvars = list(closed_jaxpr.jaxpr.outvars[:num_carry])
-        scan_outvars = list(closed_jaxpr.jaxpr.outvars[num_carry:])
-        output_indices: list[int] = []
-        for i, carry_var in enumerate(carry_outvars):
-            if not _is_dropvar(carry_var):
-                output_indices.append(num_consts + i)
-        for j, _ in enumerate(scan_outvars):
-            output_indices.append(num_consts + num_carry + num_scan + j)
-
-        carry_invars = eqn.invars[num_consts : num_consts + num_carry]
-        scan_invars = eqn.invars[
-            num_consts + num_carry : num_consts + num_carry + num_scan
-        ]
-        has_dynamic_inputs = any(_is_jax_var(v) for v in carry_invars + scan_invars)
-
-        # Sharing a dim_param asserts equal lengths and can make ORT reuse
-        # incompatible buffers. Only outputs of the same scan share a trip axis.
-        trip_axis = ctx.fresh_dim_name("dynamic_scan_length")
-        for idx, var in enumerate(eqn.outvars):
-            out_idx = output_indices[idx]
-            val = node_outputs[out_idx]
-            aval = getattr(var, "aval", None)
-            if aval is not None:
-                aval_shape = tuple(getattr(aval, "shape", ()))
-                if idx >= num_carry and aval_shape:
-                    first_dim = aval_shape[0]
-                    first_dim_resolved: int | str
-                    builder_stacktrace_enabled = False
-                    builder_obj = getattr(ctx, "builder", None)
-                    if builder_obj is not None:
-                        stacktrace_flag = getattr(
-                            builder_obj, "stacktrace_metadata_enabled", None
-                        )
-                        if callable(stacktrace_flag):
-                            builder_stacktrace_enabled = bool(stacktrace_flag())
-                    if (
-                        num_consts == 0
-                        and not has_dynamic_inputs
-                        and isinstance(first_dim, (int, np.integer))
-                    ):
-                        first_dim_resolved = int(first_dim)
-                    elif (
-                        num_consts == 0
-                        and not has_dynamic_inputs
-                        and isinstance(length, (int, np.integer))
-                    ):
-                        first_dim_resolved = int(length)
-                    elif (
-                        isinstance(first_dim, (int, np.integer))
-                        and builder_stacktrace_enabled
-                    ):
-                        first_dim_resolved = int(first_dim)
-                    elif isinstance(first_dim, (int, np.integer)):
-                        first_dim_resolved = trip_axis
-                    else:
-                        first_dim_resolved = str(first_dim)
-                    desired_shape = (first_dim_resolved,) + aval_shape[1:]
-                else:
-                    desired_shape = aval_shape
-                cast_val = _maybe_cast_value(ctx, val, _dtype_enum_for_var(var))
-                if cast_val is not val:
-                    node_outputs[out_idx] = cast_val
-                    ctx.bind_value_for_var(var, cast_val)
-                    val = cast_val
-                _stamp_type_and_shape(val, desired_shape)
-
-        if reverse:
-            for out_var in eqn.outvars[num_carry:]:
-                if not _is_dropvar(out_var):
-                    _flip_stacked_output(ctx, out_var)
-
-    def _lower_without_scan_inputs(
-        self,
-        ctx: LoweringContextProtocol,
-        eqn: Any,
-        closed_jaxpr: Any,
-        num_carry: int,
-        num_consts: int,
-        length: Any,
-    ) -> list[ir.Value]:
-        if not isinstance(length, (int, np.integer)):
-            raise NotImplementedError(
-                "Scan without xs requires a static length in the IR pipeline."
-            )
-
-        jaxpr = closed_jaxpr.jaxpr
-        loop_ctx = make_subgraph_context(ctx, prefix="scan_loop")
-        call_parameters = LoopCallParameters(ctx, loop_ctx)
-
-        loop_ctx.bind_captured_arrays(jaxpr.constvars, closed_jaxpr.consts)
-
-        iter_in, cond_in = create_loop_header_inputs(loop_ctx)
-
-        state_inputs: list[ir.Value] = []
-        for idx, var in enumerate(jaxpr.invars):
-            state_input = loop_ctx.add_input_for_invar(var, idx + 2)
-            if idx >= num_consts:
-                state_input.name = loop_ctx.fresh_name("carry")
-            else:
-                outer = ctx.require_value_for_var(eqn.invars[idx])
-                loop_ctx.name_capture(state_input, outer, ctx)
-                target_enum = _dtype_enum_for_var(var)
-                casted = _maybe_cast_value(loop_ctx, state_input, target_enum)
-                if casted is not state_input:
-                    loop_ctx.bind_value_for_var(var, casted)
-                    state_input = casted
-            _set_value_dtype_from_var(loop_ctx, state_input, var)
-            relax_value_to_rank_only(state_input)
-            state_inputs.append(state_input)
-
-        if os.environ.get("J2O_DEBUG_LOOP_DTYPES") == "1":
-            print(
-                "[scan_no_xs_state]",
-                [
-                    (
-                        idx,
-                        getattr(getattr(var, "aval", None), "dtype", None),
-                        getattr(
-                            getattr(state_inputs[idx], "type", None), "dtype", None
-                        ),
-                    )
-                    for idx, var in enumerate(jaxpr.invars)
-                ],
-                flush=True,
-            )
-
-        lower_jaxpr_eqns(loop_ctx, jaxpr, source="scan")
-
-        body_outputs: list[ir.Value] = []
-
-        cond_out = builder_identity(
-            loop_ctx,
-            cond_in,
-            name_hint="loop_cond_out",
-        )
-        cond_out.type = ir.TensorType(ir.DataType.BOOL)
-        body_outputs.append(cond_out)
-
-        for i in range(num_consts):
-            inp_val = state_inputs[i]
-            out_val = builder_identity(
-                loop_ctx,
-                inp_val,
-                name_hint="loop_const_out",
-            )
-            relax_value_to_rank_only(out_val)
-            body_outputs.append(out_val)
-
-        for out_var in jaxpr.outvars[:num_carry]:
-            out_val = loop_ctx.get_value_for_var(out_var)
-            if os.environ.get("J2O_DEBUG_LOOP_DTYPES") == "1":
-                print(
-                    "[scan_no_xs_out_carry]",
-                    getattr(getattr(out_var, "aval", None), "dtype", None),
-                    flush=True,
-                )
-            relax_value_to_rank_only(out_val)
-            body_outputs.append(out_val)
-
-        carry_outputs_start = 1 + num_consts
-        for rel_idx, out_var in enumerate(jaxpr.outvars[:num_carry]):
-            value = body_outputs[carry_outputs_start + rel_idx]
-            target_enum = _dtype_enum_for_var(out_var)
-            if target_enum is None:
-                continue
-            casted = _maybe_cast_value(loop_ctx, value, target_enum)
-            if casted is not value:
-                body_outputs[carry_outputs_start + rel_idx] = casted
-                loop_ctx.bind_value_for_var(out_var, casted)
-
-        for out_var in jaxpr.outvars[num_carry:]:
-            out_val = loop_ctx.get_value_for_var(out_var)
-            if os.environ.get("J2O_DEBUG_LOOP_DTYPES") == "1":
-                print(
-                    "[scan_no_xs_out_seq]",
-                    getattr(getattr(out_var, "aval", None), "dtype", None),
-                    flush=True,
-                )
-            relax_value_to_rank_only(out_val)
-            body_outputs.append(out_val)
-
-        outputs_start_no_xs = 1 + num_consts + num_carry
-        for rel_idx, out_var in enumerate(jaxpr.outvars[num_carry:]):
-            value = body_outputs[outputs_start_no_xs + rel_idx]
-            target_enum = _dtype_enum_for_var(out_var)
-            casted = _maybe_cast_value(loop_ctx, value, target_enum)
-            if casted is not value:
-                body_outputs[outputs_start_no_xs + rel_idx] = casted
-                loop_ctx.bind_value_for_var(out_var, casted)
-            if os.environ.get("J2O_DEBUG_LOOP_DTYPES") == "1":
-                print(
-                    "[scan_no_xs_body_output]",
-                    getattr(getattr(out_var, "aval", None), "dtype", None),
-                    getattr(getattr(casted, "type", None), "dtype", None),
-                    flush=True,
-                )
-            if os.environ.get("J2O_DEBUG_LOOP_DTYPES") == "1":
-                print(
-                    "[scan_no_xs_body_output]",
-                    getattr(getattr(out_var, "aval", None), "dtype", None),
-                    getattr(getattr(value, "type", None), "dtype", None),
-                    flush=True,
-                )
-
-        loop_ctx.builder.outputs = call_parameters.body_outputs(body_outputs)
-
-        body_graph = loop_ctx.builder.graph.clone(allow_outer_scope_values=True)
-        body_graph.name = ctx.fresh_name("scan_loop_body")
-        opset_imports = dict(body_graph.opset_imports)
-        opset_imports.setdefault("", getattr(ctx.builder, "opset", 21))
-        body_graph.opset_imports.clear()
-        body_graph.opset_imports.update(opset_imports)
-
-        trip_count = _scalar_i64(ctx, int(length), "scan_trip_count")
-
-        cond_init = ctx.builder.add_initializer_from_array(
-            name=ctx.fresh_name("scan_cond_init"),
-            array=np.asarray(True, dtype=np.bool_),
-        )
-
-        node_inputs = [trip_count, cond_init]
-        inbound_vals: list[ir.Value] = []
-        for idx, v in enumerate(eqn.invars):
-            top_val = ctx.get_value_for_var(v)
-            if idx < len(state_inputs):
-                state_enum = getattr(
-                    getattr(state_inputs[idx], "type", None), "dtype", None
-                )
-                expected_enum = _dtype_enum_for_var(v)
-                if expected_enum is None:
-                    expected_enum = state_enum
-                top_dtype = getattr(getattr(top_val, "type", None), "dtype", None)
-                if (
-                    expected_enum is not None
-                    and top_dtype is not None
-                    and expected_enum != top_dtype
-                ):
-                    top_val = builder_cast(
-                        ctx,
-                        top_val,
-                        expected_enum,
-                        name_hint="scan_state_cast",
-                    )
-                    _ensure_value_metadata(ctx, top_val)
-            inbound_vals.append(top_val)
-        node_inputs.extend(inbound_vals)
-
-        node_outputs: list[ir.Value] = []
-
-        const_body_outs = body_outputs[1 : 1 + num_consts]
-        for body_out in const_body_outs:
-            node_outputs.append(
-                clone_value_for_subgraph(
-                    ctx,
-                    body_out,
-                    name_hint="loop_const_unused",
-                )
-            )
-
-        carry_body_outs = body_outputs[1 + num_consts : 1 + num_consts + num_carry]
-        for idx, body_out in enumerate(carry_body_outs):
-            out_var = eqn.outvars[idx] if idx < len(eqn.outvars) else None
-            if out_var is not None and not _is_dropvar(out_var):
-                top_val = ctx.get_value_for_var(out_var)
-                expected_enum = _dtype_enum_for_var(out_var)
-                if expected_enum is None:
-                    expected_enum = getattr(
-                        getattr(body_out, "type", None), "dtype", None
-                    )
-                top_dtype = getattr(getattr(top_val, "type", None), "dtype", None)
-                if (
-                    expected_enum is not None
-                    and top_dtype is not None
-                    and expected_enum != top_dtype
-                ):
-                    replacement = ir.Value(
-                        name=ctx.fresh_name("loop_out"),
-                        type=ir.TensorType(expected_enum),
-                        shape=body_out.shape,
-                    )
-                    ctx.bind_value_for_var(out_var, replacement)
-                    node_outputs.append(replacement)
-                else:
-                    node_outputs.append(top_val)
-            else:
-                node_outputs.append(
-                    clone_value_for_subgraph(
-                        ctx,
-                        body_out,
-                        name_hint="loop_state_unused",
-                    )
-                )
-
-        body_seq_outvars = list(jaxpr.outvars[num_carry:])
-        seq_axis_overrides: list[int | None] = []
-        for body_out_var in body_seq_outvars:
-            aval = getattr(body_out_var, "aval", None)
-            axis0_extent = None
-            if aval is not None:
-                shape = getattr(aval, "shape", ())
-                if (
-                    isinstance(shape, tuple)
-                    and shape
-                    and isinstance(shape[0], (int, np.integer))
-                    and int(shape[0]) > 1
-                ):
-                    axis0_extent = int(shape[0])
-            seq_axis_overrides.append(axis0_extent)
-
-        for rel_idx, out_var in enumerate(eqn.outvars[num_carry:]):
-            top_val = ctx.get_value_for_var(
-                out_var, name_hint=ctx.fresh_name("loop_out")
-            )
-            override_extent = (
-                seq_axis_overrides[rel_idx]
-                if rel_idx < len(seq_axis_overrides)
-                else None
-            )
-            if (
-                isinstance(override_extent, (int, np.integer))
-                and int(override_extent) > 1
-            ):
-                override_int = int(override_extent)
-                set_axis0_override(top_val, override_int)
-                aval_shape = getattr(getattr(out_var, "aval", None), "shape", None)
-                if isinstance(aval_shape, tuple):
-                    aval_shape_tuple = aval_shape
-                else:
-                    aval_shape_tuple = None
-                _restamp_axis0(top_val, override_int, aval_shape_tuple)
-            expected_enum = _dtype_enum_for_var(out_var)
-            if expected_enum is None:
-                expected_enum = getattr(
-                    getattr(
-                        body_outputs[1 + num_consts + num_carry + rel_idx],
-                        "type",
-                        None,
-                    ),
-                    "dtype",
-                    None,
-                )
-            top_dtype = getattr(getattr(top_val, "type", None), "dtype", None)
-            if (
-                expected_enum is not None
-                and top_dtype is not None
-                and expected_enum != top_dtype
-            ):
-                replacement = ir.Value(
-                    name=ctx.fresh_name("loop_out"),
-                    type=ir.TensorType(expected_enum),
-                    shape=top_val.shape,
-                )
-                ctx.bind_value_for_var(out_var, replacement)
-                node_outputs.append(replacement)
-            else:
-                node_outputs.append(top_val)
-
-        output_names = [
-            getattr(val, "name", None) or ctx.fresh_name("scan_out")
-            for val in node_outputs
-        ]
-
-        loop_results = builder_loop(
-            ctx,
-            *call_parameters.loop_inputs(node_inputs),
-            body=body_graph,
-            output_names=call_parameters.output_names(output_names),
-        )
-
-        if not isinstance(loop_results, tuple):
-            loop_results = (loop_results,)
-        loop_results = call_parameters.original_results(loop_results)
-
-        for template, produced in zip(node_outputs, loop_results):
-            tmpl_meta = getattr(template, "meta", None)
-            prod_meta = getattr(produced, "meta", None)
-            if tmpl_meta is not None and prod_meta is not None:
-                for key, value in tmpl_meta.items():
-                    prod_meta[key] = value
-            tmpl_type = getattr(template, "type", None)
-            if tmpl_type is not None:
-                produced.type = tmpl_type
-            tmpl_shape = getattr(template, "shape", None)
-            if tmpl_shape is not None:
-                produced.shape = tmpl_shape
-            _ensure_value_metadata(ctx, produced)
-
-        const_count = len(const_body_outs)
-        carry_count = num_carry
-        seq_count = 0
-
-        carry_results = loop_results[const_count : const_count + carry_count]
-        value_results = loop_results[const_count + carry_count + seq_count :]
-
-        for idx, res in enumerate(carry_results):
-            if idx >= len(eqn.outvars):
-                break
-            out_var = eqn.outvars[idx]
-            if _is_dropvar(out_var):
-                continue
-            ctx.bind_value_for_var(out_var, res)
-
-        for rel_idx, out_var in enumerate(eqn.outvars[num_carry:]):
-            if rel_idx >= len(value_results):
-                break
-            override_extent = (
-                seq_axis_overrides[rel_idx]
-                if rel_idx < len(seq_axis_overrides)
-                else None
-            )
-            if (
-                isinstance(override_extent, (int, np.integer))
-                and int(override_extent) > 1
-            ):
-                override_int = int(override_extent)
-                set_axis0_override(value_results[rel_idx], override_int)
-                aval_shape = getattr(
-                    getattr(eqn.outvars[num_carry + rel_idx], "aval", None),
-                    "shape",
-                    None,
-                )
-                aval_shape_tuple = aval_shape if isinstance(aval_shape, tuple) else None
-                _restamp_axis0(value_results[rel_idx], override_int, aval_shape_tuple)
-            ctx.bind_value_for_var(out_var, value_results[rel_idx])
-
-        return list(loop_results)
-
-    def _lower_with_scan_inputs(
-        self,
-        ctx: LoweringContextProtocol,
-        eqn: Any,
-        closed_jaxpr: Any,
-        num_carry: int,
-        num_consts: int,
-        num_scan: int,
-        length: Any,
-        *,
-        reverse: bool = False,
-    ) -> list[ir.Value]:
-        jaxpr = closed_jaxpr.jaxpr
-
-        seq_invars = list(
-            eqn.invars[num_consts + num_carry : num_consts + num_carry + num_scan]
-        )
-        if not seq_invars:
-            raise ValueError("Expected at least one scanned input when num_scan > 0")
-
-        if length is None:
-            first_seq_aval = getattr(seq_invars[0], "aval", None)
-            if first_seq_aval is None or not getattr(first_seq_aval, "shape", ()):
-                trip_count_int = None
-            else:
-                dim0 = first_seq_aval.shape[0]
-                trip_count_int = (
-                    int(dim0) if isinstance(dim0, (int, np.integer)) else None
-                )
-        elif isinstance(length, (int, np.integer)):
-            trip_count_int = int(length)
-        else:
-            trip_count_int = None
-
-        for seq_var in seq_invars:
-            aval = getattr(seq_var, "aval", None)
-            if aval is None or not getattr(aval, "shape", ()):
-                continue
-            dim0 = aval.shape[0]
-            if trip_count_int is not None and isinstance(dim0, (int, np.integer)):
-                if int(dim0) != trip_count_int:
-                    raise ValueError(
-                        "All scanned inputs must share the same leading dimension"
-                    )
-
-        loop_ctx = make_subgraph_context(ctx, prefix="scan_loop")
-        call_parameters = LoopCallParameters(ctx, loop_ctx)
-
-        loop_ctx.bind_captured_arrays(jaxpr.constvars, closed_jaxpr.consts)
-
-        iter_in, cond_in = create_loop_header_inputs(loop_ctx)
-
-        state_inputs: list[ir.Value] = []
-        for idx, var in enumerate(jaxpr.invars[: num_consts + num_carry]):
-            state_input = loop_ctx.add_input_for_invar(var, idx + 2)
-            if idx >= num_consts:
-                state_input.name = loop_ctx.fresh_name("carry")
-            else:
-                outer = ctx.require_value_for_var(eqn.invars[idx])
-                loop_ctx.name_capture(state_input, outer, ctx)
-                target_enum = _dtype_enum_for_var(var)
-                casted = _maybe_cast_value(loop_ctx, state_input, target_enum)
-                if casted is not state_input:
-                    loop_ctx.bind_value_for_var(var, casted)
-                    state_input = casted
-            _set_value_dtype_from_var(loop_ctx, state_input, var)
-            relax_value_to_rank_only(state_input)
-            state_inputs.append(state_input)
-
-        if os.environ.get("J2O_DEBUG_LOOP_DTYPES") == "1":
-            print(
-                "[scan_with_inputs_state]",
-                [
-                    (
-                        idx,
-                        getattr(getattr(var, "aval", None), "dtype", None),
-                        getattr(
-                            getattr(state_inputs[idx], "type", None), "dtype", None
-                        ),
-                    )
-                    for idx, var in enumerate(jaxpr.invars[: num_consts + num_carry])
-                ],
-                flush=True,
-            )
-
-        sequence_states: list[ir.Value] = []
-        for seq_eqn_var in seq_invars:
-            outer_seq_val = ctx.get_value_for_var(seq_eqn_var)
-            seq_state = clone_input_for_subgraph(
-                loop_ctx,
-                outer_seq_val,
-                name_hint="xs",
-            )
-            sequence_states.append(seq_state)
-
-        # Gather removes the trip axis. The remaining dimensions belong to
-        # each element, including any independent batch axis introduced by vmap.
-        scan_input_vars = jaxpr.invars[
-            num_consts + num_carry : num_consts + num_carry + num_scan
-        ]
-        gather_index = iter_in
-        if reverse:
-            # Gather accepts negative indices, so -1 - k selects xs[T - 1 - k]
-            # without reading the (possibly dynamic) trip count in the body.
-            gather_index = loop_ctx.builder.Sub(
-                _scalar_i64(loop_ctx, -1, "scan_rev_base"),
-                iter_in,
-                _outputs=[loop_ctx.fresh_name("scan_rev_index")],
-            )
-            gather_index.type = ir.TensorType(ir.DataType.INT64)
-            _stamp_type_and_shape(gather_index, ())
-            _ensure_value_metadata(loop_ctx, gather_index)
-        for seq_state, per_step_var in zip(sequence_states, scan_input_vars):
-            per_step_val = loop_ctx.builder.Gather(
-                seq_state,
-                gather_index,
-                axis=0,
-                _outputs=[loop_ctx.fresh_name("x")],
-            )
-            # Gather preserves its sequence's actual data dtype. In particular,
-            # half inputs retain their source dtype.
-            per_step_val.type = seq_state.type
-            _stamp_type_and_shape(per_step_val, per_step_var.aval.shape)
-            _ensure_value_metadata(loop_ctx, per_step_val)
-            loop_ctx.bind_value_for_var(per_step_var, per_step_val)
-
-        lower_jaxpr_eqns(loop_ctx, jaxpr, source="scan")
-
-        body_outputs: list[ir.Value] = []
-
-        cond_out = builder_identity(
-            loop_ctx,
-            cond_in,
-            name_hint="loop_cond_out",
-        )
-        cond_out.type = ir.TensorType(ir.DataType.BOOL)
-        body_outputs.append(cond_out)
-
-        for i in range(num_consts):
-            inp_val = state_inputs[i]
-            out_val = builder_identity(
-                loop_ctx,
-                inp_val,
-                name_hint="loop_const_out",
-            )
-            relax_value_to_rank_only(out_val)
-            body_outputs.append(out_val)
-
-        for out_var in jaxpr.outvars[:num_carry]:
-            out_val = loop_ctx.get_value_for_var(out_var)
-            if os.environ.get("J2O_DEBUG_LOOP_DTYPES") == "1":
-                print(
-                    "[scan_with_inputs_out_carry]",
-                    getattr(getattr(out_var, "aval", None), "dtype", None),
-                    flush=True,
-                )
-            relax_value_to_rank_only(out_val)
-            body_outputs.append(out_val)
-
-        carry_outputs_start = 1 + num_consts
-        for rel_idx, out_var in enumerate(jaxpr.outvars[:num_carry]):
-            value = body_outputs[carry_outputs_start + rel_idx]
-            target_enum = _dtype_enum_for_var(out_var)
-            if target_enum is None:
-                continue
-            casted = _maybe_cast_value(loop_ctx, value, target_enum)
-            if casted is not value:
-                body_outputs[carry_outputs_start + rel_idx] = casted
-                loop_ctx.bind_value_for_var(out_var, casted)
-
-        for seq_state in sequence_states:
-            seq_passthrough = builder_identity(
-                loop_ctx,
-                seq_state,
-                name_hint="loop_seq_out",
-            )
-            body_outputs.append(seq_passthrough)
-
-        for out_var in jaxpr.outvars[num_carry:]:
-            out_val = loop_ctx.get_value_for_var(out_var)
-            if os.environ.get("J2O_DEBUG_LOOP_DTYPES") == "1":
-                print(
-                    "[scan_with_inputs_out_seq]",
-                    getattr(getattr(out_var, "aval", None), "dtype", None),
-                    flush=True,
-                )
-            relax_value_to_rank_only(out_val)
-            body_outputs.append(out_val)
-
-        outputs_start_with_seq = 1 + num_consts + num_carry + len(sequence_states)
-        for rel_idx, out_var in enumerate(jaxpr.outvars[num_carry:]):
-            value = body_outputs[outputs_start_with_seq + rel_idx]
-            target_enum = _dtype_enum_for_var(out_var)
-            casted = _maybe_cast_value(loop_ctx, value, target_enum)
-            if casted is not value:
-                body_outputs[outputs_start_with_seq + rel_idx] = casted
-                loop_ctx.bind_value_for_var(out_var, casted)
-                if os.environ.get("J2O_DEBUG_LOOP_DTYPES") == "1":
-                    print(
-                        "[scan_with_inputs_body_output]",
-                        getattr(getattr(out_var, "aval", None), "dtype", None),
-                        getattr(getattr(casted, "type", None), "dtype", None),
-                        flush=True,
-                    )
-
-        loop_ctx.builder.outputs = call_parameters.body_outputs(body_outputs)
-
-        body_graph = loop_ctx.builder.graph.clone(allow_outer_scope_values=True)
-        body_graph.name = ctx.fresh_name("scan_loop_body")
-        opset_imports = dict(body_graph.opset_imports)
-        opset_imports.setdefault("", getattr(ctx.builder, "opset", 21))
-        body_graph.opset_imports.clear()
-        body_graph.opset_imports.update(opset_imports)
-
-        if trip_count_int is not None:
-            trip_count_val = _scalar_i64(ctx, trip_count_int, "scan_trip_count")
-        else:
-            first_seq_val = ctx.get_value_for_var(seq_invars[0])
-            shape_val = _shape_of(ctx, first_seq_val, "scan_seq_shape")
-            trip_count_val = _gather_int_scalar(ctx, shape_val, 0, "scan_trip_dynamic")
-
-        cond_init = ctx.builder.add_initializer_from_array(
-            name=ctx.fresh_name("scan_cond_init"),
-            array=np.asarray(True, dtype=np.bool_),
-        )
-
-        node_inputs = [trip_count_val, cond_init]
-        inbound_vals = []
-        limit = num_consts + num_carry + num_scan
-        for idx, v in enumerate(eqn.invars[:limit]):
-            top_val = ctx.get_value_for_var(v)
-            if idx < len(state_inputs):
-                state_enum = getattr(
-                    getattr(state_inputs[idx], "type", None), "dtype", None
-                )
-                expected_enum = _dtype_enum_for_var(v)
-                if expected_enum is None:
-                    expected_enum = state_enum
-                top_dtype = getattr(getattr(top_val, "type", None), "dtype", None)
-                if (
-                    expected_enum is not None
-                    and top_dtype is not None
-                    and expected_enum != top_dtype
-                ):
-                    top_val = builder_cast(
-                        ctx,
-                        top_val,
-                        expected_enum,
-                        name_hint="scan_state_cast",
-                    )
-                    _ensure_value_metadata(ctx, top_val)
-            inbound_vals.append(top_val)
-        node_inputs.extend(inbound_vals)
-
-        node_outputs: list[ir.Value] = []
-
-        const_body_outs = body_outputs[1 : 1 + num_consts]
-        for body_out in const_body_outs:
-            node_outputs.append(
-                clone_value_for_subgraph(
-                    ctx,
-                    body_out,
-                    name_hint="loop_const_unused",
-                )
-            )
-
-        carry_body_start = 1 + num_consts
-        for idx in range(num_carry):
-            body_out = body_outputs[carry_body_start + idx]
-            out_var = eqn.outvars[idx] if idx < len(eqn.outvars) else None
-            if out_var is not None and not _is_dropvar(out_var):
-                top_val = ctx.get_value_for_var(out_var)
-                expected_enum = _dtype_enum_for_var(out_var)
-                if expected_enum is None:
-                    expected_enum = getattr(
-                        getattr(body_out, "type", None), "dtype", None
-                    )
-                top_dtype = getattr(getattr(top_val, "type", None), "dtype", None)
-                if (
-                    expected_enum is not None
-                    and top_dtype is not None
-                    and expected_enum != top_dtype
-                ):
-                    replacement = ir.Value(
-                        name=ctx.fresh_name("loop_out"),
-                        type=ir.TensorType(expected_enum),
-                        shape=body_out.shape,
-                    )
-                    ctx.bind_value_for_var(out_var, replacement)
-                    node_outputs.append(replacement)
-                else:
-                    node_outputs.append(top_val)
-            else:
-                node_outputs.append(
-                    clone_value_for_subgraph(
-                        ctx,
-                        body_out,
-                        name_hint="loop_state_unused",
-                    )
-                )
-
-        seq_body_start = carry_body_start + num_carry
-        for seq_idx in range(num_scan):
-            body_out = body_outputs[seq_body_start + seq_idx]
-            node_outputs.append(
-                clone_value_for_subgraph(
-                    ctx,
-                    body_out,
-                    name_hint="loop_seq_unused",
-                )
-            )
-
-        for rel_idx, out_var in enumerate(eqn.outvars[num_carry:]):
-            top_val = ctx.get_value_for_var(
-                out_var, name_hint=ctx.fresh_name("loop_out")
-            )
-            body_out = body_outputs[seq_body_start + num_scan + rel_idx]
-            expected_enum = _dtype_enum_for_var(out_var)
-            if expected_enum is None:
-                expected_enum = getattr(getattr(body_out, "type", None), "dtype", None)
-            top_dtype = getattr(getattr(top_val, "type", None), "dtype", None)
-            if (
-                expected_enum is not None
-                and top_dtype is not None
-                and expected_enum != top_dtype
-            ):
-                replacement = ir.Value(
-                    name=ctx.fresh_name("loop_out"),
-                    type=ir.TensorType(expected_enum),
-                    shape=body_out.shape,
-                )
-                ctx.bind_value_for_var(out_var, replacement)
-                node_outputs.append(replacement)
-            else:
-                node_outputs.append(top_val)
-
-        output_names = [
-            getattr(val, "name", None) or ctx.fresh_name("scan_out")
-            for val in node_outputs
-        ]
-
-        loop_results = builder_loop(
-            ctx,
-            *call_parameters.loop_inputs(node_inputs),
-            body=body_graph,
-            output_names=call_parameters.output_names(output_names),
-        )
-
-        if not isinstance(loop_results, tuple):
-            loop_results = (loop_results,)
-        loop_results = call_parameters.original_results(loop_results)
-
-        for template, produced in zip(node_outputs, loop_results):
-            tmpl_meta = getattr(template, "meta", None)
-            prod_meta = getattr(produced, "meta", None)
-            if tmpl_meta is not None and prod_meta is not None:
-                for key, value in tmpl_meta.items():
-                    prod_meta[key] = value
-            tmpl_type = getattr(template, "type", None)
-            if tmpl_type is not None:
-                produced.type = tmpl_type
-            tmpl_shape = getattr(template, "shape", None)
-            if tmpl_shape is not None:
-                produced.shape = tmpl_shape
-            _ensure_value_metadata(ctx, produced)
-
-        const_count = len(const_body_outs)
-        carry_count = num_carry
-        seq_count = num_scan
-
-        carry_results = loop_results[const_count : const_count + carry_count]
-        value_results = loop_results[const_count + carry_count + seq_count :]
-
-        for idx, res in enumerate(carry_results):
-            if idx >= len(eqn.outvars):
-                break
-            out_var = eqn.outvars[idx]
-            if _is_dropvar(out_var):
-                continue
-            ctx.bind_value_for_var(out_var, res)
-
-        for rel_idx, out_var in enumerate(eqn.outvars[num_carry:]):
-            if rel_idx >= len(value_results):
-                break
-            ctx.bind_value_for_var(out_var, value_results[rel_idx])
-
-        return list(loop_results)
-
-
-def _flip_stacked_output(ctx: LoweringContextProtocol, out_var: Any) -> None:
-    """Reverse axis 0 of a reverse scan's stacked output and rebind ``out_var``.
-
-    The Loop stacks scan outputs in iteration order, which for a reverse scan
-    is ``ys[T - 1], ..., ys[0]``.
+    """Lower ``lax.scan`` to ``Loop``.
+
+    The state of the ``Loop`` holds the captured values, the carry and the scanned
+    arrays, in this order. Each step reads its elements of the arrays with ``Gather``.
+    A reverse scan reads ``xs[-1 - k]`` in step ``k`` and flips the stacked results.
     """
 
-    stacked = ctx.get_value_for_var(out_var)
-    flipped = ctx.builder.Slice(
-        stacked,
-        ctx.builder.add_initializer_from_array(
-            name=ctx.fresh_name("scan_rev_starts"),
-            array=np.asarray([-1], dtype=np.int64),
-        ),
-        ctx.builder.add_initializer_from_array(
-            name=ctx.fresh_name("scan_rev_ends"),
-            array=np.asarray([np.iinfo(np.int64).min], dtype=np.int64),
-        ),
-        ctx.builder.add_initializer_from_array(
-            name=ctx.fresh_name("scan_rev_axes"),
-            array=np.asarray([0], dtype=np.int64),
-        ),
-        ctx.builder.add_initializer_from_array(
-            name=ctx.fresh_name("scan_rev_steps"),
-            array=np.asarray([-1], dtype=np.int64),
-        ),
-        _outputs=[ctx.fresh_name("scan_rev_out")],
+    def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
+        body = eqn.params["jaxpr"].jaxpr
+        num_consts, num_carry, num_scan = jax_compat.scan_arity(
+            eqn.params, len(body.invars)
+        )
+        num_state = num_consts + num_carry
+        length = eqn.params["length"]
+        reverse = eqn.params["reverse"]
+        if isinstance(length, int) and length == 0:
+            lower_decomposition(
+                ctx,
+                eqn,
+                lambda *operands: [
+                    *operands[num_consts:num_state],
+                    *(
+                        jnp.zeros(var.aval.shape, var.aval.dtype)
+                        for var in eqn.outvars[num_carry:]
+                    ),
+                ],
+            )
+            return
+        carry_results, stacked_results = (
+            eqn.outvars[:num_carry],
+            eqn.outvars[num_carry:],
+        )
+        operands = [
+            _with_dtype_of(ctx, ctx.require_value_for_var(var), var)
+            for var in eqn.invars
+        ]
+
+        body_ctx = make_subgraph_context(ctx, prefix="scan_loop")
+        call_parameters = LoopCallParameters(ctx, body_ctx)
+        body_ctx.bind_captured_arrays(body.constvars, eqn.params["jaxpr"].consts)
+        step, condition = create_loop_header_inputs(body_ctx)
+
+        state = []
+        for index, var in enumerate(body.invars[:num_state]):
+            value = body_ctx.add_input_for_invar(var, index + 2)
+            if index < num_consts:
+                body_ctx.name_capture(value, operands[index], ctx)
+            else:
+                value.name = body_ctx.fresh_name("carry")
+            _forget_sizes(value)
+            state.append(value)
+        arrays = [
+            clone_input_for_subgraph(body_ctx, value, name_hint="xs")
+            for value in operands[num_state:]
+        ]
+        if reverse and arrays:
+            # A negative index needs no length, which can be symbolic.
+            step = _emit(
+                body_ctx, "Sub", [_scalar_i64(body_ctx, -1, "last"), step], (), "step"
+            )
+        for var, array in zip(body.invars[num_state:], arrays, strict=True):
+            element = _emit(
+                body_ctx, "Gather", [array, step], var.aval.shape, "x", axis=0
+            )
+            body_ctx.bind_value_for_var(var, element)
+
+        lower_jaxpr_eqns(body_ctx, body, source="scan")
+
+        results = [
+            _with_dtype_of(body_ctx, body_ctx.require_value_for_var(var), var)
+            for var in body.outvars
+        ]
+        for value in results[:num_carry]:
+            _forget_sizes(value)
+        for value, var in zip(
+            results[num_carry:], body.outvars[num_carry:], strict=True
+        ):
+            # Without a step, ONNX Runtime takes the shape of the result from here.
+            sizes = [size if isinstance(size, int) else None for size in var.aval.shape]
+            value.shape = ir.Shape(sizes)
+        unchanged = [
+            builder_identity(body_ctx, value, name_hint=hint)
+            for hint, values in (
+                ("loop_cond_out", [condition]),
+                ("loop_const_out", state[:num_consts]),
+                ("loop_seq_out", arrays),
+            )
+            for value in values
+        ]
+        body_ctx.builder.outputs = call_parameters.body_outputs(
+            [
+                *unchanged[: 1 + num_consts],
+                *results[:num_carry],
+                *unchanged[1 + num_consts :],
+                *results[num_carry:],
+            ]
+        )
+
+        outputs = builder_loop(
+            ctx,
+            *call_parameters.loop_inputs(
+                [
+                    _trip_count(ctx, length, operands[num_state:]),
+                    ctx.builder.add_initializer_from_array(
+                        name=ctx.fresh_name("scan_cond_init"), array=np.asarray(True)
+                    ),
+                    *operands,
+                ]
+            ),
+            body=_body_graph(ctx, body_ctx),
+            output_names=call_parameters.output_names(
+                [
+                    *(ctx.fresh_name("loop_const_unused") for _ in range(num_consts)),
+                    *(_result_name(ctx, var) for var in carry_results),
+                    *(ctx.fresh_name("loop_seq_unused") for _ in range(num_scan)),
+                    *(_result_name(ctx, var) for var in stacked_results),
+                ]
+            ),
+        )
+        outputs = outputs if isinstance(outputs, tuple) else (outputs,)
+        outputs = call_parameters.original_results(outputs)
+        for value, operand in zip(
+            [*outputs[:num_consts], *outputs[num_state : num_state + num_scan]],
+            [*operands[:num_consts], *operands[num_state:]],
+            strict=True,
+        ):
+            value.type, value.shape = operand.type, operand.shape
+        for var, value in zip(
+            carry_results, outputs[num_consts:num_state], strict=True
+        ):
+            _declare(ctx, value, var)
+            if not isinstance(var, DropVar):
+                ctx.bind_value_for_var(var, value)
+        for var, value in zip(
+            stacked_results, outputs[num_state + num_scan :], strict=True
+        ):
+            _declare(ctx, value, var)
+            if not isinstance(var, DropVar):
+                value = _finish_stacked_result(
+                    ctx, value, var.aval.shape, length, reverse=reverse
+                )
+                ctx.bind_value_for_var(var, value)
+
+
+def _emit(
+    ctx: LoweringContextProtocol,
+    op_type: str,
+    inputs: list[ir.Value],
+    shape: Sequence[Any],
+    name: str,
+    **attributes: Any,
+) -> ir.Value:
+    """Add a node whose result has the type of its first input."""
+    result = getattr(ctx.builder, op_type)(
+        *inputs, _outputs=[ctx.fresh_name(name)], **attributes
     )
-    flipped.type = stacked.type
-    if stacked.shape is not None:
-        flipped.shape = ir.Shape(stacked.shape.dims)
-    for key, value in stacked.meta.items():
-        flipped.meta[key] = value
-    _ensure_value_metadata(ctx, flipped)
-    ctx.bind_value_for_var(out_var, flipped)
+    result.type = inputs[0].type
+    _stamp_type_and_shape(result, tuple(shape))
+    _ensure_value_metadata(ctx, result)
+    return cast(ir.Value, result)
 
 
-def _restamp_axis0(
-    value: ir.Value, override: int | None, aval_shape: tuple[Any, ...] | None
-) -> None:
-    if not isinstance(override, (int, np.integer)) or int(override) <= 1:
-        return
-    override_int = int(override)
-    shape_obj = getattr(value, "shape", None)
-    dims: list[object] = []
-    if isinstance(shape_obj, ir.Shape):
-        dims = list(shape_obj.dims)
-    elif isinstance(shape_obj, (tuple, list)):
-        dims = list(shape_obj)
-    if not dims:
-        if isinstance(aval_shape, tuple) and aval_shape:
-            dims = list(aval_shape)
-    if not dims:
-        return
-    if len(dims) == 0:
-        dims = [None]
-    dims = list(dims)
-    dims[0] = override_int
-    dim_tuple = tuple(cast(DimInput, dim) for dim in dims)
-    _stamp_type_and_shape(value, dim_tuple)
+def _with_dtype_of(ctx: LoweringContextProtocol, value: ir.Value, var: Any) -> ir.Value:
+    dtype = numpy_dtype_to_ir(np.dtype(var.aval.dtype))
+    if value.dtype is None or value.dtype == dtype:
+        return value
+    return builder_cast(ctx, value, dtype, name_hint="scan_dtype_fix")
+
+
+def _forget_sizes(value: ir.Value) -> None:
+    """Declare only the number of axes for a value that changes between steps."""
+    relax_value_to_rank_only(value)
+
+
+def _trip_count(
+    ctx: LoweringContextProtocol, length: Any, arrays: list[ir.Value]
+) -> ir.Value:
+    if isinstance(length, (int, np.integer)):
+        return _scalar_i64(ctx, int(length), "scan_trip_count")
+    # JAX accepts a symbolic length only as the size of a scanned array.
+    sizes = _shape_of(ctx, arrays[0], "scan_sizes")
+    first = _const_i64(ctx, 0, "scan_axis")
+    return _emit(ctx, "Gather", [sizes, first], (), "scan_trip_count")
+
+
+def _body_graph(ctx: LoweringContextProtocol, body_ctx: Any) -> ir.Graph:
+    graph: ir.Graph = body_ctx.builder.graph.clone(allow_outer_scope_values=True)
+    graph.name = ctx.fresh_name("scan_loop_body")
+    graph.opset_imports.setdefault("", getattr(ctx.builder, "opset", 21))
+    return graph
+
+
+def _result_name(ctx: LoweringContextProtocol, var: Any) -> str:
+    if isinstance(var, DropVar):
+        return ctx.fresh_name("loop_state_unused")
+    name = ctx.get_value_for_var(var, name_hint=ctx.fresh_name("loop_out")).name
+    return name or ctx.fresh_name("loop_out")
+
+
+def _declare(ctx: LoweringContextProtocol, value: ir.Value, var: Any) -> None:
+    value.type = ir.TensorType(numpy_dtype_to_ir(np.dtype(var.aval.dtype)))
+    _stamp_type_and_shape(value, var.aval.shape)
+    _ensure_value_metadata(ctx, value)
+
+
+def _finish_stacked_result(
+    ctx: LoweringContextProtocol,
+    value: ir.Value,
+    shape: tuple[Any, ...],
+    length: Any,
+    *,
+    reverse: bool,
+) -> ir.Value:
+    if reverse:
+        end = np.iinfo(np.int64).min
+        bounds = [
+            _const_i64(ctx, [number], f"scan_rev_{name}")
+            for name, number in (
+                ("starts", -1),
+                ("ends", end),
+                ("axes", 0),
+                ("steps", -1),
+            )
+        ]
+        value = _emit(ctx, "Slice", [value, *bounds], shape, "scan_rev_out")
+    if is_at_most(1, length) or all(isinstance(size, int) for size in shape[1:]):
+        return value
+    # Without a step, ONNX Runtime cannot know a symbolic size and returns zero.
+    value.shape = ir.Shape([None] * len(shape))
+    target = _lower_i64_vector(ctx, shape, "scan_result_shape")
+    return _emit(ctx, "Reshape", [value, target], shape, "scan_result")

@@ -19,6 +19,7 @@ import numpy as np
 
 from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.converter.typing_support import LoweringContextProtocol
+from jax2onnx.plugins.jax.lax._slice_bounds import is_at_most
 
 # More constant positions would make the file large.
 _MAX_POSITIONS: Final[int] = 65_536
@@ -34,7 +35,7 @@ COMBINE: Final[dict[str, Callable[[jax.Array, jax.Array], jax.Array]]] = {
 
 
 def update_window(
-    operand: jax.Array, update: jax.Array, starts: Sequence[int], *, reduction: str
+    operand: jax.Array, update: jax.Array, starts: Sequence[Any], *, reduction: str
 ) -> jax.Array:
     """Combine ``update`` with the window of ``operand`` that begins at ``starts``."""
     for axis, (size, total) in enumerate(zip(update.shape, operand.shape, strict=True)):
@@ -44,9 +45,9 @@ def update_window(
         window = lax.slice_in_dim(operand, start, limit, axis=axis)
         inner = [0 if index == axis else begin for index, begin in enumerate(starts)]
         parts = [update_window(window, update, inner, reduction=reduction)]
-        if start > 0:
+        if start != 0:
             parts.insert(0, lax.slice_in_dim(operand, 0, start, axis=axis))
-        if limit < total:
+        if limit != total:
             parts.append(lax.slice_in_dim(operand, limit, total, axis=axis))
         return lax.concatenate(parts, axis)
     return COMBINE[reduction](operand, update)
@@ -76,17 +77,53 @@ class KnownWindows:
         return len(np.unique(positions, axis=0)) == len(positions)
 
 
+def _window_sizes(eqn: JaxprEqn) -> tuple[Any, ...]:
+    """The size of an updated window on each axis of the operand."""
+    operand, _, updates = eqn.invars
+    numbers = eqn.params["dimension_numbers"]
+    removed = {*numbers.inserted_window_dims, *numbers.operand_batching_dims}
+    window = iter(updates.aval.shape[axis] for axis in numbers.update_window_dims)
+    return tuple(
+        1 if axis in removed else next(window) for axis in range(operand.aval.ndim)
+    )
+
+
+def one_known_window(
+    ctx: LoweringContextProtocol, eqn: JaxprEqn
+) -> tuple[list[Any], tuple[Any, ...]] | None:
+    """The start and the sizes of the window that a scatter operation updates.
+
+    Both can contain symbolic sizes. The result is None if there are several
+    windows, or if the window could lie outside of the operand.
+    """
+    operand, indices, _ = eqn.invars
+    numbers = eqn.params["dimension_numbers"]
+    named = numbers.scatter_dims_to_operand_dims
+    if any(size != 1 for size in indices.aval.shape[:-1]):
+        return None
+    entries = ctx.known_integers(indices)
+    if entries is None:
+        return None
+    sizes = _window_sizes(eqn)
+    starts: list[Any] = [0] * len(sizes)
+    for axis, start in zip(named, entries, strict=True):
+        limit = operand.aval.shape[axis] - sizes[axis]
+        if not (is_at_most(0, start) and is_at_most(start, limit)):
+            return None
+        starts[axis] = start
+    return starts, sizes
+
+
 def known_windows(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> KnownWindows | None:
     """The windows of a scatter operation, if its indices are constants."""
-    operand, indices_var, updates = eqn.invars
+    operand, indices_var, _ = eqn.invars
     indices = ctx.try_evaluate_const(indices_var)
     if indices is None:
         return None
     numbers = eqn.params["dimension_numbers"]
     shape = operand.aval.shape
     removed = {*numbers.inserted_window_dims, *numbers.operand_batching_dims}
-    window = iter(updates.aval.shape[axis] for axis in numbers.update_window_dims)
-    sizes = tuple(1 if axis in removed else next(window) for axis in range(len(shape)))
+    sizes = _window_sizes(eqn)
     written = tuple(
         axis
         for axis in range(len(shape))

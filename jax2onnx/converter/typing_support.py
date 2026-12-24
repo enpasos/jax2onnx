@@ -8,7 +8,6 @@ from typing import (
     Any,
     TYPE_CHECKING,
     Callable,
-    Collection,
     Iterable,
     Literal,
     Mapping,
@@ -293,6 +292,8 @@ class ConverterContext(NativeLoweringContext, Protocol):
 
     def note_index_calculation(self, eqn: JaxprEqn) -> None: ...
 
+    def known_integers(self, var: object) -> tuple[Any, ...] | None: ...
+
     def captured_indices(
         self, indices: np.ndarray[Any, np.dtype[Any]]
     ) -> ir.Value | None: ...
@@ -365,29 +366,6 @@ class ConverterContext(NativeLoweringContext, Protocol):
 
 # Existing plugins retain their dynamic builder and converter conveniences.
 LoweringContextProtocol: TypeAlias = ConverterContext
-
-
-@dataclass(frozen=True)
-class AxisOverrideInfo:
-    """Structured axis-0 override metadata captured during lowering."""
-
-    extent: int
-    op_type: str | None = None
-
-    def allows_restamp(self, allowed_ops: Collection[str] | None = None) -> bool:
-        """Return True when the override may safely restamp ONNX metadata."""
-
-        if self.extent <= 1:
-            return False
-        if not allowed_ops:
-            return True
-        return self.op_type in allowed_ops
-
-    def as_tuple(self) -> tuple[int, str | None]:
-        return (self.extent, self.op_type)
-
-
-AxisOverrideMap = dict[str, AxisOverrideInfo]
 
 
 @dataclass(frozen=True)

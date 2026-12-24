@@ -57,28 +57,16 @@ _RGR_COUNTS: Final[dict[str, int]] = {
     "Add": 0,
 }
 
-_DYNAMIC_RGR_COUNTS: Final[dict[str, int]] = {
-    "Reshape": 2,
-    "Gemm": 1,
-    "Shape": 1,
-    "Slice": 1,
-    "Concat": 1,
-    "CastLike": 0,
-    "Transpose": 0,
-    "Add": 0,
-}
-
 
 def _linear_expect(
     path: str,
     *,
     counts: dict[str, int],
     symbols: dict[str, Any] | None = None,
-    extra_specs: tuple[str, ...] = (),
 ) -> Any:
-    specs: list[Any] = [(path, {"counts": dict(counts)})]
-    specs.extend(extra_specs)
-    return EG(specs, symbols=symbols, no_unused_inputs=True)
+    return EG(
+        [(path, {"counts": dict(counts)})], symbols=symbols, no_unused_inputs=True
+    )
 
 
 EXPECT_GEMM_ONLY: Final = _linear_expect(
@@ -99,9 +87,8 @@ EXPECT_RGR_STATIC_2: Final = _linear_expect(
 
 EXPECT_DYNAMIC_RGR: Final = _linear_expect(
     "Reshape:?x128 -> Gemm:?x64 -> Reshape:Bx10x64",
-    counts=_DYNAMIC_RGR_COUNTS,
+    counts=_RGR_COUNTS,
     symbols={"B": None},
-    extra_specs=("Shape -> Slice -> Concat -> Reshape",),
 )
 
 

@@ -179,7 +179,6 @@ _CATEGORICAL_PRIM.multiple_results = False
             "post_check_onnx_graph": EG(
                 [
                     "Softmax -> Multinomial -> Squeeze -> Cast -> Reshape:B",
-                    "Shape:2 -> Slice:1 -> Reshape:B",
                 ],
                 symbols={"B": None},
                 no_unused_inputs=True,
@@ -201,7 +200,6 @@ _CATEGORICAL_PRIM.multiple_results = False
             "post_check_onnx_graph": EG(
                 [
                     "RandomUniformLike -> Log -> Neg -> Log -> Neg -> Add -> ArgMax -> Cast -> Reshape:B",
-                    "Shape:2 -> Slice:1 -> Reshape:B",
                 ],
                 must_absent=["Multinomial"],
                 symbols={"B": None},

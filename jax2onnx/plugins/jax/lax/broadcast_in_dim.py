@@ -1,6 +1,5 @@
 # jax2onnx/plugins/jax/lax/broadcast_in_dim.py
 
-import itertools
 from typing import Any, Callable, Optional, Set, cast
 import jax
 import jax.numpy as jnp
@@ -19,10 +18,6 @@ from jax2onnx.plugins.plugin_system import (
     register_native_primitive,
 )
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins._loop_extent_meta import (
-    propagate_axis0_override,
-    set_axis0_override,
-)
 from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx.plugins._complex_utils import (
     _base_dtype_for_complex,
@@ -30,9 +25,7 @@ from jax2onnx.plugins._complex_utils import (
 )
 from jax2onnx.plugins.jax.lax._index_utils import (
     _builder_op,
-    _const_i64,
     _lower_i64_vector,
-    _shape_of,
 )
 from jax2onnx.ir_utils import (
     const_value_to_numpy,
@@ -307,60 +300,6 @@ def _maybe_unsqueeze_constant(
     return True
 
 
-def _broadcast_shape(
-    ctx: NativeLoweringContext, dims: tuple[Any, ...], *, reshape: bool
-) -> ir.Value:
-    """Materialize broadcast dimensions from their origins in the current graph."""
-    name = "bcast_reshape_shape" if reshape else "bcast_target_shape"
-    parts: list[ir.Value] = []
-    for is_static, group in itertools.groupby(
-        dims, lambda dim: isinstance(dim, (int, np.integer))
-    ):
-        if is_static:
-            sizes = list(group)
-            if len(sizes) == len(dims):
-                return _const_i64(ctx, sizes, name)
-            hint = "bcast_reshape_dim" if reshape else "bcast_dim_c"
-            parts.append(_const_i64(ctx, sizes, hint))
-            continue
-        for dim in group:
-            origin = ctx.get_symbolic_dim_origin(dim)
-            if origin is None:
-                # A size such as 2*B is computed from the symbols it is built from.
-                parts.append(_lower_i64_vector(ctx, [dim], "bcast_dim_expr"))
-                continue
-            source = _shape_of(
-                ctx,
-                origin.value,
-                "bcast_reshape_sym_shape" if reshape else "bcast_src_shape",
-            )
-            index = _const_i64(ctx, [origin.axis], "bcast_idx")
-            parts.append(
-                _builder_op(
-                    ctx,
-                    "Gather",
-                    [source, index],
-                    name_hint="bcast_reshape_sym_dim" if reshape else "bcast_dim_dyn",
-                    dtype=ir.DataType.INT64,
-                    shape=(1,),
-                    attributes={"axis": 0},
-                )
-            )
-    if not parts:
-        return _const_i64(ctx, [], name)
-    if len(parts) == 1:
-        return parts[0]
-    return _builder_op(
-        ctx,
-        "Concat",
-        parts,
-        name_hint=name,
-        dtype=ir.DataType.INT64,
-        shape=(len(dims),),
-        attributes={"axis": 0},
-    )
-
-
 def _constant_singleton_views() -> tuple[Any, ...]:
     weight: np.ndarray[Any, Any] = np.asarray([1.0, 2.0], dtype=np.float32)
     return (
@@ -576,7 +515,6 @@ class BroadcastInDimPlugin(PrimitiveLeafPlugin):
         output = ctx.allocate_value_for_var(
             out_var, name_hint=ctx.fresh_name("bcast_out")
         )
-        extent = shape[0] if shape else None
         if output.dtype is not None:
             x_val = cast_value_to_dtype(
                 ctx, x_val, output.dtype, name_hint="bcast_in_cast"
@@ -587,7 +525,7 @@ class BroadcastInDimPlugin(PrimitiveLeafPlugin):
             dims = [1] * len(shape)
             for axis, dim in zip(bdims, op_shape, strict=True):
                 dims[axis] = dim
-            reshape = _broadcast_shape(ctx, tuple(dims), reshape=True)
+            reshape = _lower_i64_vector(ctx, dims, "bcast_reshape_shape")
             # An Expand to the same sizes would only separate a dequantized
             # operand from the operator that could run on its codes.
             only_adds_axes = tuple(dims) == shape
@@ -602,16 +540,12 @@ class BroadcastInDimPlugin(PrimitiveLeafPlugin):
                 attributes={"allowzero": 1} if 0 in op_shape else None,
                 output=output if only_adds_axes else None,
             )
-            # Keep stack metadata for a singleton view without changing its size.
-            propagate_axis0_override(x_val, reshaped)
             x_val = reshaped
 
         result = x_val
         if not only_adds_axes:
             # A leading batch axis may have been inserted outside another vmap or
             # scan. Neither the operand's leading size nor a loop extent identifies it.
-            target = _broadcast_shape(ctx, shape, reshape=False)
+            target = _lower_i64_vector(ctx, shape, "bcast_target_shape")
             result = ctx.builder.op("Expand", [x_val, target], output=output)
-        if isinstance(extent, (int, np.integer)) and extent > 1:
-            set_axis0_override(result, extent)
         ctx.bind_value_for_var(out_var, result)

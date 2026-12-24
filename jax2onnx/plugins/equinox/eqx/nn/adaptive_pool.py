@@ -177,9 +177,7 @@ def _adaptive_pool_forward(
             "expected_output_shapes": [(4, 9)],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": expect_graph(
-                [
-                    "Unsqueeze -> Slice -> ReduceMean -> Unsqueeze -> Concat -> Reshape -> Squeeze"
-                ],
+                ["Unsqueeze -> Slice -> ReduceMean -> Unsqueeze -> Concat -> Squeeze"],
                 no_unused_inputs=True,
             ),
         },

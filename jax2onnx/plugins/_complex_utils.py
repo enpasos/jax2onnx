@@ -16,7 +16,6 @@ from jax2onnx.plugins._ir_shapes import (
     _ensure_value_metadata,
     _stamp_type_and_shape,
 )
-from jax2onnx.plugins._loop_extent_meta import propagate_axis0_override
 from jax2onnx.plugins._utils import cast_value_to_dtype
 
 
@@ -396,7 +395,6 @@ def pack_known_real(
         name_hint=f"{name_hint}_pack",
         output_name=output_name,
     )
-    propagate_axis0_override(real, packed)
     return packed
 
 

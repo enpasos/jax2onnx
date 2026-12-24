@@ -412,10 +412,12 @@ is not a successful numerical comparison.
 ### Explicit matrix multiplication algorithms
 
 CPU exports support ordinary precision tuples, `None`, and
-`DotAlgorithmPreset.DEFAULT`. Explicit `F32_F32_F32` and `F64_F64_F64` are
-supported for FP32/FP64 operands and results through local work casts and a
-final cast to the source result dtype. Other explicit algorithms or dtype
-combinations currently raise `NotImplementedError`.
+`DotAlgorithmPreset.DEFAULT`. They also support `F16_F16_F16`, `F16_F16_F32`,
+`BF16_BF16_F32`, `F32_F32_F32` and `F64_F64_F64`: the model rounds the operands to
+the first types, adds in the last one, and casts the sum to the result type. Other
+explicit algorithms raise `NotImplementedError`. JAX compiles `F16_F16_F32` for CPUs
+from version 0.12.1. With `BF16_BF16_F32`, it does not round float32 operands on
+CPUs, but the exported model does.
 
 The checked `(2, 2)` matrix result with contraction length 2 agrees with eager,
 freshly compiled, and warmed JAX and both ONNX Runtime optimization settings

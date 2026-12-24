@@ -38,6 +38,7 @@ def test_optimizer_pass_registry_declares_order_and_function_scope():
         "move_dequantize_below_layout_ops",
         "dequantize_unfusable_operands_apart",
         "carry_sub_byte_loop_state_as_bytes",
+        "store_known_shapes",
         "common_subexpression_elimination",
         "lift_constants_to_initializers",
         "fold_conv_transpose_constant_bias",

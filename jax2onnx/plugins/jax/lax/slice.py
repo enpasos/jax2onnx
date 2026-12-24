@@ -1,26 +1,16 @@
 # jax2onnx/plugins/jax/lax/slice.py
 
-from typing import Any, cast
 
-import numpy as np
 import jax
-import onnx_ir as ir
 
+from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.plugins._axis0_utils import ensure_axis0_extent, _axis0_debug
-from jax2onnx.plugins._loop_extent_meta import (
-    get_axis0_override,
-    propagate_axis0_override,
-    set_axis0_override,
-)
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
 )
-from jax2onnx.plugins.jax.lax._index_utils import _const_i64, _lower_i64_vector
-from jax2onnx.utils.shape_poly import dim_expr_constant_value
+from jax2onnx.plugins.jax.lax._slice_bounds import emit_slice
 
 
 @register_native_primitive(
@@ -84,129 +74,15 @@ from jax2onnx.utils.shape_poly import dim_expr_constant_value
     ],
 )
 class SlicePlugin(PrimitiveLeafPlugin):
-    def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
-        x_var = eqn.invars[0]
-        out_var = eqn.outvars[0]
-
-        x_val = ctx.get_value_for_var(x_var, name_hint=ctx.fresh_name("slice_in"))
-        out_val = ctx.get_value_for_var(out_var, name_hint=ctx.fresh_name("slice_out"))
-
-        params = eqn.params
-        starts = params.get("start_indices", ())
-        limits = params.get("limit_indices", ())
-        strides = params.get("strides", ()) or None
-
-        axes = tuple(range(len(starts)))
-
-        starts_val = _lower_i64_vector(ctx, starts, "slice_starts")
-        limits_val = _lower_i64_vector(ctx, limits, "slice_limits")
-        axes_val = _const_i64(ctx, axes, "slice_axes")
-
-        def _axis0_extent_from_slice_spec() -> int | None:
-            try:
-                axis0_idx = axes.index(0)
-            except ValueError:
-                return None
-            if axis0_idx >= len(starts) or axis0_idx >= len(limits):
-                return None
-            start0 = dim_expr_constant_value(starts[axis0_idx])
-            limit0 = dim_expr_constant_value(limits[axis0_idx])
-            if start0 is None or limit0 is None:
-                return None
-            step0 = 1
-            if strides and axis0_idx < len(strides):
-                try:
-                    step0 = int(strides[axis0_idx])
-                except (TypeError, ValueError):
-                    return None
-            if step0 == 0:
-                return None
-            if step0 > 0:
-                span = limit0 - start0
-                if span <= 0:
-                    return 0
-                return int((span + step0 - 1) // step0)
-            span = start0 - limit0
-            if span <= 0:
-                return 0
-            neg_step = -step0
-            return int((span + neg_step - 1) // neg_step)
-
-        inputs = [x_val, starts_val, limits_val, axes_val]
-        if strides:
-            steps_val = _const_i64(ctx, strides, "slice_steps")
-            inputs.append(steps_val)
-        dtype = getattr(getattr(x_val, "type", None), "dtype", None)
-        out_name = getattr(out_val, "name", None) or ctx.fresh_name("slice_out")
-        out_tensor = cast(ir.Value, ctx.builder.Slice(*inputs, _outputs=[out_name]))
-        if dtype is not None:
-            out_tensor.type = ir.TensorType(dtype)
-        _ensure_value_metadata(ctx, out_tensor)
-
-        target_shape = tuple(getattr(out_var.aval, "shape", ()))
-        axis0_extent = None
-        if target_shape:
-            dim0 = target_shape[0]
-            if isinstance(dim0, (int, np.integer)):
-                axis0_extent = int(dim0)
-        if axis0_extent is None:
-            axis0_extent = _axis0_extent_from_slice_spec()
-        x_override = get_axis0_override(x_val)
-        spec_override = get_axis0_override(out_val)
-        override_sources = (x_override, spec_override)
-
-        def _compatible_override(candidate: object) -> bool:
-            if not isinstance(candidate, (int, np.integer)):
-                return False
-            cand_int = int(candidate)
-            if cand_int <= 1:
-                return False
-            if axis0_extent is None:
-                return True
-            return axis0_extent > 1 and cand_int == axis0_extent
-
-        _axis0_debug(
-            "slice override sources "
-            f"value={getattr(out_tensor, 'name', None)} "
-            f"sources={override_sources} "
-            f"x={getattr(x_val, 'name', None)} "
-            f"spec={getattr(out_val, 'name', None)}"
+    def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
+        (x_var,), (out_var,) = eqn.invars, eqn.outvars
+        result = emit_slice(
+            ctx,
+            ctx.require_value_for_var(x_var),
+            x_var.aval.shape,
+            eqn.params["start_indices"],
+            eqn.params["limit_indices"],
+            eqn.params["strides"],
+            result_shape=out_var.aval.shape,
         )
-        override_candidates: list[int] = []
-        for candidate in override_sources:
-            if _compatible_override(candidate) and isinstance(
-                candidate, (int, np.integer)
-            ):
-                override_candidates.append(int(candidate))
-        _axis0_debug(
-            "slice override candidates "
-            f"value={getattr(out_tensor, 'name', None)} "
-            f"candidates={override_candidates}"
-        )
-        axis0_override = max(override_candidates, default=None)
-        if (
-            axis0_override is None
-            and isinstance(axis0_extent, int)
-            and axis0_extent > 1
-        ):
-            axis0_override = axis0_extent
-        need_expand = axis0_override is not None and (
-            axis0_extent is None or axis0_override != axis0_extent
-        )
-        if target_shape:
-            _stamp_type_and_shape(out_tensor, target_shape)
-        if axis0_override is not None and target_shape and need_expand:
-            expanded_target = (axis0_override,) + target_shape[1:]
-        else:
-            expanded_target = target_shape
-        if need_expand:
-            out_tensor = ensure_axis0_extent(
-                ctx, out_tensor, axis0_override, reference=x_val
-            )
-        if expanded_target:
-            _stamp_type_and_shape(out_tensor, expanded_target)
-        if axis0_override is not None:
-            set_axis0_override(out_tensor, axis0_override)
-        elif axis0_extent is None:
-            propagate_axis0_override(x_val, out_tensor)
-        ctx.bind_value_for_var(out_var, out_tensor)
+        ctx.bind_value_for_var(out_var, result)

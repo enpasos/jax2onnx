@@ -105,10 +105,7 @@ register_example(
                                 "AveragePool": 2,
                                 "Reshape": 1,
                                 "Gemm": 2,
-                                "Shape": 1,
-                                "Gather": 1,
                                 "Unsqueeze": 0,
-                                "Concat": 1,
                             }
                         },
                     ),

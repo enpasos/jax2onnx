@@ -86,6 +86,10 @@ inspect how it works and upgrade without surprises.
 * **Numbers adopt the dtype of the arrays they meet.** For a float16 `x`,
   `x * jnp.full((2,), 2.0)` was computed and returned in float32. The same happened
   for bfloat16, and with x64 enabled for float32.
+* **Layers calculate in the type that Flax or Equinox choose.** If the parameters of
+  a layer had another type than its input, some layers rounded the parameters to the
+  type of the input and returned that type. This affected `linen.DenseGeneral`,
+  `LayerNorm`, and `Linear` and `MultiheadAttention` in Equinox.
 * **Indexing outside an array follows JAX.** This covers clipping and filling,
   negative positions, `dynamic_slice`, `dynamic_update_slice` and `x.at[...]`.
   `x.at[...].apply(f)` wrote zeros.
@@ -110,6 +114,12 @@ inspect how it works and upgrade without surprises.
 * **Branches can return a value twice.** If a branch of `lax.cond` or `lax.switch`
   returned the same array as two results, ONNX Runtime filled only one of them. The
   other one contained whatever was in memory, without an error.
+* **Loops keep every known size.** The export replaced the length of `lax.scan` by an
+  unknown one. A loop that runs no step then returned an array with the wrong shape.
+  This affected `lax.scan(f, x[0], x[1:])` with a single element.
+* **`lax.linalg.tridiagonal_solve`, `hessenberg` and `tridiagonal`** accept batches
+  and every size. `tridiagonal_solve` exchanges rows, so zeros on the diagonal no
+  longer give infinite or inaccurate results.
 * **Derivatives inside the model match JAX.** The export of `jax.grad` failed for
   max pooling, `jnp.reshape(x, (n, -1))`, the parameters of a dense layer, and
   branches. The derivative of `jnp.power(x, 2.0)` in `jax.vmap` and second
@@ -121,6 +131,8 @@ inspect how it works and upgrade without surprises.
 * **Empty arrays.** On ONNX Runtime 1.24, `jnp.all` of an empty array was false.
 * **Products of arrays with different types.** `a @ b` with a float and an integer
   array, or with a complex and a real one, gave a model that does not load.
+* **Products with a prescribed precision,** such as `precision="F16_F16_F32"`, export.
+  The gradient of attention in float16 needs them.
 * **`jnp.einsum` accepts every form of JAX.** This includes equations without `->`,
   such as `"ij,j"`, and a given order of contractions.
 * **`jnp.linalg.eigvals` of a 2 × 2 matrix** lost the imaginary part if a real matrix
@@ -159,7 +171,8 @@ when it happens. It computes what JAX computes at that moment.
 * **Inputs and outputs can be pytrees.** Every array gets a name such as
   `state.norm.mean`.
 * **Simpler graphs.** Unused nodes, needless casts and transposes are gone. Reading
-  `x[:, positions]` is one `Gather` without a `Transpose`. If the
+  `x[:, positions]` is one `Gather` without a `Transpose`. With a symbolic batch
+  size, `x[-1]`, `x[1:]` and `reshape` no longer calculate sizes at run time. If the
   predicate of `lax.cond` is known at export, the graph contains only that branch.
 * **Repeatable exports.** Exporting a model twice gives the same graph.
 * **Errors name the source line** of the operation that cannot be exported.

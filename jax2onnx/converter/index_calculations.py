@@ -10,9 +10,13 @@ operator that selects or writes the values can store the final indices.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+import itertools
+import math
+import operator
 from typing import Any, Final
 
 import jax
+from jax import core
 import jax.numpy as jnp
 import numpy as np
 
@@ -171,3 +175,62 @@ def calculate(
                 f"{list(array.shape)} instead of {var.aval}"
             )
     return arrays
+
+
+# An index has one entry for each axis.
+MAX_INDEX_ENTRIES: Final[int] = 32
+
+# These also accept the symbolic sizes of JAX.
+_SIZE_CALCULATIONS: Final[dict[str, Callable[..., Any]]] = {
+    "add": operator.add,
+    "sub": operator.sub,
+    "mul": operator.mul,
+    "neg": operator.neg,
+    "max": core.max_dim,
+    "min": core.min_dim,
+    "jax.numpy.add": operator.add,
+    "jax.numpy.maximum": core.max_dim,
+    "jax.numpy.minimum": core.min_dim,
+}
+_KEEP_SIZES: Final[frozenset[str]] = frozenset(
+    "broadcast_in_dim convert_element_type copy copy_p reshape squeeze".split()
+)
+
+
+def calculate_sizes(
+    eqn: JaxprEqn, known: Callable[[Any], tuple[Any, ...] | None]
+) -> tuple[Any, ...] | None:
+    """The integers that ``eqn`` calculates from the sizes of symbolic axes.
+
+    ``known`` returns the entries of an operand, in order. The result is None if
+    ``eqn`` depends on something else, or for an array that is not an index.
+    """
+    name = eqn.primitive.name
+    if name == "dim_as_value":
+        return (eqn.params["dim"],)
+    is_kept = name in _KEEP_SIZES or name == "concatenate"
+    if not is_kept and name not in _SIZE_CALCULATIONS:
+        return None
+    atoms = (*eqn.invars, *eqn.outvars)
+    if not all(np.issubdtype(atom.aval.dtype, np.signedinteger) for atom in atoms):
+        return None
+    operands = []
+    for atom in eqn.invars:
+        entries = known(atom)
+        if entries is None:
+            return None
+        operands.append(entries)
+    shape = eqn.outvars[0].aval.shape
+    count = sum(len(entries) for entries in operands)
+    if is_kept:
+        # One long axis, so that joined entries stay in order.
+        is_index = (
+            all(isinstance(size, int) for size in shape)
+            and math.prod(shape) == max((1, *shape)) == count
+        )
+        return tuple(itertools.chain(*operands)) if is_index else None
+    if any(size != 1 for size in shape) or any(
+        len(entries) != 1 for entries in operands
+    ):
+        return None
+    return (_SIZE_CALCULATIONS[name](*(entries[0] for entries in operands)),)

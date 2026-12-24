@@ -185,7 +185,12 @@ jobs:
           tests/extra_tests/converter/test_native_context_typing.py \
           tests/extra_tests/converter/test_native_function_scope.py \
           tests/extra_tests/converter/test_conversion_weak_type.py \
+          tests/extra_tests/converter/test_symbolic_axes_need_few_nodes.py \
+          tests/extra_tests/faithful/test_array_reads.py \
+          tests/extra_tests/framework/test_derived_rules.py \
           tests/extra_tests/loop/test_fori_loop_captures.py \
+          tests/extra_tests/loop/test_loop_declared_sizes.py \
+          tests/extra_tests/scan/test_scan_without_steps.py \
           tests/extra_tests/linen/test_dense_structured_parameters.py \
           tests/extra_tests/test_integer_arithmetic.py \
           tests/extra_tests/test_integer_dot_general.py \

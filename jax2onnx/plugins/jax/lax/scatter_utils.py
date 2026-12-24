@@ -28,6 +28,7 @@ from jax2onnx.plugins.jax.lax._index_utils import _cast_to_i64, _const_i64
 from jax2onnx.plugins.jax.lax._known_positions import (
     KnownWindows,
     known_windows,
+    one_known_window,
     update_window,
 )
 from jax2onnx.plugins.jax.lax._reducers import identity
@@ -394,6 +395,7 @@ def lower_scatter(
             return
 
     windows = known_windows(ctx, eqn)
+    one_window = one_known_window(ctx, eqn) if windows is None else None
     if windows is not None and not windows.inside.any():
         ctx.bind_value_for_var(eqn.outvars[0], ctx.require_value_for_var(eqn.invars[0]))
         return
@@ -405,6 +407,10 @@ def lower_scatter(
     )
 
     def update(operand: jax.Array, indices: jax.Array, updates: jax.Array) -> jax.Array:
+        if one_window is not None:
+            starts, sizes = one_window
+            window = lax.reshape(updates, sizes)
+            return update_window(operand, window, starts, reduction=reduction)
         if windows is not None and len(windows.starts) == 1 and not is_leading_position:
             return update_window(
                 operand,

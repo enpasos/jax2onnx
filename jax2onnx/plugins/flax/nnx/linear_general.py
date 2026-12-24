@@ -188,8 +188,6 @@ EXPECT_RGR: Final = EG(
         )
     ]
 )
-# Dynamic flatten path: input Reshape to Gemm, and separate dynamic-shape chain
-# (Shape->Slice->Concat) that feeds the final Reshape's shape, plus Gemm->Reshape.
 EXPECT_DYNAMIC_RGR: Final = EG(
     [
         (
@@ -202,8 +200,6 @@ EXPECT_DYNAMIC_RGR: Final = EG(
                 }
             },
         ),
-        "Shape -> Slice -> Concat -> Reshape",
-        "Gemm -> Reshape",
     ]
 )
 # Rank-2 input: Gemm reads it directly and only its result is reshaped.
@@ -214,7 +210,6 @@ EXPECT_GEMM_RESHAPE: Final = EG(
 EXPECT_DYNAMIC_GEMM_RESHAPE: Final = EG(
     [
         ("Gemm -> Reshape:Bx4x8", {"counts": {"Gemm": 1, "Reshape": 1}}),
-        "Shape -> Slice -> Concat -> Reshape",
     ],
     no_unused_inputs=True,
 )

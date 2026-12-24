@@ -7,14 +7,6 @@ import jax
 import numpy as np
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.ir_utils import numpy_dtype_to_ir
-from jax2onnx.plugins._axis0_utils import (
-    maybe_expand_binary_axis0,
-    stamp_axis0_binary_result,
-)
-from jax2onnx.plugins._loop_extent_meta import (
-    propagate_axis0_override,
-    set_axis0_override,
-)
 from jax2onnx.plugins._complex_utils import (
     COMPLEX_DTYPES,
     cast_real_tensor,
@@ -24,7 +16,11 @@ from jax2onnx.plugins._complex_utils import (
     coerce_dim_values,
     _shape_tuple,
 )
-from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
+from jax2onnx.plugins._ir_shapes import (
+    _ensure_value_metadata,
+    _stamp_type_and_shape,
+    stamp_shape_of_var,
+)
 from jax2onnx.plugins._precision_utils import (
     emit_float16_arithmetic_with_rounding,
 )
@@ -83,9 +79,6 @@ def lower_add(ctx: LoweringContextProtocol, eqn: Any) -> None:
     a_val = ctx.get_value_for_var(x_var, name_hint=ctx.fresh_name("add_lhs"))
     b_val = ctx.get_value_for_var(y_var, name_hint=ctx.fresh_name("add_rhs"))
     out_spec = ctx.allocate_value_for_var(out_var, name_hint=ctx.fresh_name("add_out"))
-    a_val, b_val, override = maybe_expand_binary_axis0(
-        ctx, a_val, b_val, out_spec, out_var
-    )
     output_name = out_spec.name or ctx.fresh_name("add_out")
     ir.convenience.rename_values(out_spec, output_name)
 
@@ -118,11 +111,7 @@ def lower_add(ctx: LoweringContextProtocol, eqn: Any) -> None:
         out_spec.dtype = result_dtype
         if getattr(result, "shape", None) is not None:
             out_spec.shape = result.shape
-        stamp_axis0_binary_result(result, out_var, out_spec, override)
-        if override is not None:
-            set_axis0_override(result, override)
-        propagate_axis0_override(a_val, result)
-        propagate_axis0_override(b_val, result)
+        stamp_shape_of_var(result, out_var)
         ctx.bind_value_for_var(out_var, result)
         try:
             outputs = ctx.builder.outputs
@@ -153,11 +142,7 @@ def lower_add(ctx: LoweringContextProtocol, eqn: Any) -> None:
         )
     if getattr(out_spec, "type", None) is not None:
         result.type = out_spec.type
-    stamp_axis0_binary_result(result, out_var, out_spec, override)
-    if override is not None:
-        set_axis0_override(result, override)
-    propagate_axis0_override(a_val, result)
-    propagate_axis0_override(b_val, result)
+    stamp_shape_of_var(result, out_var)
     ctx.bind_value_for_var(out_var, result)
 
 

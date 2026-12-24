@@ -11,7 +11,6 @@ outside of the array, is traced as calculations around one of these forms.
 from __future__ import annotations
 
 from collections.abc import Sequence
-import math
 from typing import Any
 
 import jax
@@ -20,12 +19,14 @@ import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
 
+from jax2onnx._compat import jax as jax_compat
 from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._complex_utils import ensure_packed_real_pair
 from jax2onnx.plugins._ir_shapes import _stamp_type_and_shape
 from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.lax._index_utils import _cast_to_i64, _const_i64
+from jax2onnx.plugins.jax.lax._slice_bounds import is_at_most
 
 _Mode = lax.GatherScatterMode
 
@@ -150,14 +151,6 @@ def _starts_inside(
     return nearest, inside
 
 
-def _read_window(operand: jax.Array, starts: Any, sizes: Sequence[Any]) -> jax.Array:
-    """Read one window, given one start for each axis."""
-    if all(isinstance(start, int) for start in starts):
-        ends = [start + size for start, size in zip(starts, sizes, strict=True)]
-        return lax.slice(operand, starts, ends)
-    return lax.dynamic_slice(operand, starts, sizes)
-
-
 def _read_positions(
     data: jax.Array, positions: Any, *, axis: int | None, shared: int
 ) -> jax.Array:
@@ -185,12 +178,16 @@ def _read_windows(
     operand: jax.Array,
     indices: Any,
     *,
+    one_start: Sequence[Any] | None,
     numbers: lax.GatherDimensionNumbers,
     sizes: Sequence[Any],
     mode: lax.GatherScatterMode,
     fill_value: Any,
 ) -> jax.Array:
-    """Any gather operation, with one of the two layouts that ONNX has."""
+    """Any gather operation, with one of the two layouts that ONNX has.
+
+    ``one_start`` is where the only window begins, if this is known.
+    """
     named = tuple(numbers.start_index_map)
     shared = tuple(numbers.operand_batching_dims)
     removed = {*numbers.collapsed_slice_dims, *shared}
@@ -219,17 +216,24 @@ def _read_windows(
     ]
     in_indices = [("indices", axis) for axis in numbers.start_indices_batching_dims]
 
-    is_one_window = all(isinstance(size, int) for size in batch) and (
-        math.prod(batch) == 1
-    )
-    if is_one_window and read and (inner or isinstance(starts, np.ndarray)):
-        flat = starts.reshape(len(named))
-        first: list[Any] = [0] * operand.ndim
-        for axis in read:
-            start = flat[named.index(axis)]
-            first[axis] = int(start) if isinstance(starts, np.ndarray) else start
+    has_one_window = all(size == 1 for size in batch)
+    if has_one_window and one_start is None and isinstance(starts, np.ndarray):
+        one_start = starts.reshape(-1).tolist()
+    if has_one_window and read and (inner or one_start is not None):
         length = [1 if axis in shared else sizes[axis] for axis in axes]
-        window = lax.squeeze(_read_window(operand, first, length), tuple(removed))
+        zero = 0 if one_start is not None else starts.dtype.type(0)
+        first: list[Any] = [zero] * operand.ndim
+        for axis in read:
+            column = named.index(axis)
+            first[axis] = (
+                starts.reshape(-1)[column] if one_start is None else one_start[column]
+            )
+        if one_start is None:
+            window = lax.dynamic_slice(operand, first, length)
+        else:
+            ends = [start + size for start, size in zip(first, length, strict=True)]
+            window = lax.slice(operand, first, ends)
+        window = lax.squeeze(window, tuple(removed))
         result = lax.expand_dims(
             window, [i for i, (source, _) in enumerate(wanted) if source == "indices"]
         )
@@ -316,21 +320,39 @@ def lower_gather(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
     mode = eqn.params["mode"]
     if mode not in (_Mode.PROMISE_IN_BOUNDS, _Mode.FILL_OR_DROP, _Mode.CLIP):
         raise NotImplementedError(f"lax.gather with mode {mode}")
-    known = ctx.try_evaluate_const(eqn.invars[1])
+    operand, indices = eqn.invars
+    limits = [
+        operand.aval.shape[axis] - eqn.params["slice_sizes"][axis]
+        for axis in eqn.params["dimension_numbers"].start_index_map
+    ]
+    known, one_start = ctx.try_evaluate_const(indices), None
     if known is not None:
-        limits = [
-            eqn.invars[0].aval.shape[axis] - eqn.params["slice_sizes"][axis]
-            for axis in eqn.params["dimension_numbers"].start_index_map
-        ]
-        if all(isinstance(limit, (int, np.integer)) for limit in limits):
-            starts = np.asarray(known)
-            if ((starts >= 0) & (starts <= np.asarray(limits))).all():
+        columns = np.asarray(known).reshape(-1, len(limits)).T
+        if all(
+            is_at_most(0, column.min(initial=0))
+            and is_at_most(column.max(initial=0), limit)
+            for column, limit in zip(columns.astype(object), limits, strict=True)
+        ):
+            mode = _Mode.PROMISE_IN_BOUNDS
+        elif mode == _Mode.PROMISE_IN_BOUNDS:
+            # XLA moves the windows into the array also where JAX promises valid
+            # indices, as it does in the derivative of a clipped scatter.
+            mode = _Mode.CLIP
+    elif mode == _Mode.PROMISE_IN_BOUNDS and jax_compat.promised_indices_can_be_invalid(
+        eqn.params
+    ):
+        mode = _Mode.CLIP
+    if known is None and all(size == 1 for size in indices.aval.shape[:-1]):
+        one_start = ctx.known_integers(indices)
+        if one_start is not None and mode != _Mode.PROMISE_IN_BOUNDS:
+            if all(
+                is_at_most(0, start) and is_at_most(start, limit)
+                for start, limit in zip(one_start, limits, strict=True)
+            ):
                 mode = _Mode.PROMISE_IN_BOUNDS
-            elif mode == _Mode.PROMISE_IN_BOUNDS:
-                # XLA moves the windows into the array also where JAX promises
-                # valid indices, as it does in the derivative of a clipped scatter.
-                mode = _Mode.CLIP
-    if mode == _Mode.PROMISE_IN_BOUNDS:
+            else:
+                one_start = None
+    if mode == _Mode.PROMISE_IN_BOUNDS and one_start is None:
         axis, shared = _read_axis(eqn), _shared_axes(eqn)
         if axis is not None or shared is not None:
             _emit(ctx, eqn, axis=axis, shared=shared or 0)
@@ -340,6 +362,7 @@ def lower_gather(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         return _read_windows(
             operand,
             indices if known is None else np.asarray(known),
+            one_start=one_start,
             numbers=eqn.params["dimension_numbers"],
             sizes=eqn.params["slice_sizes"],
             mode=mode,

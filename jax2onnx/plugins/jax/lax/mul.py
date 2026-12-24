@@ -8,14 +8,6 @@ import numpy as np
 import onnx_ir as ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.ir_utils import numpy_dtype_to_ir
-from jax2onnx.plugins._loop_extent_meta import (
-    propagate_axis0_override,
-    set_axis0_override,
-)
-from jax2onnx.plugins._axis0_utils import (
-    maybe_expand_binary_axis0,
-    stamp_axis0_binary_result,
-)
 from jax2onnx.plugins._complex_utils import (
     COMPLEX_DTYPES,
     ensure_packed_real_pair,
@@ -25,7 +17,11 @@ from jax2onnx.plugins._complex_utils import (
     pack_real_imag_pair,
     coerce_dim_values,
 )
-from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
+from jax2onnx.plugins._ir_shapes import (
+    _ensure_value_metadata,
+    _stamp_type_and_shape,
+    stamp_shape_of_var,
+)
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._precision_utils import emit_float16_arithmetic_with_rounding
 from jax2onnx.plugins._utils import cast_value_to_dtype
@@ -190,9 +186,6 @@ class MulPlugin(PrimitiveLeafPlugin):
         out_spec = ctx.allocate_value_for_var(
             out_var, name_hint=ctx.fresh_name("mul_out")
         )
-        a_val, b_val, override = maybe_expand_binary_axis0(
-            ctx, a_val, b_val, out_spec, out_var
-        )
 
         def _is_complex_var(var: object) -> bool:
             aval_dtype = getattr(getattr(var, "aval", None), "dtype", None)
@@ -269,11 +262,7 @@ class MulPlugin(PrimitiveLeafPlugin):
                 and getattr(result, "shape", None) is not None
             ):
                 out_spec.shape = result.shape
-            if override is not None:
-                set_axis0_override(result, override)
-            propagate_axis0_override(a_val, result)
-            propagate_axis0_override(b_val, result)
-            stamp_axis0_binary_result(result, out_var, out_spec, override)
+            stamp_shape_of_var(result, out_var)
             ctx.bind_value_for_var(out_var, result)
             try:
                 outputs = ctx.builder.outputs
@@ -301,7 +290,6 @@ class MulPlugin(PrimitiveLeafPlugin):
                     saturated = ConvertElementTypePlugin._saturate_float_operand(
                         ctx, value, target_dtype
                     )
-                    propagate_axis0_override(value, saturated)
                     value = saturated
                 return cast_value_to_dtype(
                     ctx, value, target_dtype, name_hint=name_hint
@@ -317,9 +305,5 @@ class MulPlugin(PrimitiveLeafPlugin):
                 )
             else:
                 result = ctx.builder.op("Mul", [a_val, b_val], output=out_spec)
-            stamp_axis0_binary_result(result, out_var, out_spec, override)
-            if override is not None:
-                set_axis0_override(result, override)
-            propagate_axis0_override(a_val, result)
-            propagate_axis0_override(b_val, result)
+            stamp_shape_of_var(result, out_var)
             ctx.bind_value_for_var(out_var, result)

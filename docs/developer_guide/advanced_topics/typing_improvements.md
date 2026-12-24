@@ -36,7 +36,6 @@ Use the shared protocols and dataclasses in
 | `IRBuilderAPI` | Closed interface for typed emission, constants, graph containers, and names. |
 | `IRBuilderProtocol` | Compatibility extension with dynamic operator shorthand for existing plugins. |
 | `SymbolicDimOrigin` | Provenance for symbolic dimensions materialized by `dim_as_value`. |
-| `AxisOverrideInfo` / `AxisOverrideMap` | Loop/scan axis-0 extent metadata that must survive nested graph rewrites. |
 | `RngTrace` | Metadata used by RNG trace reporting. |
 | `PrimitiveLowering` / `FunctionLowering` | Dispatch protocols for primitive and ONNX Function plugin instances. |
 

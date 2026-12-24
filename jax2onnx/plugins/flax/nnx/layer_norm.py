@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Callable, ClassVar, Final, List, Optional, Sequence, cast
 import jax.numpy as jnp
 from flax import nnx
@@ -569,79 +570,42 @@ class LayerNormPlugin(PrimitiveLeafPlugin):
 
     @staticmethod
     def _patch_call(orig: Callable[..., Any]) -> Callable[..., Any]:
-        def wrapped(self: nnx.LayerNorm, x: Any) -> Any:
+        def wrapped(self: nnx.LayerNorm, x: Any, *, mask: Any | None = None) -> Any:
             axes = normalized_axes(self.reduction_axes, x.ndim)
             axis0 = min(axes)
             if (
+                mask is not None
                 # ONNX normalizes over trailing axes and scales the same ones.
-                axes != tuple(range(axis0, x.ndim))
+                or axes != tuple(range(axis0, x.ndim))
                 or normalized_axes(self.feature_axes, x.ndim) != axes
                 or self.axis_name is not None
                 # A custom hook can change values as well as dtypes.
                 or self.promote_dtype is not nnx_dtypes.promote_dtype
             ):
-                return orig(self, x)
+                return orig(self, x, mask=mask)
 
-            param_dtype = getattr(self, "param_dtype", None) or x.dtype
-            if x.dtype != param_dtype:
-                x = x.astype(param_dtype)
-
-            # Tail shape across all normalized axes (NOT including batch/seq)
-            tail_shape = tuple(x.shape[a] for a in axes)
-            # Build base scale/bias (matching tail dimensions)
-            if (
-                getattr(self, "use_scale", False)
-                and getattr(self, "scale", None) is not None
-            ):
-                sv = self.scale.value
-                base_scale = (
-                    jnp.reshape(sv, tail_shape) if tuple(sv.shape) != tail_shape else sv
-                )
-            else:
-                base_scale = jnp.ones(tail_shape, dtype=param_dtype)
-            if (
-                getattr(self, "use_bias", False)
-                and getattr(self, "bias", None) is not None
-            ):
-                bv = self.bias.value
-                base_bias = (
-                    jnp.reshape(bv, tail_shape) if tuple(bv.shape) != tail_shape else bv
-                )
-            else:
-                base_bias = jnp.zeros(tail_shape, dtype=param_dtype)
-
-            eps = float(getattr(self, "epsilon", 1e-5))
-            fast = bool(getattr(self, "use_fast_variance", True))
-
-            # If we normalize the last dim only, we can bind directly.
-            # Otherwise, flatten the tail so ONNX LN default (last dim) is correct,
-            # bind with vector scale/bias, then reshape back to the original shape.
-            needs_flatten = (axis0 != x.ndim - 1) or (len(axes) > 1)
-            if not needs_flatten:
-                return LAYER_NORM_PRIM.bind(
+            x, scale, bias = self.promote_dtype(
+                (
                     x,
-                    base_scale,  # shape: (last_dim,)
-                    base_bias,  # shape: (last_dim,)
-                    epsilon=eps,
-                    axis=int(axis0),
-                    use_fast_variance=fast,
-                )
-
-            # Flatten tail dims to a single last dimension
-            orig_shape = x.shape
-            x_flat = jnp.reshape(x, (*orig_shape[:axis0], -1))
-            scale_vec = jnp.reshape(base_scale, (-1,))
-            bias_vec = jnp.reshape(base_bias, (-1,))
-
-            y_flat = LAYER_NORM_PRIM.bind(
-                x_flat,
-                scale_vec,
-                bias_vec,
-                epsilon=eps,
-                axis=x_flat.ndim - 1,  # last dimension
-                use_fast_variance=fast,
+                    self.scale.value if self.scale else None,
+                    self.bias.value if self.bias else None,
+                ),
+                dtype=self.dtype,
             )
-            return jnp.reshape(y_flat, orig_shape)
+            features = math.prod(x.shape[axis] for axis in axes)
+            if scale is None:
+                scale = jnp.ones(features, x.dtype)
+            if bias is None:
+                bias = jnp.zeros(features, x.dtype)
+            result = LAYER_NORM_PRIM.bind(
+                jnp.reshape(x, (*x.shape[:axis0], -1)),
+                jnp.reshape(scale, -1),
+                jnp.reshape(bias, -1),
+                epsilon=float(self.epsilon),
+                axis=axis0,
+                use_fast_variance=self.use_fast_variance,
+            )
+            return jnp.reshape(result, x.shape)
 
         return wrapped
 

@@ -186,16 +186,16 @@ def _reflect(x: jax.Array, v: jax.Array, tau: jax.Array) -> jax.Array:
 
 
 def _find_reflection(
-    a: jax.Array, k: jax.Array
+    column: jax.Array, k: jax.Array
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Find what clears column ``k`` below the diagonal, like LAPACK's ``larfg``.
+    """Find what clears ``column`` below row ``k``, like LAPACK's ``larfg``.
 
-    Returns the diagonal entry, the entries below it, whether these are zero
-    already, and the new diagonal entry otherwise. All of them are divided by the
-    last result, the largest size, because squares of tiny numbers would vanish.
+    Returns the entry in row ``k``, the entries below it, whether these are zero
+    already, and the new entry in row ``k`` otherwise. All of them are divided by
+    the last result, the largest size, because squares of tiny numbers would vanish.
     """
-    rows = _positions(a.shape[-2])
-    column = jnp.where(rows >= k, _entry(a, k, -1), 0)
+    rows = _positions(column.shape[-1])
+    column = jnp.where(rows >= k, column, 0)
     column, largest = _divide_by_largest(column, axis=-1)
     first = _entry(column, k, -1)
     below = jnp.where(rows > k, column, 0)
@@ -206,25 +206,130 @@ def _find_reflection(
     return first, below, rest == 0, size, largest[..., 0]
 
 
+def _stored_reflection(
+    column: jax.Array, k: jax.Array
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """The vector and the factor of a reflection, and ``column`` as LAPACK stores it."""
+    rows = _positions(column.shape[-1])
+    first, below, is_done, size, largest = _find_reflection(column, k)
+    remaining = jnp.where(is_done, first, size) * largest
+    tau = jnp.where(is_done, 0, (size - first) / size)
+    v = below / jnp.where(is_done, 1, first - size)[..., None]
+    v = jnp.where(rows == k, 1, v)
+    stored = jnp.where(rows == k, remaining[..., None], column)
+    return v, tau, jnp.where(rows > k, v, stored)[..., None]
+
+
 def _triangularize(x: jax.Array) -> tuple[jax.Array, jax.Array]:
     """Find the reflections of LAPACK's ``geqrf`` and store them as it does."""
     m, n = x.shape[-2:]
-    rows, columns = _positions(m), _positions(n)
+    columns = _positions(n)
 
     def reflect(a: jax.Array, k: jax.Array) -> tuple[jax.Array, jax.Array]:
-        first, below, is_done, size, largest = _find_reflection(a, k)
-        diagonal = jnp.where(is_done, first, size) * largest
-        tau = jnp.where(is_done, 0, (size - first) / size)
-        v = below / jnp.where(is_done, 1, first - size)[..., None]
-        v = jnp.where(rows == k, 1, v)
-
-        stored = jnp.where(rows == k, diagonal[..., None], _entry(a, k, -1))
-        stored = jnp.where(rows > k, v, stored)[..., None]
+        v, tau, stored = _stored_reflection(_entry(a, k, -1), k)
         a = jnp.where(columns > k, _reflect(a, v, tau), a)
         return jnp.where(columns == k, stored, a), tau
 
     a, taus = lax.scan(reflect, x, _positions(min(m, n))[:, None])
     return a, jnp.moveaxis(taus, 0, -1)
+
+
+def hessenberg(x: jax.Array) -> tuple[jax.Array, jax.Array]:
+    """Clear ``x`` below its second diagonal with reflections, like ``gehrd``."""
+    _require_size(x)
+    n = x.shape[-1]
+    if n < 2:
+        return x, jnp.zeros((*x.shape[:-2], 0), x.dtype)
+    columns = _positions(n)
+
+    def reflect(a: jax.Array, k: jax.Array) -> tuple[jax.Array, jax.Array]:
+        v, tau, stored = _stored_reflection(_entry(a, k, -1), k + 1)
+        # The same reflection from both sides keeps the eigenvalues.
+        a = jnp.where(columns > k, _reflect(a, v, tau), a)
+        a = _transpose(_reflect(_transpose(a), v, tau))
+        return jnp.where(columns == k, stored, a), tau
+
+    a, taus = lax.scan(reflect, x, _positions(n - 1)[:, None])
+    return a, jnp.moveaxis(taus, 0, -1)
+
+
+def tridiagonal(
+    x: jax.Array, *, lower: bool
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Clear a symmetric matrix beside its three diagonals, like ``sytrd``.
+
+    Like LAPACK, read and write only one triangle of ``x``.
+    """
+    _require_size(x)
+    if not lower:
+        # From the last entry to the first, the upper triangle is the lower one.
+        flipped, *vectors = tridiagonal(jnp.flip(x, (-1, -2)), lower=True)
+        d, e, taus = (jnp.flip(vector, -1) for vector in vectors)
+        return jnp.flip(flipped, (-1, -2)), d, e, taus
+    rows = _positions(x.shape[-1])
+    is_lower = np.greater_equal(rows[:, None], rows)
+    a, taus = hessenberg(jnp.where(is_lower, x, _transpose(x)))
+    d = jnp.diagonal(a, axis1=-2, axis2=-1)
+    e = jnp.diagonal(a, offset=-1, axis1=-2, axis2=-1)
+    return jnp.where(is_lower, a, x), d, e, taus
+
+
+def tridiagonal_solve(
+    dl: jax.Array, d: jax.Array, du: jax.Array, b: jax.Array
+) -> jax.Array:
+    """Solve a system with three diagonals, like LAPACK's ``gtsv``.
+
+    A step exchanges two neighbouring rows if this gives the larger pivot. The
+    first of them then has an entry on one more diagonal.
+    """
+    if d.shape[-1] == 0:
+        return b
+    below, diagonal, above = (jnp.moveaxis(x, -1, 0)[..., None] for x in (dl, d, du))
+    right = jnp.moveaxis(b, -2, 0)
+
+    def eliminate(row: tuple[jax.Array, ...], following: tuple[jax.Array, ...]) -> Any:
+        row = (row[0], row[1], jnp.zeros_like(row[1]), row[2])
+        is_exchanged = jnp.abs(row[0]) < jnp.abs(following[0])
+        pairs = list(zip(row, following, strict=True))
+        first = [jnp.where(is_exchanged, lower, upper) for upper, lower in pairs]
+        second = [jnp.where(is_exchanged, upper, lower) for upper, lower in pairs]
+        factor = second[0] / first[0]
+        rest = [y - factor * x for x, y in zip(first[1:], second[1:], strict=True)]
+        return tuple(rest), tuple(first)
+
+    (pivot, _, rest), rows = lax.scan(
+        eliminate,
+        (diagonal[0], above[0], right[0]),
+        (below[1:], diagonal[1:], above[1:], right[1:]),
+    )
+    last = rest / pivot
+
+    def substitute(known: tuple[jax.Array, jax.Array], row: Any) -> Any:
+        pivot, beside, second, rest = row
+        x = (rest - beside * known[0] - second * known[1]) / pivot
+        return (x, known[0]), x
+
+    _, x = lax.scan(substitute, (last, jnp.zeros_like(last)), rows, reverse=True)
+    is_singular = (pivot == 0) | jnp.any(rows[0] == 0, axis=0)
+    x = jnp.concatenate([x, last[None]])
+    return jnp.moveaxis(jnp.where(is_singular, jnp.nan, x), 0, -2)
+
+
+def permutation(pivots: jax.Array, *, permutation_size: int) -> jax.Array:
+    """The order of the rows after all exchanges of a factorization."""
+    rows = _positions(permutation_size)
+    order = jnp.broadcast_to(rows, (*pivots.shape[:-1], permutation_size))
+    steps = _positions(pivots.shape[-1])
+    if not steps.size:
+        return order.astype(jnp.int32)
+
+    def exchange(order: jax.Array, step: Any) -> tuple[jax.Array, None]:
+        k, pivot = step[0], step[1][..., None]
+        other = jnp.where(rows == pivot, k, rows)
+        return _take(order, jnp.where(rows == k, pivot, other), -1), None
+
+    steps = (steps, jnp.moveaxis(pivots.astype(rows.dtype), -1, 0))
+    return lax.scan(exchange, order, steps)[0].astype(jnp.int32)
 
 
 def _apply_reflections(
@@ -275,7 +380,7 @@ def _factor(x: jax.Array, size: int) -> tuple[jax.Array, jax.Array]:
     rows = _positions(m)
 
     def reflect(a: jax.Array, k: jax.Array) -> tuple[jax.Array, None]:
-        first, below, is_done, size, _ = _find_reflection(a, k)
+        first, below, is_done, size, _ = _find_reflection(_entry(a, k, -1), k)
         v = jnp.where(rows == k, (first - size)[..., None], below)
         factor = jnp.where(is_done, 0, 1 / (size * (first - size)))
         return _reflect(a, v, -factor), None
