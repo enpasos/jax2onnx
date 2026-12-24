@@ -48,6 +48,7 @@ from .ir_context import IRContext
 from .bfloat16_legalization import legalize_bfloat16_operators
 from .ir_versions import raise_ir_version_for_dtypes
 from .ir_optimizations import optimize_graph
+from .runtime_types import use_supported_types
 from .state_inputs import StateInputs
 from .function_scope import FunctionRegistry
 from . import lowering_dispatch as _lowering_dispatch
@@ -446,6 +447,7 @@ def _build_and_finalize_ir_model(
     # Not an optimization: a failure here must stop the export instead of
     # leaving a model that the target opset rejects.
     legalize_bfloat16_operators(ir_model)
+    use_supported_types(ir_model)
 
     try:
         _finalize_model_value_shapes(ir_model)

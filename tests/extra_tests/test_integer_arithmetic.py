@@ -1,0 +1,264 @@
+# tests/extra_tests/test_integer_arithmetic.py
+
+"""Exported integer arithmetic gives the results of JAX for every input."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+from jax import lax
+import numpy as np
+import onnx
+import onnxruntime as ort
+import pytest
+
+from jax2onnx import onnx_function, to_onnx
+
+SIGNED = ("int8", "int16", "int32", "int64")
+UNSIGNED = ("uint8", "uint16", "uint32", "uint64")
+DIVISIONS: dict[str, Callable[..., Any]] = {
+    "lax.div": lambda x, y: lax.div(x, y),
+    "lax.rem": lambda x, y: lax.rem(x, y),
+    "floor_divide": lambda x, y: jnp.floor_divide(x, y),
+    "remainder": lambda x, y: jnp.remainder(x, y),
+    "fmod": lambda x, y: jnp.fmod(x, y),
+    "divmod": lambda x, y: jnp.divmod(x, y),
+}
+
+
+@pytest.fixture(autouse=True)
+def _wide_types() -> Any:
+    with jax.enable_x64(True):
+        yield
+
+
+def _export(
+    function: Callable[..., Any], *arguments: Any, **options: Any
+) -> onnx.ModelProto:
+    model = to_onnx(function, arguments, **options)
+    onnx.checker.check_model(model, full_check=True)
+    return model
+
+
+def _run(model: onnx.ModelProto, *arguments: np.ndarray) -> Sequence[np.ndarray]:
+    session = ort.InferenceSession(
+        model.SerializeToString(), providers=["CPUExecutionProvider"]
+    )
+    names = [value.name for value in session.get_inputs()]
+    return session.run(None, dict(zip(names, arguments, strict=True)))
+
+
+def _assert_same_as_jax(
+    function: Callable[..., Any], model: onnx.ModelProto, *arguments: Any
+) -> None:
+    expected = jax.tree.leaves(function(*map(jnp.asarray, arguments)))
+    results = _run(model, *map(np.asarray, arguments))
+    for want, got in zip(expected, results, strict=True):
+        assert got.dtype == want.dtype
+        np.testing.assert_array_equal(got, want)
+
+
+def _edge_values(dtype: str) -> np.ndarray:
+    limits = np.iinfo(dtype)
+    values = {limits.min, limits.min + 1, 0, 1, 2, 7, limits.max - 1, limits.max}
+    if limits.min < 0:
+        values |= {-7, -2, -1}
+    return np.asarray(sorted(values), dtype)
+
+
+@pytest.mark.parametrize("dtype", [*SIGNED, *UNSIGNED])
+@pytest.mark.parametrize("name", DIVISIONS)
+def test_division_of_edge_values(name: str, dtype: str) -> None:
+    division = DIVISIONS[name]
+    values = _edge_values(dtype)
+    x, y = (grid.ravel() for grid in np.meshgrid(values, values))
+    _assert_same_as_jax(division, _export(division, x, y), x, y)
+
+
+@pytest.mark.parametrize("dtype", SIGNED)
+@pytest.mark.parametrize("name", DIVISIONS)
+def test_division_of_single_numbers(name: str, dtype: str) -> None:
+    """Without vector instructions, the processor traps on an overflow."""
+    division = DIVISIONS[name]
+    smallest = np.iinfo(dtype).min
+    model = _export(division, *2 * [np.zeros((), dtype)])
+    for x, y in ((smallest, -1), (smallest, 0), (7, 0), (0, 0), (-7, 2)):
+        _assert_same_as_jax(division, model, np.asarray(x, dtype), np.asarray(y, dtype))
+
+
+def _in_scan(x: jax.Array, y: jax.Array) -> Any:
+    return lax.scan(lambda x, y: (lax.div(x, y), lax.rem(x, y)), x, y)
+
+
+def _in_while(x: jax.Array, y: jax.Array) -> Any:
+    return lax.while_loop(
+        lambda state: state[0] < 2,
+        lambda state: (state[0] + 1, lax.div(state[1], y[0])),
+        (0, x),
+    )[1]
+
+
+def _in_cond(x: jax.Array, y: jax.Array) -> Any:
+    return lax.cond(y[0] < 1, lambda: lax.div(x, y[0]), lambda: lax.rem(x, y[1]))
+
+
+@onnx_function
+def _divide(x: jax.Array, y: jax.Array) -> jax.Array:
+    return jnp.stack([lax.div(x, y), lax.rem(x, y)])
+
+
+@pytest.mark.parametrize("dtype", ["int32", "int64"])
+@pytest.mark.parametrize(
+    "function",
+    [_in_scan, _in_while, _in_cond, lambda x, y: _divide(x, y[0])],
+    ids=["scan", "while", "cond", "function"],
+)
+def test_division_in_a_nested_graph(function: Callable[..., Any], dtype: str) -> None:
+    x = np.asarray(np.iinfo(dtype).min, dtype)
+    model = _export(function, x, np.zeros(2, dtype))
+    for divisors in ((-1, -1), (0, 3), (2, 0)):
+        _assert_same_as_jax(function, model, x, np.asarray(divisors, dtype))
+
+
+@pytest.mark.parametrize("divisor", [3, 1, -2])
+@pytest.mark.parametrize("dtype", ["int32", "int64"])
+def test_division_by_a_safe_constant_needs_one_node(dtype: str, divisor: int) -> None:
+    def divide(x: jax.Array) -> jax.Array:
+        return lax.div(x, jnp.asarray(divisor, dtype))
+
+    x = _edge_values(dtype)
+    model = _export(divide, x)
+    assert [node.op_type for node in model.graph.node] == ["Div"]
+    _assert_same_as_jax(divide, model, x)
+
+
+@pytest.mark.parametrize("divisor", [0, -1])
+@pytest.mark.parametrize("name", DIVISIONS)
+def test_division_by_an_unsafe_constant(name: str, divisor: int) -> None:
+    def divide(x: jax.Array) -> Any:
+        return DIVISIONS[name](x, jnp.asarray(divisor, x.dtype))
+
+    for x in _edge_values("int32"):
+        _assert_same_as_jax(divide, _export(divide, x), x)
+
+
+def test_division_of_a_constant() -> None:
+    def divide(y: jax.Array) -> Any:
+        return lax.div(jnp.int32(7), y), lax.div(jnp.int32(-(2**31)), y)
+
+    y = np.asarray(-1, np.int32)
+    model = _export(divide, y)
+    for value in (-1, 0, 2):
+        _assert_same_as_jax(divide, model, np.asarray(value, np.int32))
+
+
+@pytest.mark.parametrize("in_axes", [(0, 0), (0, None), (None, 0)])
+def test_batched_division(in_axes: tuple[int | None, int | None]) -> None:
+    divide = jax.vmap(DIVISIONS["divmod"], in_axes=in_axes)
+    values = np.asarray([-(2**31), -7, 0, 7], np.int32)
+    x, y = (values if axis == 0 else values[0] for axis in in_axes)
+    y = y if in_axes[1] is None else np.asarray([-1, 0, 2, -3], np.int32)
+    _assert_same_as_jax(divide, _export(divide, x, y), x, y)
+
+
+@pytest.mark.parametrize("dtype", [*SIGNED, *UNSIGNED, "bool"])
+@pytest.mark.parametrize(
+    "product",
+    [
+        lambda x: jnp.prod(x),
+        lambda x: jnp.prod(x, axis=1),
+        lambda x: jnp.prod(x, axis=(0, 1), keepdims=True),
+        lambda x: jnp.prod(x, axis=0, dtype=jnp.int16),
+    ],
+    ids=["all", "rows", "keepdims", "int16"],
+)
+def test_products_wrap_around(product: Callable[..., Any], dtype: str) -> None:
+    if dtype == "bool":
+        x = np.asarray([[True, False, True], [True, True, True]])
+    else:
+        limits = np.iinfo(dtype)
+        x = np.asarray(
+            [[limits.max, 2, 3], [limits.min, 5, 1], [limits.max // 3, 7, 11]], dtype
+        )
+    _assert_same_as_jax(product, _export(product, x), x)
+
+
+@pytest.mark.parametrize("size", [0, 1, 2, 7])
+@pytest.mark.parametrize("axes", [(), (0,), (1,), (0, 1)])
+def test_reduce_prod_of_any_size(size: int, axes: tuple[int, ...]) -> None:
+    def product(x: jax.Array) -> jax.Array:
+        return lax.reduce_prod(x, axes)
+
+    x = np.arange(3, 3 + 2 * size, dtype=np.int32).reshape(2, size) * 65537
+    _assert_same_as_jax(product, _export(product, x), x)
+
+
+def test_product_over_a_symbolic_size() -> None:
+    def product(x: jax.Array) -> jax.Array:
+        return jnp.prod(x, axis=0)
+
+    model = to_onnx(product, [jax.ShapeDtypeStruct(("B", 2), jnp.int32)])
+    for size in (0, 1, 5):
+        x = np.arange(1, 1 + 2 * size, dtype=np.int32).reshape(size, 2) * 65537
+        _assert_same_as_jax(product, model, x)
+
+
+@pytest.mark.parametrize("dtype", [*SIGNED, *UNSIGNED, "bool"])
+def test_selection_of_every_type(dtype: str) -> None:
+    values = np.asarray([True, False]) if dtype == "bool" else _edge_values(dtype)
+
+    def select(condition: jax.Array, x: jax.Array, y: jax.Array) -> Any:
+        return lax.select(condition, x, y), jnp.where(condition, x, y)
+
+    condition = np.arange(values.size) % 2 == 0
+    arguments = (condition, values, values[::-1].copy())
+    _assert_same_as_jax(select, _export(select, *arguments), *arguments)
+
+
+SMALL_OPERATIONS: dict[str, Callable[..., Any]] = {
+    "maximum": lambda x: lax.max(x, x[::-1]),
+    "minimum": lambda x: lax.min(x, x[::-1]),
+    "less": lambda x: lax.lt(x, x[::-1]),
+    "reduce_max": lambda x: lax.reduce_max(x, (0,)),
+    "reduce_min": lambda x: lax.reduce_min(x, (0,)),
+    "argmax": lambda x: jnp.argmax(x),
+    "argmin": lambda x: jnp.argmin(x),
+    "cumsum": lambda x: lax.cumsum(x),
+    "sort": lambda x: lax.sort(x),
+    "scatter_add": lambda x: x.at[jnp.array([0, 0, 1])].add(x[:3]),
+}
+
+
+@pytest.mark.parametrize("dtype", [*SIGNED, *UNSIGNED])
+@pytest.mark.parametrize("name", SMALL_OPERATIONS)
+def test_operations_of_every_integer_type(name: str, dtype: str) -> None:
+    if dtype == "uint64" and name in {
+        "reduce_max",
+        "reduce_min",
+        "argmax",
+        "argmin",
+        "sort",
+    }:
+        pytest.skip("ONNX Runtime has no kernel for uint64")
+    operation = SMALL_OPERATIONS[name]
+    x = np.random.default_rng(0).permutation(_edge_values(dtype))
+    _assert_same_as_jax(operation, _export(operation, x), x)
+
+
+@pytest.mark.parametrize(
+    "draw",
+    [
+        lambda key: jax.random.permutation(key, 10),
+        lambda key: jax.random.permutation(key, jnp.arange(12).reshape(6, 2)),
+        lambda key: jax.random.choice(key, 10, (4,), replace=False),
+    ],
+    ids=["range", "rows", "choice"],
+)
+def test_random_order(draw: Callable[..., Any]) -> None:
+    model = _export(draw, np.zeros(2, np.uint32), prng_mode="threefry")
+    for seed in range(3):
+        key = np.asarray(jax.random.key_data(jax.random.key(seed)))
+        _assert_same_as_jax(draw, model, key)

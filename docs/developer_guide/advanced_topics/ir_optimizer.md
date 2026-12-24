@@ -9,7 +9,7 @@ The optimizer runs as **Step 2** in the conversion pipeline (see [architecture.m
 1. Build raw IR (`to_onnx`)
 2. **`optimize_graph`** ← runs here
 3. Late attribute overrides
-4. bfloat16 operator legalization
+4. bfloat16 operator legalization, and work types for nodes without a kernel
 5. Finalize shapes
 6. Return from `conversion_api`
 7. Post-process (shape loosening, export prep)
@@ -22,10 +22,16 @@ This placement ensures:
   rounding step, not a redundant cast.
 - Shape finalization operates on an already-optimized graph.
 
-bfloat16 legalization (`converter/bfloat16_legalization.py`) is a separate,
-mandatory step and not part of the pass registry: a registry failure is logged
-and skipped by default, whereas a model that the target opset rejects must not
-be written. See [Model Finalization](../architecture.md#4-model-finalization).
+Legalization is mandatory and not part of the pass registry: a registry failure
+is logged and skipped by default, whereas a model that the target opset or the
+runtime rejects must not be written. Two modules share the work:
+
+- `converter/bfloat16_legalization.py` keeps bfloat16 inside the ONNX schemas.
+- `converter/runtime_types.py` runs an operator in a wider type where ONNX
+  Runtime has no kernel for its integer or boolean type, and for float16
+  scatter reductions.
+
+See [Model Finalization](../architecture.md#4-model-finalization).
 
 Optimizer failures are logged and skipped by default so ordinary exports can
 continue. Set `JAX2ONNX_STRICT_OPTIMIZER_FAILURES=1` when debugging or in CI to
