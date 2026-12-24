@@ -184,6 +184,13 @@ def _resolve_concrete_or_error() -> Callable[..., Any]:
 concrete_or_error: Callable[..., Any] = _resolve_concrete_or_error()
 
 
+def current_trace() -> object:
+    """The trace that records operations now; it has no public name."""
+    from jax._src import core as jax_core_src
+
+    return jax_core_src.trace_ctx.trace
+
+
 def _resolve_new_jaxpr_eqn() -> Callable[..., Any]:
     # JAX 0.11 removed ``jax.core.new_jaxpr_eqn``; ``jax.extend.core`` carries it.
     fn = getattr(jax_core_ext, "new_jaxpr_eqn", None)

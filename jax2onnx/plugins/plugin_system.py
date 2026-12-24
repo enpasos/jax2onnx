@@ -36,6 +36,11 @@ import jax.tree_util as jtu
 import numpy as np
 import onnx_ir as ir
 
+from jax2onnx.plugins._compile_time import (
+    PLUGIN_JIT_CONTEXT,
+    computes_now,
+    original_functions_at_compile_time,
+)
 from jax2onnx.plugins._optional_libraries import OPTIONAL_LIBRARIES, is_usable
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec, apply_patches
 from jax2onnx.plugins._function_keys import snapshot_static_value, static_value_key
@@ -76,9 +81,6 @@ from jax2onnx.converter.typing_support import (
 )
 
 logger: logging.Logger = logging.getLogger("jax2onnx.plugins.plugin_system")
-
-# Reuse one namespace across nested bindings and repeated exports.
-_PLUGIN_JIT_CONTEXT: Final = jax.make_user_context(default_value=False)
 
 ensure_batching_not_mapped_attr()
 
@@ -549,7 +551,7 @@ class PrimitiveLeafPlugin(PrimitivePlugin, PrimitiveLowering):
     @classmethod
     @contextmanager
     def plugin_binding(cls) -> Iterator[None]:
-        with _PLUGIN_JIT_CONTEXT(True):
+        with PLUGIN_JIT_CONTEXT(True):
             cls.ensure_abstract_eval_bound()
             with apply_patches(cls.binding_specs()):
                 yield
@@ -867,6 +869,8 @@ class FunctionPlugin(PrimitivePlugin):
 
             @functools.wraps(original_call)
             def wrapped(*args: Any, **kwargs: Any) -> Any:
+                if computes_now((args, kwargs)):
+                    return original_call(*args, **kwargs)
                 expects_self = is_class or (params and params[0] == "self")
                 if expects_self:
                     instance = args[0]
@@ -1574,7 +1578,7 @@ def apply_monkey_patches() -> Iterator[None]:
     count nested uses, then restore the original attribute on exit so user code
     stays pristine once conversion finishes.
     """
-    with _PLUGIN_JIT_CONTEXT(True):
+    with PLUGIN_JIT_CONTEXT(True), original_functions_at_compile_time():
         touched: list[tuple[Any, str]] = []
         try:
             for patch_fn, targets, attr in _iter_patch_specs():

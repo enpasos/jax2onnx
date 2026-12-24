@@ -788,8 +788,8 @@ class JnpEinsumPlugin(PrimitiveLeafPlugin):
 
 @JnpEinsumPlugin._PRIM.def_impl
 def _einsum_impl(
-    equation: str,
     *operands: ArrayLike,
+    equation: str,
     precision: Any | None = None,
     optimize: Any | None = None,
     preferred_element_type: Any | None = None,
@@ -820,8 +820,8 @@ def _einsum_jvp_impl(
     _dot_general: Any | None = None,
 ) -> jax.Array:
     return _einsum_impl(
-        equation,
         *operands,
+        equation=equation,
         precision=precision,
         optimize=optimize,
         preferred_element_type=preferred_element_type,

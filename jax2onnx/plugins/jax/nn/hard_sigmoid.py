@@ -26,6 +26,7 @@ from jax2onnx.plugins.plugin_system import (
 )
 
 
+_ORIGINAL: Final = jax.nn.hard_sigmoid
 _HARD_SIGMOID_PRIM: Final[Primitive] = Primitive("jax.nn.hard_sigmoid")
 _HARD_SIGMOID_PRIM.multiple_results = False
 
@@ -152,7 +153,7 @@ class HardSigmoidPlugin(PrimitiveLeafPlugin):
 
 @HardSigmoidPlugin._PRIM.def_impl
 def _hard_sigmoid_impl(x: ArrayLike) -> ArrayLike:
-    return jax.nn.hard_sigmoid(x)
+    return _ORIGINAL(x)
 
 
 register_unary_elementwise_batch_rule(HardSigmoidPlugin._PRIM)

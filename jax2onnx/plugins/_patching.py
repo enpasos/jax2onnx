@@ -14,6 +14,7 @@ import jax
 import numpy as np
 
 from jax2onnx.converter.faithfulness import UnfaithfulExportError
+from jax2onnx.plugins._compile_time import computes_now
 from jax2onnx.plugins._optional_libraries import is_usable
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -205,6 +206,8 @@ def _wrap_patch(
     @functools.wraps(original)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         nonlocal translator
+        if computes_now((args, kwargs)):
+            return original(*args, **kwargs)
         if translator is None:
             translator = _CallTranslator(original, patched)
         translated = translator.translate(args, kwargs)
