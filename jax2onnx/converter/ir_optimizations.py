@@ -37,7 +37,7 @@ from .optimizer_graph_utils import (
     _v_name,
 )
 from .conv_transpose_bias_folding import fold_conv_transpose_constant_bias
-from .known_shapes import store_known_shapes
+from .known_shapes import broadcast_in_operators, store_known_shapes
 from .sub_byte_loop_state import carry_sub_byte_loop_state_as_bytes
 from .value_metadata import complete_value_metadata
 from .dequantize_placement import (
@@ -2471,7 +2471,8 @@ _OPTIMIZER_PASSES: tuple[_OptimizerPass, ...] = (
         inline_dropout_training_mode_constants_ir,
     ),
     _graph_pass("complete_value_metadata", complete_value_metadata),
-    # The types that the previous pass added can show that more casts are redundant.
+    _graph_pass("broadcast_in_operators", broadcast_in_operators),
+    # The types that a previous pass added can show that more casts are redundant.
     _graph_pass("remove_redundant_casts_again", remove_redundant_casts_ir),
     _model_pass("remove_dead_nodes", remove_dead_nodes_ir),
     _graph_pass("remove_orphan_transposes", remove_orphan_transposes_ir),

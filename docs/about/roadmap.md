@@ -172,7 +172,8 @@ when it happens. It computes what JAX computes at that moment.
   `state.norm.mean`.
 * **Simpler graphs.** Unused nodes, needless casts and transposes are gone. Reading
   `x[:, positions]` is one `Gather` without a `Transpose`. With a symbolic batch
-  size, `x[-1]`, `x[1:]` and `reshape` no longer calculate sizes at run time. If the
+  size, `x[-1]`, `x[1:]` and `reshape` no longer calculate sizes at run time.
+  Elementwise operators broadcast their inputs without an `Expand`. If the
   predicate of `lax.cond` is known at export, the graph contains only that branch.
 * **Repeatable exports.** Exporting a model twice gives the same graph.
 * **Errors name the source line** of the operation that cannot be exported.

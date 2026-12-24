@@ -65,7 +65,9 @@ axes:
 - `jnp.linalg.inv`, `solve`, `slogdet`, `cholesky`, `qr`, `svd` and `eigh`
 - functions built on them, such as `jnp.linalg.pinv`, `lstsq`, `cond` and
   `matrix_rank`
-- `lu_factor`, `cho_factor` and `solve_triangular` of `jax.scipy.linalg`
+- `lu_factor`, `cho_factor`, `solve_triangular`, `hessenberg` and `expm` of
+  `jax.scipy.linalg`
+- `tridiagonal` and `tridiagonal_solve` of `jax.lax.linalg`
 
 Batch sizes can be symbolic. The size of the matrix itself can be symbolic only for
 `cholesky` and `solve_triangular`. The others raise `NotImplementedError`. The model
@@ -75,8 +77,9 @@ works on the matrix in a `Loop`, so the number of nodes does not depend on the s
 | --- | --- |
 | `jnp.linalg.svd`, `eigh` | Singular vectors and eigenvectors can have the opposite sign to those of JAX. For equal singular values or eigenvalues, any basis of the same space is possible. The values and products such as `u @ jnp.diag(s) @ vt` agree with JAX. |
 | `jnp.linalg.eig` | Exports 1 × 1 matrices, and the eigenvalues alone for 2 × 2 |
+| `jax.scipy.linalg.schur` | Exports 1 × 1 matrices only. `sqrtm`, `funm` and `solve_sylvester` need it. |
 | `jax.scipy.linalg.qr` | `pivoting=True` raises `NotImplementedError` |
-| `qr`, `svd`, `eigh` and functions built on them | Complex matrices raise `NotImplementedError`. The others accept them. |
+| `qr`, `svd`, `eigh`, `hessenberg`, `tridiagonal`, `tridiagonal_solve` and functions built on them | Complex matrices raise `NotImplementedError`. The others accept them. |
 
 ## Inference Behavior
 

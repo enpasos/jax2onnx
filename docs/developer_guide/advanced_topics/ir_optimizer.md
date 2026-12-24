@@ -68,11 +68,12 @@ Current order:
 17. `rewrite_mul_rsqrt_as_div`
 18. `inline_dropout_training_mode_constants`
 19. `complete_value_metadata`
-20. `remove_redundant_casts_again`
-21. `remove_dead_nodes`
-22. `remove_orphan_transposes`
-23. `prune_unused_graph_inputs`
-24. `separate_nested_value_names`
+20. `broadcast_in_operators`
+21. `remove_redundant_casts_again`
+22. `remove_dead_nodes`
+23. `remove_orphan_transposes`
+24. `prune_unused_graph_inputs`
+25. `separate_nested_value_names`
 
 `prune_unused_graph_inputs` runs on the main graph only: the inputs of an ONNX
 Function are its signature. The model passes (`name_fix`, CSE, constant lifting
@@ -201,7 +202,8 @@ belongs to the [canonical plugin example](../plugin_system.md#primitive-plugins)
 | `rewrite_mul_rsqrt_as_div` | graph + functions | Rewrite multiplication by reciprocal square root into direct division where the producer chain is exact. |
 | `inline_dropout_training_mode_constants` | graph + functions | Omit a Dropout `training_mode` computed as `Not(True)`; ONNX treats the missing input as False. Dynamic flags and direct constants stay unchanged. |
 | `complete_value_metadata` | graph + functions + nested graphs | Give the results of common operators the type and the shape that a lowering left out. Known types and shapes come from JAX and are never replaced. |
-| `remove_redundant_casts_again` | graph + functions | Repeat the cast cleanup, because the added types can show that more casts do nothing. |
+| `broadcast_in_operators` | graph + functions + nested graphs | Pass an array to an elementwise operator as it is before an `Expand`, if the operator broadcasts it to the same shape. |
+| `remove_redundant_casts_again` | graph + functions | Repeat the cast cleanup, because the types that `complete_value_metadata` adds can show that more casts do nothing. |
 | `remove_dead_nodes` | model | Remove nodes that are unreachable from graph outputs, and initializers that nothing reads, in `Loop`, `Scan` and `If` bodies too. |
 | `remove_orphan_transposes` | graph + functions | Remove layout transposes whose outputs no longer feed live consumers. |
 | `prune_unused_graph_inputs` | graph only | Remove unused top-level graph inputs while preserving ONNX Function signatures. |
@@ -415,6 +417,20 @@ model calculates from the sizes of its inputs.
 A constant replaces the target. It uses 0 or -1 for the symbolic sizes of a `Reshape`,
 and 1 for those of an `Expand`. A target never combines 0 and -1, because ONNX Runtime
 could then not reshape an empty batch.
+
+---
+
+## Broadcasting in Operators
+
+**Pattern**
+`Expand → elementwise operator`, for example `Expand → Where`.
+
+**Condition**
+The shapes are known, and the operator returns the same shape if it gets the array
+from before the `Expand`.
+
+**Effect**
+The operator reads that array. The `Expand` is unused and copies nothing.
 
 ---
 

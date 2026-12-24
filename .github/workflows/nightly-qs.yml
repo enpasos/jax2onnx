@@ -72,7 +72,7 @@ jobs:
       # Outside of the checkout, Python can only import the installed package.
       working-directory: ${{ runner.temp }}
       run: |
-        venv/bin/python -m jax2onnx.validation --opset 18 --opset 23 \
+        venv/bin/python -m jax2onnx.validation --opset 18 --opset 23 --opset 26 \
           --markdown validation.md
         cat validation.md >> "$GITHUB_STEP_SUMMARY"
 

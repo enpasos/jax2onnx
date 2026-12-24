@@ -22,7 +22,13 @@ import jax
 import numpy as np
 from jax.dtypes import float0
 
-from jax2onnx._compat.jax import NOT_MAPPED, Primitive, ad, batching
+from jax2onnx._compat.jax import (
+    NOT_MAPPED,
+    Primitive,
+    ad,
+    batching,
+    batching_rule,
+)
 from jax2onnx.plugins._patching import inside_a_patch
 
 
@@ -105,8 +111,9 @@ def derive_missing_rules(primitives: Iterable[Primitive]) -> None:
             ad.primitive_jvps[primitive] = _derivative_rule(primitive)
         if primitive not in ad.primitive_transposes:
             ad.primitive_transposes[primitive] = _transpose_rule(primitive)
-        batchers = batching.fancy_primitive_batchers
-        batchers[primitive] = _batching_rule(primitive, batchers.get(primitive))
+        batching.fancy_primitive_batchers[primitive] = _batching_rule(
+            primitive, batching_rule(primitive)
+        )
 
 
 def _decline_direct_calls(primitive: Primitive) -> None:

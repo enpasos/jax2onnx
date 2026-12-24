@@ -49,6 +49,17 @@ _BROADCASTING: Final[frozenset[str]] = frozenset(
         "Sum",
     }
 )
+BROADCASTING_OPERATORS: Final[frozenset[str]] = _BROADCASTING | {
+    "And",
+    "Equal",
+    "Greater",
+    "GreaterOrEqual",
+    "Less",
+    "LessOrEqual",
+    "Or",
+    "Where",
+    "Xor",
+}
 # The first result has the type and the shape of the first operand.
 _SHAPE_PRESERVING: Final[frozenset[str]] = frozenset(
     {

@@ -69,6 +69,31 @@ def test_symbolic_axis(name: str) -> None:
             np.testing.assert_array_equal(actual, function(jnp.asarray(x)))
 
 
+def test_operators_broadcast_without_a_copy() -> None:
+    def replace(x: jax.Array, row: jax.Array) -> jax.Array:
+        fallback = jnp.broadcast_to(row, x.shape)
+        return lax.select(x > 0, x, fallback) + lax.full_like(x, 2)
+
+    model = to_onnx(replace, [("B", 4), (4,)])
+    assert _operators(model) == ["Greater", "Where", "Add"]
+    x = np.random.default_rng(0).normal(size=(3, 4)).astype(np.float32)
+    row = np.arange(4, dtype=np.float32)
+    (actual,) = run_onnx(model, [x, row])
+    np.testing.assert_array_equal(actual, replace(x, row))
+
+
+def test_a_copy_stays_if_it_decides_the_shape() -> None:
+    def repeat(x: jax.Array, row: jax.Array) -> jax.Array:
+        return jnp.broadcast_to(row, (x.shape[0], 4)) + 1
+
+    model = to_onnx(repeat, [("B", 4), (4,)])
+    assert "Expand" in _operators(model)
+    row = np.arange(4, dtype=np.float32)
+    for size in (1, 3):
+        (actual,) = run_onnx(model, [np.zeros((size, 4), np.float32), row])
+        assert actual.shape == (size, 4)
+
+
 def test_several_symbolic_axes() -> None:
     def split_heads(x: jax.Array) -> jax.Array:
         batch, length, features = x.shape

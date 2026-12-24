@@ -1,11 +1,14 @@
 # jax2onnx/converter/known_shapes.py
 
-"""Store the target of a ``Reshape`` or ``Expand`` as a constant.
+"""Calculate no shape and copy no array that the model does not need.
 
 A lowering reads the size of a symbolic axis from an input and joins it with the
 other sizes. ONNX has shorter forms: ``Reshape`` copies the size of an input axis
 for 0 and calculates one size for -1, and ``Expand`` keeps the size of an axis for
 1. The nodes that read the sizes are then unused.
+
+Elementwise operators broadcast their inputs, so an ``Expand`` before them often has
+no effect other than a copy.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ from typing import TypeAlias
 import numpy as np
 import onnx_ir as ir
 
+from .value_metadata import BROADCASTING_OPERATORS, broadcast_dimensions
 from .work_types import FreshNames, STANDARD_DOMAINS, model_graphs
 
 # The number or the name of each size, or None for a size without a name.
@@ -103,3 +107,45 @@ def store_known_shapes(model: ir.Model) -> None:
             node.replace_input_with(1, shape)
             # The sizes of zero now stand for sizes of the input.
             node.attributes.pop("allowzero", None)
+
+
+def _before_expand(value: ir.Value | None) -> ir.Value | None:
+    """The array that an ``Expand`` repeats, without axes of size 1 in front."""
+    expand = value.producer() if value is not None else None
+    if expand is None or expand.domain != "" or expand.op_type != "Expand":
+        return None
+    source = expand.inputs[0]
+    layout = source.producer() if source is not None else None
+    if (
+        layout is not None
+        and layout.domain == ""
+        and layout.op_type in {"Reshape", "Unsqueeze"}
+    ):
+        before, after = _sizes(layout.inputs[0]), _sizes(source)
+        if (
+            before is not None
+            and after is not None
+            and None not in after
+            and after == [1] * (len(after) - len(before)) + before
+        ):
+            return layout.inputs[0]
+    return source
+
+
+def broadcast_in_operators(graph: ir.Graph) -> None:
+    """Pass arrays to elementwise operators as they are before an ``Expand``."""
+    for node in graph.all_nodes():
+        if node.domain != "" or node.op_type not in BROADCASTING_OPERATORS:
+            continue
+        result = _sizes(node.outputs[0])
+        if result is None or None in result:
+            continue
+        for index, value in enumerate(node.inputs):
+            source = _before_expand(value)
+            if source is None:
+                continue
+            shapes = [other.shape for other in node.inputs if other is not None]
+            shapes[index] = source.shape
+            sizes = broadcast_dimensions(shapes)
+            if sizes is not None and ir.Shape(sizes) == node.outputs[0].shape:
+                node.replace_input_with(index, source)

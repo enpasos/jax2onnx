@@ -174,10 +174,6 @@ def _abstract_eval_via_orig(
             "doc": "https://onnx.ai/onnx/operators/onnx__Reshape.html",
         },
         {
-            "component": "Expand",
-            "doc": "https://onnx.ai/onnx/operators/onnx__Expand.html",
-        },
-        {
             "component": "ReduceProd",
             "doc": "https://onnx.ai/onnx/operators/onnx__ReduceProd.html",
         },
@@ -203,7 +199,9 @@ def _abstract_eval_via_orig(
             "expected_output_dtypes": [np.float32],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
-                ["IsNaN:2x3", "Where:2x3", "Expand:2x3x3", "ReduceProd:2x3"],
+                [
+                    "IsNaN:2x3 -> Where:2x3 -> Reshape:2x1x3 -> Where:2x3x3 -> ReduceProd:2x3"
+                ],
                 no_unused_inputs=True,
             ),
         },
@@ -220,7 +218,7 @@ def _abstract_eval_via_orig(
             "expected_output_dtypes": [np.float32],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
-                ["Reshape:6", "IsNaN:6", "Expand:6x6", "ReduceProd:6"],
+                ["Reshape:6 -> IsNaN:6 -> Where:6 -> Where:6x6 -> ReduceProd:6"],
                 no_unused_inputs=True,
             ),
         },
@@ -237,7 +235,7 @@ def _abstract_eval_via_orig(
             "expected_output_dtypes": [np.float32],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
-                ["Cast:2x3", "Expand:2x2x3", "ReduceProd:2x3"],
+                ["Cast:2x3 -> Where:2x2x3 -> ReduceProd:2x3"],
                 no_unused_inputs=True,
             ),
         },

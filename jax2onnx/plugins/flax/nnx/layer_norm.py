@@ -23,7 +23,7 @@ from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 # Cast helper that inserts a Cast only when needed; no-op if dtypes already match
 from jax2onnx.plugins._utils import cast_param_like
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
-from jax2onnx.plugins.flax._axes import normalized_axes
+from jax2onnx.plugins.flax._axes import as_vector, normalized_axes
 from jax2onnx.plugins._ir_shapes import (
     _dim_label_from_value_or_aval,
     _stamp_type_and_shape,
@@ -599,8 +599,8 @@ class LayerNormPlugin(PrimitiveLeafPlugin):
                 bias = jnp.zeros(features, x.dtype)
             result = LAYER_NORM_PRIM.bind(
                 jnp.reshape(x, (*x.shape[:axis0], -1)),
-                jnp.reshape(scale, -1),
-                jnp.reshape(bias, -1),
+                as_vector(scale),
+                as_vector(bias),
                 epsilon=float(self.epsilon),
                 axis=axis0,
                 use_fast_variance=self.use_fast_variance,

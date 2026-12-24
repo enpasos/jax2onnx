@@ -10,6 +10,7 @@ from flax import linen as nn
 import onnx_ir as ir
 
 from jax2onnx._compat.jax import JaxprEqn, Primitive, ShapedArray
+from jax2onnx.plugins.flax._axes import as_vector
 from jax2onnx.plugins.flax.linen.group_norm import _stage_linen_norm_operands
 from jax2onnx.plugins.flax.test_utils import linen_to_nnx
 from jax2onnx.plugins.plugin_system import (
@@ -457,8 +458,8 @@ class LayerNormPlugin(PrimitiveLeafPlugin):
             # ONNX scales the same axes that it normalizes: here, the last one.
             result = prim.bind(
                 jnp.reshape(jnp.asarray(x, dtype), (*x.shape[:axis0], -1)),
-                jnp.reshape(jnp.asarray(wide_scale, dtype), -1),
-                jnp.reshape(jnp.asarray(wide_bias, dtype), -1),
+                as_vector(jnp.asarray(wide_scale, dtype)),
+                as_vector(jnp.asarray(wide_bias, dtype)),
                 epsilon=float(self.epsilon),
                 axis=axis0,
             )
