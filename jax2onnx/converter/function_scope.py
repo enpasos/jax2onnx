@@ -1,20 +1,21 @@
 # jax2onnx/converter/function_scope.py
 
 from __future__ import annotations
-from collections.abc import Sequence
+from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 import onnx_ir as ir
 
+from .interface_names import name_interface
 from .typing_support import ConverterContext
 
 
 @dataclass(frozen=True)
 class FunctionKey:
     qualified_name: str  # e.g. "pkg.module.SuperBlock"
-    input_sig: tuple[tuple[tuple[object, ...], str, bool], ...]
-    capture_sig: tuple[object, ...]  # instance/config hash or tuple of static fields
-    trace_context: tuple[bool, str | None, str, str] | tuple[()] = ()
+    owner: int | None  # identity of the called object; None shares equal functions
+    body: Hashable  # the recorded operations and constants
+    trace_context: Hashable
 
 
 class FunctionRegistry:
@@ -79,8 +80,13 @@ class FunctionScope:
                     self.ctx.record_symbolic_dim_origin(dim, fin, axis)
         return formals
 
-    def end(self, outputs: list[ir.Value]) -> ir.Function:
-        """Seal the body and return its final, independently owned IR function."""
+    def end(
+        self, outputs: list[ir.Value], names: Sequence[str] | None = None
+    ) -> ir.Function:
+        """Seal the body and return its final, independently owned IR function.
+
+        With ``names`` for its results, every output has a value of its own.
+        """
         if self._state == "sealed":
             raise RuntimeError("FunctionScope already sealed.")
         if self._state != "building":
@@ -89,6 +95,10 @@ class FunctionScope:
         self.ctx.builder.outputs.extend(outputs)
         body_graph = self.ctx.builder.graph.clone(allow_outer_scope_values=True)
         body_graph.name = self.name
+        if names is not None:
+            name_interface(
+                body_graph, input_names=None, output_names=names, outputs_given=False
+            )
         body_opset = int(self.ctx.builder.opset)
         fn_domain = (self.domain or "").strip()
         if fn_domain:

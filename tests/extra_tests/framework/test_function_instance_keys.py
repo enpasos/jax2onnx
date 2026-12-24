@@ -1,10 +1,8 @@
 # tests/extra_tests/framework/test_function_instance_keys.py
 
-"""An ``@onnx_function`` instance keeps a key of its own for its whole life.
+"""A new ``@onnx_function`` instance never receives the function of an old one.
 
-JAX caches abstract evaluation by primitive, input types and parameters. The
-key of the instance is such a parameter, so a key that a later instance could
-receive would hand that instance the output type of the earlier one.
+An instance can have the address of an earlier one that no longer exists.
 """
 
 import gc
@@ -16,29 +14,7 @@ import numpy as np
 import pytest
 
 from jax2onnx import to_onnx
-from jax2onnx.plugins.plugin_system import INSTANCE_MAP2, _instance_key, onnx_function
-
-
-class _Probe:
-    pass
-
-
-def test_instance_key_is_stable_and_never_given_to_another_object():
-    keys = set()
-    addresses = set()
-    address_reused = False
-    for _ in range(1000):
-        probe = _Probe()
-        key = _instance_key(probe)
-        assert _instance_key(probe) == key
-        assert INSTANCE_MAP2[key] is probe
-        assert key not in keys
-        keys.add(key)
-        address_reused = address_reused or id(probe) in addresses
-        addresses.add(id(probe))
-        del probe
-    if not address_reused:
-        pytest.skip("the interpreter reused no address, so the case did not occur")
+from jax2onnx.plugins.plugin_system import onnx_function
 
 
 def test_output_type_follows_the_instance_at_a_reused_address():

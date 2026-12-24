@@ -1,6 +1,6 @@
 # jax2onnx/plugins/jax/lax/dynamic_slice.py
 
-from typing import Any, Dict, cast
+from typing import Any, Dict
 
 import jax
 import numpy as np
@@ -26,7 +26,7 @@ from jax2onnx.plugins.plugin_system import (
 from jax2onnx.plugins.jax.lax._index_utils import (
     _const_i64,
     _cast_to_i64,
-    _infer_rank,
+    _shape_of,
 )
 
 
@@ -131,18 +131,11 @@ class DynamicSlicePlugin(PrimitiveLeafPlugin):
         origin_getter = getattr(ctx, "get_symbolic_dim_origin", None)
         shape_cache: Dict[ir.Value, ir.Value] = {}
 
-        def _shape_vec_for(src: ir.Value, axis: int) -> ir.Value:
+        def _shape_vec_for(src: ir.Value) -> ir.Value:
             shape_val = shape_cache.get(src)
             if shape_val is not None:
                 return shape_val
-            rank = _infer_rank(src, axis)
-            shape_val = cast(
-                ir.Value,
-                ctx.builder.Shape(src, _outputs=[ctx.fresh_name("dyn_slice_shape")]),
-            )
-            shape_val.type = ir.TensorType(ir.DataType.INT64)
-            _stamp_type_and_shape(shape_val, (rank,))
-            _ensure_value_metadata(ctx, shape_val)
+            shape_val = _shape_of(ctx, src, "dyn_slice_shape")
             shape_cache[src] = shape_val
             return shape_val
 
@@ -157,7 +150,7 @@ class DynamicSlicePlugin(PrimitiveLeafPlugin):
                     f"Symbolic dimension '{dim_expr}' has no registered origin"
                 )
             axis = int(origin.axis)
-            shape_vec = _shape_vec_for(origin.value, axis)
+            shape_vec = _shape_vec_for(origin.value)
             gather_idx = _const_i64(ctx, [axis], f"dyn_slice_size_axis_{idx}")
             gathered: ir.Value = ctx.builder.Gather(
                 shape_vec,
@@ -274,9 +267,7 @@ class DynamicSlicePlugin(PrimitiveLeafPlugin):
             upper = (
                 _const_i64(ctx, limits, "dyn_slice_limits")
                 if all(limit is not None for limit in limits)
-                else _vector(
-                    "Sub", _shape_vec_for(operand_val, rank - 1), slice_sizes_val
-                )
+                else _vector("Sub", _shape_vec_for(operand_val), slice_sizes_val)
             )
             lower = _const_i64(ctx, [0] * rank, "dyn_slice_zeros")
             starts_concat = _vector("Min", _vector("Max", requested, lower), upper)

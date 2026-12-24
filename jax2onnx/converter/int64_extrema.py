@@ -21,6 +21,7 @@ import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
 
+from .value_metadata import broadcast_dimensions
 from .work_types import (
     STANDARD_DOMAINS,
     FreshNames,
@@ -72,6 +73,19 @@ def _type_range(dtype: ir.DataType) -> _Range | None:
     return _Range(int(limits.min), int(limits.max))
 
 
+def _within_type(found: _Range, dtype: ir.DataType | None) -> _Range:
+    """Numbers outside the type of a result wrap around and can become any other."""
+    limits = None if dtype is None else _type_range(dtype)
+    if limits is None or (limits.low <= found.low and found.high <= limits.high):
+        return found
+    return limits
+
+
+def _common_shape(values: Sequence[ir.Value | None]) -> ir.Shape | None:
+    dimensions = broadcast_dimensions([v.shape for v in values if v is not None])
+    return None if dimensions is None else ir.Shape(dimensions)
+
+
 class _Rewriter:
     def __init__(self, model: ir.Model) -> None:
         self._names: FreshNames = FreshNames(model)
@@ -88,7 +102,7 @@ class _Rewriter:
         found = self._result_range(node)
         if found is not None:
             for output in node.outputs:
-                self._ranges[output] = found
+                self._ranges[output] = _within_type(found, output.dtype)
         elif node.op_type == "TopK":
             self._ranges[node.outputs[1]] = _SIZE
         if node.op_type in {"Max", "Min", "Clip", "ReduceMax", "ReduceMin"}:
@@ -212,10 +226,13 @@ class _Rewriter:
         for extremum, limit in steps:
             current = choice[0]
             if len(choice) > 1:
-                current = self._add(node, "Where", choice, ir.DataType.INT64, None)
+                current = self._add(
+                    node, "Where", choice, ir.DataType.INT64, _common_shape(choice)
+                )
             comparison = "Less" if extremum == "Max" else "Greater"
+            pair = [current, limit]
             is_replaced = self._add(
-                node, comparison, [current, limit], ir.DataType.BOOL, None
+                node, comparison, pair, ir.DataType.BOOL, _common_shape(pair)
             )
             choice = [is_replaced, limit, current]
         self._become(node, "Where" if steps else "Identity", choice)

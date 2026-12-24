@@ -6,6 +6,7 @@ import importlib
 from pathlib import Path
 import sys
 from types import SimpleNamespace
+from collections.abc import Callable
 from typing import Any
 
 from flax import nnx
@@ -26,14 +27,7 @@ from jax2onnx.converter.optimizer_graph_utils import (
 from jax2onnx.converter.output_binding import _value_is_graph_connected
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins.plugin_system import (
-    INSTANCE_MAP2,
-    _instance_key,
-    PLUGIN_REGISTRY,
-    FunctionPlugin,
-    _IN_FUNCTION_BUILD,
-    _ONNX_FN_HITS,
     _import_tree,
-    _pack_function_arguments,
     apply_monkey_patches,
     import_all_plugins,
     onnx_function,
@@ -244,119 +238,28 @@ def test_plugin_discovery_imports_every_plugin_module() -> None:
     assert not missing, missing
 
 
-def test_contextvar_defaults_are_immutable_frozensets() -> None:
-    assert isinstance(_ONNX_FN_HITS.get(), frozenset)
-    assert isinstance(_IN_FUNCTION_BUILD.get(), frozenset)
-
-
-def test_function_plugin_resolves_bound_method_per_instance_key() -> None:
+@pytest.mark.parametrize("transform", [lambda f: f, jax.vmap])
+def test_calls_of_two_instances_stay_apart(transform: Callable[..., Any]) -> None:
     @onnx_function
     class TinyScaleBlock(nnx.Module):
-        def __init__(self, factor: float):
-            self.factor = factor
+        def __init__(self, factor: float, width: int):
+            self.factor, self.width = factor, width
 
         def __call__(self, x):
-            return x * self.factor
+            return x[: self.width] * self.factor
 
-    block_a = TinyScaleBlock(2.0)
-    block_b = TinyScaleBlock(5.0)
-
-    with apply_monkey_patches():
-        y_a = block_a(jnp.asarray([1.0, 3.0], dtype=jnp.float32))
-        y_b = block_b(jnp.asarray([1.0, 3.0], dtype=jnp.float32))
-        np.testing.assert_allclose(np.asarray(y_a), np.asarray([2.0, 6.0]))
-        np.testing.assert_allclose(np.asarray(y_b), np.asarray([5.0, 15.0]))
-
-        plugin = next(
-            p
-            for p in PLUGIN_REGISTRY.values()
-            if isinstance(p, FunctionPlugin) and p.target is TinyScaleBlock
-        )
-        key_a = next(k for k, inst in INSTANCE_MAP2.items() if inst is block_a)
-        key_b = next(k for k, inst in INSTANCE_MAP2.items() if inst is block_b)
-        fn_a = plugin._resolve_orig_fn(key_a)
-        fn_b = plugin._resolve_orig_fn(key_b)
-        assert getattr(fn_a, "__self__", None) is block_a
-        assert getattr(fn_b, "__self__", None) is block_b
-
-
-def test_function_plugin_abstract_eval_uses_requested_instance() -> None:
-    @onnx_function
-    class TinySliceBlock(nnx.Module):
-        def __init__(self, width: int) -> None:
-            self.width = width
-
-        def __call__(self, x: jax.Array) -> jax.Array:
-            return x[: self.width]
-
-    block_a = TinySliceBlock(1)
-    block_b = TinySliceBlock(3)
-    sample = jnp.arange(4, dtype=jnp.float32)
+    block_a, block_b = TinyScaleBlock(2.0, 1), TinyScaleBlock(5.0, 3)
+    sample = np.arange(12, dtype=np.float32).reshape(3, 4)
+    expected_a, expected_b = block_a(sample), block_b(sample)
+    if transform is jax.vmap:
+        expected_a, expected_b = sample[:, :1] * 2.0, sample[:, :3] * 5.0
 
     with apply_monkey_patches():
-        block_a(sample)
-        block_b(sample)
-        plugin = next(
-            p
-            for p in PLUGIN_REGISTRY.values()
-            if isinstance(p, FunctionPlugin) and p.target is TinySliceBlock
-        )
-        spec = jax.ShapeDtypeStruct(sample.shape, sample.dtype)
-        _, trace_params = _pack_function_arguments((), {})
-        # The plugin was last called on block_b. Tracing a previously captured
-        # call for block_a must still infer block_a's output shape.
-        shape_a = jax.eval_shape(
-            lambda x: plugin.primitive.bind(
-                x, instance_key=_instance_key(block_a), **trace_params
-            ),
-            spec,
-        )
-        shape_b = jax.eval_shape(
-            lambda x: plugin.primitive.bind(
-                x, instance_key=_instance_key(block_b), **trace_params
-            ),
-            spec,
+        computed = transform(block_a)(sample), transform(block_b)(sample)
+        shapes = jax.eval_shape(
+            lambda x: (transform(block_a)(x), transform(block_b)(x)), sample
         )
 
-    assert shape_a.shape == (1,)
-    assert shape_b.shape == (3,)
-    assert shape_a.dtype == shape_b.dtype == np.dtype(np.float32)
-
-
-def test_function_plugin_batching_uses_requested_instance() -> None:
-    @onnx_function
-    class TinyBatchScaleBlock(nnx.Module):
-        def __init__(self, factor: float) -> None:
-            self.factor = factor
-
-        def __call__(self, x: jax.Array) -> jax.Array:
-            return x * self.factor
-
-    block_a = TinyBatchScaleBlock(2.0)
-    block_b = TinyBatchScaleBlock(5.0)
-    sample = jnp.asarray([[1.0, 3.0], [2.0, 4.0]], dtype=jnp.float32)
-
-    with apply_monkey_patches():
-        block_a(sample[0])
-        block_b(sample[0])
-        plugin = next(
-            p
-            for p in PLUGIN_REGISTRY.values()
-            if isinstance(p, FunctionPlugin) and p.target is TinyBatchScaleBlock
-        )
-        # Batch an earlier call after another instance updated the plugin's
-        # most recent callable. Each captured key must keep its own weights.
-        _, trace_params = _pack_function_arguments((), {})
-        batched_a = jax.vmap(
-            lambda x: plugin.primitive.bind(
-                x, instance_key=_instance_key(block_a), **trace_params
-            )
-        )(sample)
-        batched_b = jax.vmap(
-            lambda x: plugin.primitive.bind(
-                x, instance_key=_instance_key(block_b), **trace_params
-            )
-        )(sample)
-
-    np.testing.assert_allclose(np.asarray(batched_a), np.asarray(sample) * 2.0)
-    np.testing.assert_allclose(np.asarray(batched_b), np.asarray(sample) * 5.0)
+    np.testing.assert_array_equal(computed[0], expected_a)
+    np.testing.assert_array_equal(computed[1], expected_b)
+    assert [value.shape for value in shapes] == [expected_a.shape, expected_b.shape]

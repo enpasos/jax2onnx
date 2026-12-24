@@ -290,7 +290,7 @@ class GroupNormPlugin(_group_norm.GroupNormLowering):
             return orig_fn(self, x, mask=mask)
 
         def patched(self: Any, x: Any, *, mask: Any | None = None) -> Any:
-            if mask is not None:
+            if mask is not None or x.ndim < 2:
                 return call_orig(self, x, mask=mask)
             if getattr(self, "axis_name", None) is not None:
                 return call_orig(self, x, mask=mask)

@@ -13,8 +13,9 @@ from typing import Any, Callable, Final, Iterator, Tuple, Union
 import jax
 import numpy as np
 
+from jax2onnx._compat.jax import as_weakly_typed
 from jax2onnx.converter.faithfulness import UnfaithfulExportError
-from jax2onnx.plugins._compile_time import computes_now
+from jax2onnx.plugins._compile_time import computes_now, original_results
 from jax2onnx.plugins._optional_libraries import is_usable
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -191,15 +192,64 @@ def _is_complex(value: Any) -> bool:
     return isinstance(dtype, np.dtype) and dtype.kind == "c"
 
 
+def _needs_a_dtype_check(arguments: Any) -> bool:
+    """Whether numbers or weakly typed arrays can decide the dtype of a result."""
+    leaves = jax.tree.leaves(arguments)
+    if any(inspect.isroutine(leaf) for leaf in leaves):
+        # Functions of the user run once, because they can have side effects.
+        return False
+    numbers = strong = False
+    for leaf in leaves:
+        if getattr(leaf, "weak_type", False):
+            return True
+        dtype = getattr(leaf, "dtype", None)
+        if isinstance(dtype, np.dtype) and hasattr(leaf, "shape"):
+            strong |= dtype != np.bool_
+        numbers |= isinstance(leaf, (int, float)) and not isinstance(leaf, bool)
+    return numbers and not strong
+
+
+def _with_original_dtypes(
+    original: Callable[..., Any],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    result: Any,
+) -> Any:
+    """Give ``result`` the weak types that the original function returns.
+
+    ``x * jnp.full((2,), 2.0)`` has the dtype of ``x`` because the dtype of the
+    second factor is weak. The primitives of the plugins return strong dtypes.
+    A patch that returns another dtype declines the call.
+    """
+    leaves, structure = jax.tree.flatten(result)
+    if not leaves or not all(isinstance(leaf, jax.Array) for leaf in leaves):
+        return result
+    expected = original_results(lambda: original(*args, **kwargs))
+    if jax.tree.structure(expected) != structure:
+        return result
+    matched = []
+    for leaf, theirs in zip(leaves, jax.tree.leaves(expected)):
+        if leaf.dtype != theirs.dtype:
+            raise NotImplementedError(
+                f"the patch returns {leaf.dtype}, but JAX returns {theirs.dtype}"
+            )
+        weak = theirs.weak_type and not leaf.weak_type
+        matched.append(as_weakly_typed(leaf) if weak else leaf)
+    return jax.tree.unflatten(structure, matched)
+
+
 def _wrap_patch(
     original: Callable[..., Any],
     patched: Callable[..., Any],
     scope: Callable[[Any], Any] | None = None,
+    check_dtypes: bool = True,
 ) -> Callable[..., Any]:
     """Give ``patched`` the calling convention and attributes of ``original``.
 
     ``patched`` may raise ``NotImplementedError`` for a call it cannot lower.
     ``scope`` returns the name scope of a call for its first argument.
+    ``check_dtypes`` compares results that may be weakly typed with ``original``,
+    which must then have no side effects.
     """
     translator: _CallTranslator | None = None
 
@@ -217,7 +267,10 @@ def _wrap_patch(
         ):
             try:
                 with nullcontext() if scope is None else scope(args[0]):
-                    return patched(*translated[0], **translated[1])
+                    result = patched(*translated[0], **translated[1])
+                if check_dtypes and _needs_a_dtype_check((args, kwargs)):
+                    result = _with_original_dtypes(original, args, kwargs, result)
+                return result
             except UnfaithfulExportError:
                 raise
             except NotImplementedError as refusal:
@@ -256,7 +309,10 @@ def apply_patches(specs: list[PatchSpec]) -> Iterator[None]:
                 ):
                     is_call = s.attr == "__call__" and _is_linen_module(tgt)
                     new_val = _wrap_patch(
-                        orig, new_val, _linen_scope if is_call else None
+                        orig,
+                        new_val,
+                        _linen_scope if is_call else None,
+                        check_dtypes=not inspect.isclass(tgt),
                     )
                 setattr(tgt, s.attr, new_val)
             applied.append((tgt, s.attr, orig))

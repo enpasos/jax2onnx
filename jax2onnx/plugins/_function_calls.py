@@ -1,0 +1,599 @@
+# jax2onnx/plugins/_function_calls.py
+
+"""Record the calls of ``@onnx_function`` targets.
+
+A call is traced at the moment when it happens, and the lowering uses this
+recording. So the function sees the weights, settings and Python values of that
+moment, as it does in JAX. The recording is a JAXPR. Its operands are
+
+* the arrays among the arguments, also those inside lists and dictionaries, and
+* traced arrays that the function takes from its surroundings, for example a
+  weight that the exported program calculated.
+
+All other arguments keep their Python values, and modules stay what they are.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from functools import partial
+import inspect
+from typing import Any, Final, TypeVar
+
+import jax
+from jax.tree_util import DictKey, keystr, tree_flatten_with_path
+import numpy as np
+
+from jax2onnx._compat.jax import (
+    ClosedJaxpr,
+    DropVar,
+    Jaxpr,
+    JaxprEqn,
+    Literal,
+    ShapedArray,
+    Tracer,
+    explicit_x64_dtypes,
+    fresh_var_like,
+    jaxpr_as_fun,
+    live_equations,
+    outside_named_scopes,
+)
+from jax2onnx.converter.interface_names import default_output_names
+from jax2onnx.converter.name_scopes import inside_module
+from jax2onnx.converter.pytree_io import path_name, unique_names
+from jax2onnx.converter.source_names import SourceNames, active_source_names
+from jax2onnx.plugins._function_keys import snapshot_static_value
+from jax2onnx.plugins._module_state import (
+    trace_call_state,
+    trace_module_state,
+    watch_callable,
+)
+from jax2onnx.plugins._optional_libraries import is_usable
+
+
+_Structure = TypeVar("_Structure")
+
+
+@dataclass(frozen=True)
+class TraceContext:
+    """The precision settings of JAX at the place of a call."""
+
+    x64: bool
+    matmul_precision: str | None
+    explicit_x64: str
+    dtype_promotion: str
+
+    @classmethod
+    def current(cls) -> TraceContext:
+        return cls(
+            bool(jax.config.jax_enable_x64),
+            jax.config.jax_default_matmul_precision,
+            jax.config.jax_explicit_x64_dtypes.name.lower(),
+            str(jax.config.jax_numpy_dtype_promotion),
+        )
+
+    @contextmanager
+    def restored(self) -> Iterator[None]:
+        with (
+            jax.enable_x64(self.x64),
+            jax.default_matmul_precision(self.matmul_precision),
+            explicit_x64_dtypes(self.explicit_x64),
+            jax.numpy_dtype_promotion(self.dtype_promotion),
+        ):
+            yield
+
+
+@dataclass(frozen=True)
+class _Operand:
+    """Place of an array among the arguments of a call."""
+
+    index: int
+
+
+@dataclass(frozen=True, eq=False)
+class FunctionCall:
+    """One call. As a parameter of a primitive, it is only equal to itself."""
+
+    function: Callable[..., Any]
+    owner: object  # the module that is called, or the function itself
+    arguments: tuple[tuple[Any, ...], dict[str, Any]]
+    names: tuple[str, ...]  # one for each operand
+    result_names: tuple[str, ...]
+    returned: int  # number of returned arrays; new module state follows them
+    taken: tuple[Any, ...]  # the last operands, taken from the surroundings
+    body: ClosedJaxpr
+    context: TraceContext
+
+    def __call__(self, *operands: Any) -> Sequence[Any]:
+        """Compute the recorded operations with other values, as JAX does for jit."""
+        # The types in the recording are final, so nothing may be narrowed.
+        with jax.enable_x64(True):
+            results: Sequence[Any] = jaxpr_as_fun(self.body)(*operands)
+        return results
+
+    @property
+    def results(self) -> list[ShapedArray]:
+        return [variable.aval for variable in self.body.jaxpr.outvars]
+
+    @property
+    def argument_values(self) -> dict[str, Any]:
+        """The Python value of each parameter; arrays only have a placeholder."""
+        args, kwargs = self.arguments
+        try:
+            bound = inspect.signature(self.function).bind(*args, **kwargs)
+        except (TypeError, ValueError):
+            return dict(kwargs)
+        bound.apply_defaults()
+        return {**bound.arguments, **kwargs}
+
+
+def is_module(value: object) -> bool:
+    """Whether a function reads the arrays in ``value`` as its own weights."""
+    if is_usable("flax"):
+        from flax import linen, nnx
+
+        if isinstance(value, (nnx.Pytree, nnx.Variable, linen.Module)):
+            return True
+    if is_usable("equinox"):
+        import equinox
+
+        return isinstance(value, equinox.Module)
+    return False
+
+
+def _is_array(value: object) -> bool:
+    """Whether JAX can compute with ``value`` as an array."""
+    if isinstance(value, (np.ndarray, np.generic)):
+        return value.dtype.names is None and value.dtype.kind not in "OSTUMm"
+    return isinstance(value, jax.Array)
+
+
+def _map_leaves(
+    function: Callable[[tuple[Any, ...], Any], Any],
+    value: Any,
+    path: tuple[Any, ...] = (),
+) -> Any:
+    """Like ``jax.tree.map_with_path``, but a dictionary keeps its order.
+
+    Modules count as leaves, so they stay the objects that they are.
+    """
+    if type(value) is dict:
+        return {
+            key: _map_leaves(function, part, (*path, DictKey(key)))
+            for key, part in value.items()
+        }
+    if is_module(value):
+        return function(path, value)
+    entries, treedef = tree_flatten_with_path(
+        value, is_leaf=lambda part: part is not value
+    )
+    if jax.tree_util.treedef_is_leaf(treedef):
+        return function(path, value)
+    return jax.tree.unflatten(
+        treedef,
+        [_map_leaves(function, part, (*path, *rest)) for rest, part in entries],
+    )
+
+
+def _insert(arguments: _Structure, values: Sequence[Any]) -> _Structure:
+    """Put ``values`` into their places."""
+    result: _Structure = _map_leaves(
+        lambda _, leaf: values[leaf.index] if isinstance(leaf, _Operand) else leaf,
+        arguments,
+    )
+    return result
+
+
+def _split_arguments(
+    function: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> tuple[tuple[tuple[Any, ...], dict[str, Any]], list[Any], list[str]]:
+    """Replace the arrays among the arguments by their places; also name them."""
+    operands: list[Any] = []
+    names: list[str] = []
+
+    def split(name: str, argument: Any, is_operand: Callable[[Any], bool]) -> Any:
+        def place(path: tuple[Any, ...], leaf: Any) -> Any:
+            if not is_operand(leaf):
+                return leaf
+            operands.append(leaf)
+            rest = path_name(path)
+            names.append(f"{name}.{rest}" if rest else name)
+            return _Operand(len(operands) - 1)
+
+        return _map_leaves(place, argument)
+
+    # A NumPy array that is passed by keyword is a setting, like a Python number.
+    positional = tuple(
+        split(name, argument, _is_array)
+        for name, argument in zip(_positional_names(function, len(args)), args)
+    )
+    keywords = {
+        name: split(name, argument, lambda leaf: isinstance(leaf, jax.Array))
+        for name, argument in kwargs.items()
+    }
+    return (positional, keywords), operands, names
+
+
+def _snapshot(
+    arguments: tuple[tuple[Any, ...], dict[str, Any]],
+) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """The arguments with copies of their lists, dictionaries and NumPy arrays."""
+    args, kwargs = arguments
+    return (
+        tuple(snapshot_static_value(value) for value in args),
+        {name: snapshot_static_value(value) for name, value in kwargs.items()},
+    )
+
+
+def _positional_names(function: Callable[..., object], count: int) -> list[str]:
+    """Names of the first ``count`` positional parameters of ``function``."""
+    try:
+        parameters = list(inspect.signature(function).parameters.values())
+    except (TypeError, ValueError):
+        parameters = []
+    names: list[str] = []
+    for index in range(count):
+        position = min(index, len(parameters) - 1)
+        parameter = parameters[position] if parameters else None
+        if parameter is None or parameter.kind is inspect.Parameter.KEYWORD_ONLY:
+            names.append(f"in_{index}")
+        elif parameter.kind is inspect.Parameter.VAR_POSITIONAL:
+            names.append(f"{parameter.name}_{index - position}")
+        else:
+            names.append(parameter.name)
+    return names
+
+
+def _specification(value: Any) -> jax.ShapeDtypeStruct:
+    aval = getattr(value, "aval", None)
+    if aval is not None:
+        return jax.ShapeDtypeStruct(aval.shape, aval.dtype, weak_type=aval.weak_type)
+    return jax.ShapeDtypeStruct(value.shape, jax.dtypes.canonicalize_dtype(value.dtype))
+
+
+@dataclass(frozen=True)
+class CallResult:
+    """What a call returned: a structure of arrays and other Python values."""
+
+    structure: Any
+    names: tuple[str, ...]  # one for each array
+
+    @classmethod
+    def split(cls, result: Any) -> tuple[CallResult, list[Any]]:
+        paths = [path for path, _ in tree_flatten_with_path(result)[0]]
+        names = dict(zip(map(keystr, paths), default_output_names(result)))
+        arrays: list[Any] = []
+        used: list[str] = []
+
+        def place(path: tuple[Any, ...], leaf: Any) -> Any:
+            if not _is_array(leaf):
+                return leaf
+            arrays.append(leaf)
+            used.append(names.get(keystr(path), f"out_{len(used)}"))
+            return _Operand(len(arrays) - 1)
+
+        return cls(_map_leaves(place, result), tuple(used)), arrays
+
+    def restore(self, arrays: Sequence[Any]) -> Any:
+        return _insert(self.structure, arrays)
+
+
+_Traced = TypeVar("_Traced")
+
+
+def _trace(
+    trace: Callable[..., _Traced],
+    function: Callable[..., Any],
+    owner: object,
+    arguments: tuple[tuple[Any, ...], dict[str, Any]],
+    specs: Sequence[jax.ShapeDtypeStruct],
+    context: TraceContext,
+) -> tuple[_Traced, CallResult]:
+    """Trace a call with ``trace``; also describe what the function returned."""
+    returned: list[CallResult] = []
+
+    def call(*values: Any) -> list[Any]:
+        with context.restored():
+            args, kwargs = _insert(arguments, values)
+            result, arrays = CallResult.split(function(*args, **kwargs))
+        returned[:] = [result]
+        return arrays
+
+    names = active_source_names()
+    path = None if names is None else names.path(owner)
+    # A double precision operand keeps its type where the call itself turns
+    # double precision off.
+    with inside_module(path or ""), outside_named_scopes(), jax.enable_x64(True):
+        traced = trace(call, partial(function, *arguments[0], **arguments[1]), *specs)
+    return traced, returned[0]
+
+
+def _with_operands(
+    closed: ClosedJaxpr, taken: Sequence[Any], before: int
+) -> ClosedJaxpr:
+    """Turn the constants ``taken`` into operands behind the first ``before``."""
+    if not taken:
+        return closed
+    jaxpr = closed.jaxpr
+    variables = {id(value): var for var, value in zip(jaxpr.constvars, closed.consts)}
+    known = {id(value) for value in taken}
+    remaining = [
+        (variable, value)
+        for variable, value in zip(jaxpr.constvars, closed.consts)
+        if id(value) not in known
+    ]
+    if any(isinstance(value, Tracer) for _, value in remaining):
+        raise RuntimeError("[onnx_function] The function now reads another array")
+    operands = [
+        variables.get(id(value)) or fresh_var_like(_Typed(value.aval))
+        for value in taken
+    ]
+    jaxpr = jaxpr.replace(
+        constvars=[variable for variable, _ in remaining],
+        invars=[*jaxpr.invars[:before], *operands, *jaxpr.invars[before:]],
+    )
+    return ClosedJaxpr(jaxpr, [value for _, value in remaining])
+
+
+@dataclass(frozen=True)
+class _Typed:
+    aval: Any
+
+
+def record_call(
+    function: Callable[..., Any],
+    owner: object,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> tuple[FunctionCall, list[Any], Callable[[Sequence[Any]], Any]]:
+    """Trace a call.
+
+    Return it with its operands, and a function that takes the results of the
+    recorded operations and does the rest of the call.
+    """
+    context = TraceContext.current()
+    arguments, operands, names = _split_arguments(function, args, kwargs)
+    specs = [_specification(value) for value in operands]
+    (body, state), result = _trace(
+        trace_call_state, function, owner, arguments, specs, context
+    )
+    taken = tuple(value for value in body.consts if isinstance(value, Tracer))
+    if taken:
+        paths = SourceNames(partial(function, *args, **kwargs))
+        names += [
+            paths.path(value) or f"captured_{index}"
+            for index, value in enumerate(taken)
+        ]
+    body = _with_operands(body, taken, len(operands))
+    operands += taken
+    body, state_names = state.select(body, operands)
+    call = FunctionCall(
+        function,
+        owner,
+        _snapshot(arguments),
+        tuple(unique_names(names)),
+        (*result.names, *state_names),
+        len(result.names),
+        taken,
+        body,
+        context,
+    )
+
+    def finish(arrays: Sequence[Any]) -> Any:
+        state.assign(arrays[len(result.names) :])
+        return result.restore(arrays)
+
+    return call, operands, finish
+
+
+def record_with_flags(call: FunctionCall, flags: Sequence[str]) -> ClosedJaxpr:
+    """Trace a call again with the arguments ``flags`` as additional operands."""
+    args, kwargs = call.arguments
+    count = len(call.names) - len(call.taken)
+    specs = [_specification(v) for v in call.body.jaxpr.invars[:count]]
+    given = {name: _Operand(count + index) for index, name in enumerate(flags)}
+    values = call.argument_values
+    specs += [_specification(np.asarray(values[name])) for name in flags]
+    positional = list(args)
+    for index, name in enumerate(_positional_names(call.function, len(args))):
+        if name in given:
+            positional[index] = given.pop(name)
+
+    def trace(function: Callable[..., Any], objects: Any, *specs: Any) -> ClosedJaxpr:
+        def watched(*values: Any) -> Any:
+            watch_callable(objects)
+            return function(*values)
+
+        return trace_module_state(watched, *specs)[0]
+
+    body, _ = _trace(
+        trace,
+        call.function,
+        call.owner,
+        (tuple(positional), {**kwargs, **given}),
+        specs,
+        call.context,
+    )
+    return _with_operands(body, call.taken, count)
+
+
+def record_batched_call(
+    call: FunctionCall, operands: Sequence[Any], axes: Sequence[int | None], **axis: Any
+) -> FunctionCall:
+    """The same call for a batch, as ``jax.vmap`` computes it."""
+    batched = jax.vmap(call, in_axes=tuple(axes), **axis)
+    with outside_named_scopes(), jax.enable_x64(True):
+        body = jax.make_jaxpr(batched)(*(_specification(x) for x in operands))
+    return replace(call, body=body)
+
+
+def drop_unused_state(closed: ClosedJaxpr) -> ClosedJaxpr:
+    """Drop the new module state of function calls that nothing in ``closed`` reads."""
+    jaxpr = closed.jaxpr
+    if not any(isinstance(e.params.get("call"), FunctionCall) for e in jaxpr.eqns):
+        return closed
+    equations = live_equations(jaxpr, len(jaxpr.outvars))
+    read = {id(var) for eqn in equations for var in eqn.invars}
+    read.update(id(var) for var in jaxpr.outvars)
+
+    def dropped(equation: JaxprEqn) -> JaxprEqn:
+        call = equation.params.get("call")
+        if not isinstance(call, FunctionCall):
+            return equation
+        outvars = [
+            var if index < call.returned or id(var) in read else DropVar(var.aval)
+            for index, var in enumerate(equation.outvars)
+        ]
+        return equation.replace(outvars=outvars)
+
+    jaxpr = jaxpr.replace(eqns=[dropped(equation) for equation in equations])
+    return ClosedJaxpr(jaxpr, closed.consts)
+
+
+def without_unused_state(
+    call: FunctionCall, body: ClosedJaxpr, equation: JaxprEqn
+) -> tuple[ClosedJaxpr, JaxprEqn, list[str]]:
+    """Leave out new module state that the surrounding program does not read."""
+    kept = [
+        index
+        for index, variable in enumerate(equation.outvars)
+        if index < call.returned or not isinstance(variable, DropVar)
+    ]
+    names = [call.result_names[index] for index in kept]
+    if len(kept) == len(equation.outvars):
+        return body, equation, names
+    jaxpr = body.jaxpr.replace(outvars=[body.jaxpr.outvars[index] for index in kept])
+    jaxpr = jaxpr.replace(eqns=live_equations(jaxpr, len(kept)))
+    equation = equation.replace(outvars=[equation.outvars[index] for index in kept])
+    return ClosedJaxpr(jaxpr, body.consts), equation, names
+
+
+# These parameters hold rules for derivatives, which an export does not evaluate.
+_DERIVATIVE_RULES: Final[frozenset[str]] = frozenset(
+    {"jvp_jaxpr_fun", "fwd_jaxpr_thunk", "bwd", "out_trees"}
+)
+
+
+class RecordedBody:
+    """A body as a part of a key: equal bodies compute the same.
+
+    The comparison of large weights is only necessary for two calls that agree in
+    everything else, so it does not contribute to the hash.
+    """
+
+    def __init__(self, closed: ClosedJaxpr) -> None:
+        self.closed = closed
+
+    def __hash__(self) -> int:
+        jaxpr = self.closed.jaxpr
+        return hash(tuple(equation.primitive.name for equation in jaxpr.eqns))
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, RecordedBody) and _same_closed(
+            self.closed, other.closed
+        )
+
+
+def _same_closed(first: ClosedJaxpr, second: ClosedJaxpr) -> bool:
+    if first is second:
+        return True
+    return (
+        len(first.consts) == len(second.consts)
+        and _same_jaxpr(first.jaxpr, second.jaxpr)
+        and all(map(_same_array, first.consts, second.consts))
+    )
+
+
+def _same_array(first: Any, second: Any) -> bool:
+    if first is second:
+        return True
+    if not (_is_array(first) and _is_array(second)):
+        return type(first) is type(second) and bool(first == second)
+    if first.shape != second.shape or first.dtype != second.dtype:
+        return False
+    if jax.dtypes.issubdtype(first.dtype, jax.dtypes.prng_key):
+        first, second = jax.random.key_data(first), jax.random.key_data(second)
+    # Bytes also tell apart zeros with different signs.
+    return bool(np.asarray(first).tobytes() == np.asarray(second).tobytes())
+
+
+def _same_type(first: Any, second: Any) -> bool:
+    if type(first) is not type(second):
+        return False
+    if not isinstance(first, ShapedArray):
+        return bool(first == second)
+    return bool(
+        first.shape == second.shape
+        and first.dtype == second.dtype
+        and first.weak_type == second.weak_type
+    )
+
+
+def _same_jaxpr(first: Jaxpr, second: Jaxpr) -> bool:
+    if len(first.eqns) != len(second.eqns):
+        return False
+    counterparts: dict[Any, Any] = {}
+
+    def same_new(ours: Sequence[Any], theirs: Sequence[Any]) -> bool:
+        if len(ours) != len(theirs):
+            return False
+        counterparts.update(zip(ours, theirs))
+        return all(_same_type(a.aval, b.aval) for a, b in zip(ours, theirs))
+
+    def same_used(ours: Sequence[Any], theirs: Sequence[Any]) -> bool:
+        if len(ours) != len(theirs):
+            return False
+        for a, b in zip(ours, theirs):
+            if isinstance(a, Literal) or isinstance(b, Literal):
+                if not (
+                    isinstance(a, Literal)
+                    and isinstance(b, Literal)
+                    and _same_type(a.aval, b.aval)
+                    and _same_array(np.asarray(a.val), np.asarray(b.val))
+                ):
+                    return False
+            elif counterparts.get(a) is not b:
+                return False
+        return True
+
+    def same_equation(a: JaxprEqn, b: JaxprEqn) -> bool:
+        return (
+            a.primitive is b.primitive
+            and same_used(a.invars, b.invars)
+            and a.params.keys() == b.params.keys()
+            and all(
+                name in _DERIVATIVE_RULES or _same_parameter(value, b.params[name])
+                for name, value in a.params.items()
+            )
+            and same_new(a.outvars, b.outvars)
+        )
+
+    return (
+        same_new(first.constvars, second.constvars)
+        and same_new(first.invars, second.invars)
+        and all(map(same_equation, first.eqns, second.eqns))
+        and same_used(first.outvars, second.outvars)
+    )
+
+
+def _same_parameter(first: Any, second: Any) -> bool:
+    if first is second:
+        return True
+    if isinstance(first, FunctionCall) and isinstance(second, FunctionCall):
+        return _same_closed(first.body, second.body)
+    if isinstance(first, ClosedJaxpr) and isinstance(second, ClosedJaxpr):
+        return _same_closed(first, second)
+    if isinstance(first, Jaxpr) and isinstance(second, Jaxpr):
+        return _same_jaxpr(first, second)
+    if type(first) is not type(second):
+        return False
+    if isinstance(first, (tuple, list)):
+        return len(first) == len(second) and all(map(_same_parameter, first, second))
+    if _is_array(first):
+        return _same_array(first, second)
+    try:
+        return bool(first == second)
+    except (TypeError, ValueError):
+        return False

@@ -9,7 +9,7 @@ the original functions of JAX and of the model libraries apply there.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Final
@@ -35,6 +35,16 @@ def computes_now(arguments: Any) -> bool:
     return current_trace() is not surrounding or not any(
         isinstance(leaf, Tracer) for leaf in jax.tree.leaves(arguments)
     )
+
+
+def original_results(function: Callable[[], Any]) -> Any:
+    """Shapes and dtypes of the results of ``function`` without the plugins."""
+    token = _SURROUNDING_TRACE.set(current_trace())
+    try:
+        with PLUGIN_JIT_CONTEXT(False):
+            return jax.eval_shape(function)
+    finally:
+        _SURROUNDING_TRACE.reset(token)
 
 
 @contextmanager

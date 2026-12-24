@@ -119,41 +119,6 @@ def _cast_to_i64(ctx: Any, tensor_val: ir.Value, name_hint: str) -> ir.Value:
     )
 
 
-def _infer_rank(value: ir.Value, axis_hint: int) -> int:
-    """Best-effort rank extraction with a fallback using the axis hint."""
-    rank = None
-    shape_obj = getattr(value, "shape", None)
-    if shape_obj is not None:
-        dims = getattr(shape_obj, "dims", None)
-        if dims is not None:
-            rank = len(dims)
-        else:
-            try:
-                rank = len(tuple(shape_obj))
-            except TypeError:
-                rank = None
-    if rank is None:
-        type_obj = getattr(value, "type", None)
-        if isinstance(type_obj, ir.TensorType):
-            type_shape = getattr(type_obj, "shape", None)
-            if type_shape is not None:
-                dims = getattr(type_shape, "dims", None)
-                if dims is not None:
-                    rank = len(dims)
-                else:
-                    try:
-                        rank = len(tuple(type_shape))
-                    except TypeError:
-                        rank = None
-    if rank is None:
-        aval = getattr(value, "aval", None)
-        if aval is not None:
-            rank = len(getattr(aval, "shape", ()) or ())
-    if rank is None:
-        rank = int(axis_hint) + 1
-    return rank
-
-
 def _builder_op(
     ctx: Any,
     op_type: str,
@@ -276,7 +241,7 @@ def _lower_i64_vector(
 def _shape_of(ctx: Any, value: ir.Value, name_hint: str) -> ir.Value:
     """Materialize ``Shape`` for ``value`` via the builder."""
 
-    rank = _infer_rank(value, 0)
+    rank = None if value.shape is None else len(value.shape)
     return _builder_op(
         ctx,
         "Shape",
@@ -335,7 +300,6 @@ __all__ = [
     "_const_i64",
     "_scalar_i64",
     "_cast_to_i64",
-    "_infer_rank",
     "_builder_op",
     "_shape_of",
     "_gather_int_scalar",

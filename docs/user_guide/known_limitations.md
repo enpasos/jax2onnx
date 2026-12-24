@@ -165,7 +165,7 @@ a table in the model.
 Typed keys travel through the model as their `uint32` key data. A function can
 index or unpack the keys from `split`, use typed keys captured from closures or
 model state, carry keys through `scan`, `fori_loop` and `cond`, pass keys to an
-`@onnx_function` and return one from it.
+`@onnx_function` and return them from it.
 
 * Use `jax_threefry_partitionable=True`, the JAX default.
 * Use keys from JAX's default `threefry2x32` generator. A key from another
@@ -446,19 +446,24 @@ The diagnostic records the actual failing subset, including zero after a fix;
 it does not emulate the native behavior or qualify numerical parity for a
 failing pair. The minimum-JAX FP16 `rsqrt` failure remains a separate boundary.
 
-### Complex calculations
+### Complex numbers
 
-Complex values use packed real and imaginary components: `complex64` retains
-FP32 components and `complex128` retains FP64 components. Complex Gather
-supports ordinary in-bounds and clipped indexing. Its fill mode currently
-requires identical real/imaginary component bits; unequal components, including
-the default `NaN + 0j` fill, raise `NotImplementedError`. This is a lowering
-limitation, not an ONNX restriction.
+The exported model computes with real and imaginary parts: `complex64` uses
+FP32 and `complex128` FP64. Arithmetic, `exp`, `log`, powers, trigonometric and
+hyperbolic functions, indexing, sums, products, sorting, convolutions, control
+flow, Fourier transforms, `jnp.linalg.inv`, `solve`, `det`, `cholesky` and their
+derivatives accept complex arrays.
 
-`lax.exp` and `jnp.exp` share the complex exponential lowering. Numerical checks
-cover the finite RoPE witnesses on the checked CPU stacks, including signed
-zero and small FP64 increments; other complex numerical domains and execution
-providers remain unqualified.
+Other operations raise `NotImplementedError` and name the JAX operation. Among
+them are:
+
+* `jnp.linalg.eigh`, `svd`, `qr` and `pinv`
+* `jnp.max`, `jnp.min` and `jax.nn.softmax`
+* `jnp.arcsin`, `arccos`, `arctan` and their hyperbolic counterparts
+* `x.at[...].multiply(...)`
+
+`jnp.linalg.eigvals` and `jnp.roots` export for matrices up to 2 × 2, or
+polynomials up to degree 2. The order of the values can differ from JAX.
 
 ### Float64 cosine
 

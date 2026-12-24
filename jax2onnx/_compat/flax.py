@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any, TypeAlias
 
 from flax import nnx
+from flax.errors import TraceContextError
 from flax.nnx.tracers import TraceState
 
 NnxObject: TypeAlias = "nnx.Variable[Any] | nnx.Pytree"
@@ -20,6 +21,12 @@ NnxObject: TypeAlias = "nnx.Variable[Any] | nnx.Pytree"
 def current_trace_level() -> TraceState:
     """The level that Flax assigns to an object created now."""
     return TraceState()
+
+
+def _check_level(level: TraceState, target: object) -> None:
+    if not level.is_valid():
+        name = type(target).__name__
+        raise TraceContextError(f"Cannot mutate {name} from a different trace level")
 
 
 class SavedVariable:
@@ -37,6 +44,11 @@ class SavedVariable:
 
     def set_value(self, value: Any) -> None:
         object.__setattr__(self.variable, "_raw_value", value)
+
+    def assign(self, value: Any) -> None:
+        """Assign a value where the variable may be changed, as Flax does."""
+        _check_level(self._level, self.variable)
+        self.set_value(value)
 
     def restore(self) -> None:
         self.set_level(self._level)
@@ -75,6 +87,15 @@ class SavedModule:
 
     def set_level(self, level: TraceState) -> None:
         self._state._trace_state = level
+
+    def assign(self, name: str, value: Any) -> None:
+        """Assign an attribute where the module may be changed, as Flax does."""
+        _check_level(self._level, self.module)
+        vars(self.module)[name] = value
+
+    def remove(self, name: str) -> None:
+        _check_level(self._level, self.module)
+        del vars(self.module)[name]
 
     def restore(self) -> None:
         self.set_level(self._level)

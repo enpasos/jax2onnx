@@ -16,7 +16,7 @@ import pytest
 import jax2onnx
 from jax2onnx import onnx_function, to_onnx
 from jax2onnx._compat.jax import TypePromotionError, explicit_x64_dtypes
-from jax2onnx.plugins.plugin_system import FunctionPlugin
+from jax2onnx.plugins import plugin_system
 
 
 def _rounding_body(x, bias):
@@ -224,19 +224,23 @@ def _dot_precisions(closed):
     ]
 
 
-def test_delayed_dot_trace_retains_precision_and_reuses_equal_context(monkeypatch):
-    traced = []
-    original = FunctionPlugin._trace_function_body
+def _record_calls(monkeypatch, name):
+    """Collect the recorded calls of the function ``name``."""
+    calls = []
+    original = plugin_system.record_call
 
-    def record(self, *args, **kwargs):
-        closed = original(self, *args, **kwargs)
-        if self.target.__name__ == "_source_matmul":
-            traced.append(
-                (jax.config.jax_default_matmul_precision, _dot_precisions(closed))
-            )
-        return closed
+    def record(function, *args):
+        call, *rest = original(function, *args)
+        if function.__name__ == name:
+            calls.append(call)
+        return call, *rest
 
-    monkeypatch.setattr(FunctionPlugin, "_trace_function_body", record)
+    monkeypatch.setattr(plugin_system, "record_call", record)
+    return calls
+
+
+def test_calls_retain_their_precision_and_share_equal_functions(monkeypatch):
+    calls = _record_calls(monkeypatch, "_source_matmul")
 
     def target(x):
         results = []
@@ -251,9 +255,12 @@ def test_delayed_dot_trace_retains_precision_and_reuses_equal_context(monkeypatc
         model = _assert_exact_references(target, (x,), expected)
         assert jax.config.jax_default_matmul_precision == "high"
     assert len(model.functions) == 2
-    assert traced == [
+    assert [
+        (call.context.matmul_precision, _dot_precisions(call.body)) for call in calls
+    ] == [
         ("default", [(jax.lax.Precision.DEFAULT,) * 2]),
         ("highest", [(jax.lax.Precision.HIGHEST,) * 2]),
+        ("default", [(jax.lax.Precision.DEFAULT,) * 2]),
     ]
 
 
@@ -275,30 +282,7 @@ def test_explicit_x64_policy_distinguishes_same_signature():
 
 
 def test_dtype_promotion_distinguishes_same_signature(monkeypatch):
-    original = FunctionPlugin._trace_function_body
-
-    def inspect(self, *args, **kwargs):
-        closed = original(self, *args, **kwargs)
-        if self.target.__name__ == "_source_promotion":
-            mode = jax.config.jax_numpy_dtype_promotion
-            expected_dtype = np.dtype(np.float16 if mode == "strict" else np.float32)
-            arithmetic = [
-                equation
-                for equation in _equations(closed)
-                if equation.primitive.name in ("add", "sub")
-            ]
-            assert [equation.primitive.name for equation in arithmetic] == [
-                "add",
-                "sub",
-            ]
-            assert all(
-                output.aval.dtype == expected_dtype
-                for equation in arithmetic
-                for output in equation.outvars
-            ), str(closed)
-        return closed
-
-    monkeypatch.setattr(FunctionPlugin, "_trace_function_body", inspect)
+    calls = _record_calls(monkeypatch, "_source_promotion")
 
     def target(x):
         results = []
@@ -316,6 +300,18 @@ def test_dtype_promotion_distinguishes_same_signature(monkeypatch):
         )
         assert jax.config.jax_numpy_dtype_promotion == "standard"
     assert len(model.functions) == 2
+    for call, dtype in zip(calls, (np.float32, np.float16, np.float32), strict=True):
+        arithmetic = [
+            equation
+            for equation in _equations(call.body)
+            if equation.primitive.name in ("add", "sub")
+        ]
+        assert [equation.primitive.name for equation in arithmetic] == ["add", "sub"]
+        assert all(
+            output.aval.dtype == dtype
+            for equation in arithmetic
+            for output in equation.outvars
+        ), str(call.body)
 
     rounded_functions = []
     for function in model.functions:
@@ -342,20 +338,16 @@ def test_dtype_promotion_distinguishes_same_signature(monkeypatch):
     assert len(rounded_functions) == 1
 
 
-def test_delayed_trace_error_restores_precision_settings(monkeypatch):
-    original = FunctionPlugin._trace_function_body
+@onnx_function
+def _failing(x):
+    assert jax.config.jax_enable_x64
+    assert jax.config.jax_default_matmul_precision == "highest"
+    assert jax.config.jax_explicit_x64_dtypes.name.lower() == "allow"
+    assert jax.config.jax_numpy_dtype_promotion == "strict"
+    raise RuntimeError("source body failure")
 
-    def fail(self, *args, **kwargs):
-        if self.target.__name__ == "_source_matmul":
-            assert jax.config.jax_enable_x64
-            assert jax.config.jax_default_matmul_precision == "highest"
-            assert jax.config.jax_explicit_x64_dtypes.name.lower() == "allow"
-            assert jax.config.jax_numpy_dtype_promotion == "strict"
-            raise RuntimeError("source body failure")
-        return original(self, *args, **kwargs)
 
-    monkeypatch.setattr(FunctionPlugin, "_trace_function_body", fail)
-
+def test_an_error_in_a_function_restores_precision_settings():
     def target(x):
         with (
             jax.enable_x64(True),
@@ -363,7 +355,7 @@ def test_delayed_trace_error_restores_precision_settings(monkeypatch):
             explicit_x64_dtypes("allow"),
             jax.numpy_dtype_promotion("strict"),
         ):
-            return _source_matmul(x)
+            return _failing(x)
 
     with (
         jax.enable_x64(False),

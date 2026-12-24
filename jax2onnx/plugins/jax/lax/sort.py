@@ -131,14 +131,7 @@ class SortPlugin(PrimitiveLeafPlugin):
             key_var = invars[key_idx]
             key_value = current_values[key_idx]
             key_shape = tuple(getattr(key_var.aval, "shape", ()))
-            key_dtype = getattr(getattr(key_value, "type", None), "dtype", None)
-            key_is_bool = False
-            key_aval_dtype = getattr(getattr(key_var, "aval", None), "dtype", None)
-            if key_aval_dtype is not None:
-                try:
-                    key_is_bool = np.dtype(key_aval_dtype) == np.bool_
-                except TypeError:
-                    key_is_bool = False
+            key_is_bool = key_var.aval.dtype == np.bool_
 
             key_input = key_value
             if key_is_bool:
@@ -176,15 +169,10 @@ class SortPlugin(PrimitiveLeafPlugin):
                 ),
             )
 
-            if is_nan is not None:
-                if getattr(key_input, "type", None) is not None:
-                    values.type = key_input.type
-                    key_dtype = getattr(key_input.type, "dtype", None)
-                    if key_dtype is not None:
-                        values.dtype = key_dtype
-                _stamp_type_and_shape(values, key_shape)
-                _ensure_value_metadata(ctx, values)
-            elif key_is_bool:
+            values.type = key_input.type
+            _stamp_type_and_shape(values, key_shape)
+            _ensure_value_metadata(ctx, values)
+            if key_is_bool:
                 values = cast(
                     ir.Value,
                     ctx.builder.Cast(
@@ -194,13 +182,8 @@ class SortPlugin(PrimitiveLeafPlugin):
                     ),
                 )
                 values.type = ir.TensorType(ir.DataType.BOOL)
-                values.dtype = ir.DataType.BOOL
-            elif key_dtype is not None:
-                values.type = ir.TensorType(key_dtype)
-                values.dtype = key_dtype
-
-            _stamp_type_and_shape(values, key_shape)
-            _ensure_value_metadata(ctx, values)
+                _stamp_type_and_shape(values, key_shape)
+                _ensure_value_metadata(ctx, values)
 
             indices.type = ir.TensorType(ir.DataType.INT64)
             indices.dtype = ir.DataType.INT64

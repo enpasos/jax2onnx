@@ -95,11 +95,14 @@ def test_symbolic_sizes() -> None:
 @pytest.mark.parametrize(
     "function",
     [
+        # An int32 sum wraps around, so it is still an int32 number.
+        lambda x: jnp.maximum((x.astype(jnp.int32) + 5).astype(jnp.int64), 1),
+        lambda x: jax.lax.dynamic_slice(x[0], (x[0, 0].astype(jnp.int32),), (2,)),
         lambda x: jnp.max(x.astype(jnp.int32).astype(jnp.int64), axis=1),
         lambda x: jnp.maximum(jnp.argmax(x, axis=1), 2),
         lambda x: jnp.clip(jnp.argmin(x, axis=1) - 3, 0, 5),
     ],
-    ids=["int32", "positions", "position arithmetic"],
+    ids=["sum", "slice", "int32", "positions", "position arithmetic"],
 )
 def test_numbers_within_int32_keep_the_operator(function: Callable[..., Any]) -> None:
     model = assert_matches_jax(function, _NUMBERS)

@@ -88,7 +88,7 @@ def test_function_scope_finalizes_once_and_registry_retains_the_native_definitio
     with pytest.raises(RuntimeError, match="only be called once"):
         scope.begin([])
 
-    key = FunctionKey("Identity", (), ())
+    key = FunctionKey("Identity", None, "body", ())
     registry = FunctionRegistry()
     registry.put(key, function)
     assert registry.get(key) is function

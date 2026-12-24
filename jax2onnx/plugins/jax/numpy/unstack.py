@@ -244,15 +244,15 @@ class JnpUnstackPlugin(PrimitiveLeafPlugin):
         storage_slot = f"__orig_impl__{cls._FUNC_NAME}"
 
         def _make_value(
-            orig: Callable[..., ArrayLike] | None,
-        ) -> Callable[..., ArrayLike]:
+            orig: Callable[..., tuple[jax.Array, ...]] | None,
+        ) -> Callable[..., tuple[jax.Array, ...]]:
             if orig is None:
                 raise RuntimeError("Original jnp.unstack not found")
             if getattr(cls._PRIM, storage_slot, None) is None:
                 setattr(cls._PRIM, storage_slot, orig)
 
-            def _patched(x: ArrayLike, axis: int = 0) -> ArrayLike:
-                return cls._PRIM.bind(x, axis=axis)
+            def _patched(x: ArrayLike, axis: int = 0) -> tuple[jax.Array, ...]:
+                return tuple(cls._PRIM.bind(x, axis=axis))
 
             return _patched
 

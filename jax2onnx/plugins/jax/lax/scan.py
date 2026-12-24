@@ -1317,6 +1317,7 @@ class ScanPlugin(PrimitiveLeafPlugin):
             # Gather preserves its sequence's actual data dtype. In particular,
             # half inputs retain their source dtype.
             per_step_val.type = seq_state.type
+            _stamp_type_and_shape(per_step_val, per_step_var.aval.shape)
             _ensure_value_metadata(loop_ctx, per_step_val)
             loop_ctx.bind_value_for_var(per_step_var, per_step_val)
 

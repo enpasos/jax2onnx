@@ -23,6 +23,7 @@ from jax2onnx.plugins.plugin_system import (
 )
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.flax._axes import is_last_axis
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import (
     _stamp_type_and_shape,
@@ -291,6 +292,10 @@ class BatchNormPlugin(PrimitiveLeafPlugin):
 
     # ---------------- lowering (IR) ----------------
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
+        if len(eqn.invars[0].aval.shape) < 2:
+            # BatchNormalization needs a batch axis.
+            lower_decomposition(ctx, eqn, _impl, **eqn.params)
+            return
         builder = _require_builder(ctx)
         x_var, scale_var, bias_var, mean_var, var_var = eqn.invars[:5]
         y_var = eqn.outvars[0]

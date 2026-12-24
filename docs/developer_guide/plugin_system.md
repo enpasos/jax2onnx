@@ -21,7 +21,7 @@ Read this page together with:
 | --- | --- |
 | `conversion_api` | Plugin discovery/activation, JAXPR tracing, equation dispatch, value binding checks, model finalization. |
 | `PrimitiveLeafPlugin` | Primitive metadata, optional tracing-time bindings, abstract eval, and ONNX IR lowering. |
-| `FunctionPlugin` | `@onnx_function` registration, function-body tracing, `FunctionScope` lowering, call-site emission. |
+| `FunctionPlugin` | `@onnx_function` registration, recording of calls, `FunctionScope` lowering, call-site emission. |
 | `register_example` | Example/test metadata that does not introduce a new primitive. |
 | Generated tests/docs | Numeric checks, structural checks, component coverage, examples, and ONNX operator coverage derived from metadata. |
 
@@ -199,6 +199,9 @@ Patch rules:
   wrapper.
 - `patch_info()` exists for older compatibility paths. Prefer
   `binding_specs()` for new primitive plugins.
+- Results that JAX types weakly, such as `jnp.full((2,), 2.0)`, need no extra code.
+  The patch wrapper compares such calls with the original function and restores the
+  weak type. If the dtype differs, it traces the original function instead.
 
 ## Abstract Eval, Batching, and Autodiff
 
@@ -340,70 +343,63 @@ A layer plugin does not need to know the library either. When
 `onnx_fn::<qualified-target-name>`. It is user-facing, but its implementation is
 part of the plugin system.
 
-During tracing, the function plugin patches the target callable or class
-`__call__` so a function primitive appears in JAXPR. During lowering, it:
+A decorated function gets a permanent wrapper, so every reference to it works,
+also one imported by name. Outside an export the wrapper calls the function. The
+`__call__` of a decorated class is patched during the export.
 
-1. resolves the original callable or instance;
-2. builds a `FunctionKey` from target name, input avals, and capture signature;
-3. reuses a cached `ir.Function` when the key matches;
-4. otherwise creates a `FunctionScope` child `IRContext`;
-5. maps parent inputs and dynamic call parameters to function inputs;
-6. retraces and lowers the callable body inside the child context;
-7. emits constants as `Constant` nodes because ONNX Function bodies cannot own
-   initializers;
-8. attaches the resulting `onnx_ir.Function` to the parent model;
-9. emits a call-site node in the parent graph.
+### Recording a call
 
-`FunctionScope.end(outputs)` finalizes the graph once and returns the native
-function stored by the registry and attached to the enclosing context. Its
-graph owns the formal inputs, outputs, and nodes; there is no parallel
-`FunctionDef` snapshot. A native graph clone preserves ownership independently
-of the construction context, including names, metadata, and opset imports.
+`_function_calls.py` traces the body at the moment of the call. The call
+therefore uses the weights, attributes and globals that the function sees in JAX
+at that moment. `record_call(...)` returns a `FunctionCall`, the operands of the
+equation and a function that restores the results:
 
-The native entry point `_lower_in_context` reads as preparation, registry lookup,
-optional body construction, and call emission. `DynamicCapture` stores each
-parameter's name, tracing spec, and bound parent `ir.Value`; `FunctionCaptures`
-keeps these records in signature order beside static kwargs and fingerprints.
-No partially populated dictionaries are passed between phases. Dynamic keyword
-values travel as regular JAX primitive operands, with hashable index references
-preserving their keyword names. JAX can therefore track their dependencies
-through control flow, dead-code elimination, and batching. The shared argument
-decoder reconstructs positional arguments and keywords at each boundary;
-Function captures require no private tracer-frame lookup. Static Python
-configuration stays in primitive parameters.
+- **Operands.** Positional arrays, and JAX arrays in keyword arguments, become
+  operands, also inside lists, dictionaries and other pytrees. Everything else,
+  such as Python numbers, strings, `None`, modules and functions, keeps its value
+  while the body is traced.
+- **Captured values.** A traced value that the body reads from a closure, a
+  module or a global becomes a further operand. Declared state from
+  `to_onnx(state=...)` arrives this way. Concrete arrays stay constants.
+- **Results.** Every array in the result becomes a function output.
+  `CallResult` restores tuples, dictionaries and other values around them.
+- **Module state.** A body can change a Flax module that belongs to the
+  surrounding trace, for example the statistics of `nnx.BatchNorm`. The new state
+  becomes an additional output, which the surrounding trace assigns to the
+  module. `drop_unused_state(...)` removes such an output if nothing reads it.
 
-Static configuration uses value-based cache keys for supported scalars, arrays,
-and recursive containers. Mutable built-in containers and NumPy arrays are
-snapshotted when the primitive is bound. Array digests accelerate lookup;
-exact content comparison determines equality. Object-array addresses and
-`repr` strings do not establish equivalence. Opaque configuration values
-conservatively receive separate function definitions and must remain stable
-during conversion. Abstract evaluation decodes parameters inside its tracing
-closure: only regular operands become JAX abstract inputs, while static modes,
-booleans, and shape configuration remain Python values.
+The primitive has the usual JAX rules. Under `jax.vmap`, the mapped body is
+recorded as a new call, so the function stays visible in the graph. Derivatives
+differentiate the recorded JAXPR in place and add no function.
 
-The initial export trace may promote declared `input_params` to runtime flags.
-Function-body tracing already receives those flags as explicit operands, so
-explicit Python constants in that body remain constants. Control-flow children
-inherit this policy from their enclosing context. This prevents an inner call
-such as `deterministic=False` from selecting a same-named outer flag.
-Omitted keywords in Function bodies retain the callee's Python defaults;
-forward a flag explicitly when the callee should receive it.
+### Lowering a call
+
+`FunctionKey` holds the qualified name, the owner, the `RecordedBody` and the
+precision settings of the call. The owner is the function or the module instance,
+or `None` with `unique=True`. `RecordedBody` compares two recorded JAXPRs with all
+their constants by value. Calls with equal keys share one `ir.Function`.
+
+`FunctionScope.end(outputs, names)` finalizes the graph once and returns the
+native function stored by the registry and attached to the enclosing context.
+Its graph owns the formal inputs, outputs and nodes. A native graph clone
+preserves ownership independently of the construction context, including names,
+metadata and opset imports. `names` gives the outputs readable names, such as the
+fields of a returned dictionary.
+
+A flag declared in `input_params` is an input of the model, but a Python value
+while the program is traced. When a function receives such a flag, its body is
+recorded again with the flag as an operand. An explicit Python constant in a
+call, such as `deterministic=False`, stays a constant. A keyword that a call
+omits keeps the default of the function, so pass a flag on explicitly.
 
 `IRContext.create_child_context(scope="function" | "control_flow")` owns the
 common settings and recording/registry inheritance. Function scopes mirror
 inputs into fresh formal values and remap symbolic origins; control-flow scopes
 retain lexical origins and publish local function definitions to the enclosing
 model. The child never receives the parent's parameter-to-IR-value dictionary.
-Function tracing uses `try/finally` to restore activation state even on failure.
 Only `If` permits lazy lexical capture of variables and external BOOL call
 parameters; Loop and scan keep their explicit carried-input contracts. See
 [control-flow body inputs](advanced_topics/subgraph_input_handling.md).
-
-`unique=True` changes the capture signature from object identity to a stable
-fingerprint of the callable/function state, so equivalent blocks can share one
-Function body while different state produces separate bodies. Namespace and type
-overrides are validated at registration time to avoid registry collisions.
 
 Keep user-facing usage details in [ONNX Functions](../user_guide/onnx_functions.md).
 Keep implementation details here and in tests under `tests/extra_tests/converter/`.

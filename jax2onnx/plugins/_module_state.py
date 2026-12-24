@@ -4,9 +4,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, nullcontext
-from typing import Any
+from typing import Any, Protocol
 
 import jax
 
@@ -41,3 +41,36 @@ def trace_module_state(
         return _module_state.trace_module_state(function, *specs)
     closed, result = jax.make_jaxpr(function, return_shape=True)(*specs)
     return closed, result
+
+
+class CallState(Protocol):
+    """What a call changed in the modules that it can reach."""
+
+    def select(
+        self, closed: ClosedJaxpr, operands: Sequence[Any]
+    ) -> tuple[ClosedJaxpr, list[str]]:
+        """Keep only the new arrays that the function has to return, and name them."""
+
+    def assign(self, arrays: Sequence[Any]) -> None:
+        """Write the new contents; ``arrays`` are the additional results."""
+
+
+class _NoState:
+    def select(
+        self, closed: ClosedJaxpr, operands: Sequence[Any]
+    ) -> tuple[ClosedJaxpr, list[str]]:
+        return closed, []
+
+    def assign(self, arrays: Sequence[Any]) -> None:
+        pass
+
+
+def trace_call_state(
+    function: Callable[..., Any], objects: Callable[..., Any], *specs: Any
+) -> tuple[ClosedJaxpr, CallState]:
+    """Trace a call that may change the modules that ``objects`` holds."""
+    if is_usable("flax"):
+        from jax2onnx.plugins.flax import _module_state
+
+        return _module_state.trace_call_state(function, objects, *specs)
+    return jax.make_jaxpr(function)(*specs), _NoState()

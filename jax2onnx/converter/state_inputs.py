@@ -202,10 +202,8 @@ class StateInputs:
             )
         if isinstance(array, Tracer):
             raise StateCaptureError(
-                "A traced value is captured inside an ONNX function body. An "
-                "@onnx_function module cannot read declared state from itself; "
-                "leave its arrays undeclared or pass state to a free "
-                "@onnx_function as an argument."
+                "A value that depends on declared state is captured as a constant. "
+                "Pass the state to this part of the program as an argument."
             )
 
     def attach_defaults(

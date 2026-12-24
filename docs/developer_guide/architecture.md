@@ -266,26 +266,22 @@ plugins use `NativeLoweringContext`, whose builder exposes the closed
 ## ONNX Function Boundaries
 
 `@onnx_function` is user-facing, but its lowering path is part of the converter
-architecture. Decorating a function or class registers a `FunctionPlugin`.
-During tracing, calls bind an `onnx_fn::<qualified-name>` primitive. During
-lowering, the plugin:
+architecture. While the program is traced, each call of a decorated function or
+class records its own JAXPR and binds one `onnx_fn::<qualified-name>` equation.
+During lowering, the plugin:
 
-1. builds a key from the qualified target name, input aval signatures, and
-   captured/static parameters;
-2. reuses a cached function definition when the key matches;
-3. otherwise opens a `FunctionScope` child context;
-4. maps parent values to function inputs;
-5. retraces and lowers the callable body inside the child context;
-6. emits constants as `Constant` nodes because Function bodies cannot own
-   initializers;
-7. attaches the resulting `onnx_ir.Function` to the parent model and emits a
-   call-site node.
+1. looks for a definition with the same recorded JAXPR, precision settings and,
+   without `unique=True`, the same function or instance;
+2. otherwise opens a `FunctionScope` child context, lowers the recorded JAXPR in
+   it and attaches the resulting `onnx_ir.Function` to the model;
+3. emits a call-site node.
 
-Identical calls share a function body when the function key matches. Shape,
-dtype, instance, namespace, or capture changes can produce a separate function
-definition.
+Function bodies hold constants as `Constant` nodes because they cannot own
+initializers. See
+[Function Plugins](plugin_system.md#function-plugins-and-onnx_function) for how
+a call is recorded.
 
-`FunctionScope.end(outputs)` finalizes the child graph once and returns an
+`FunctionScope.end(outputs, names)` finalizes the child graph once and returns an
 `ir.Function`. The registry caches that same object, which model assembly also
 receives. Inputs, outputs, and nodes belong to its native graph rather than a
 second project-specific function representation. Finalization clones the body

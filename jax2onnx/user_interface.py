@@ -46,6 +46,7 @@ Example:
 
 import logging
 import os
+import warnings
 from contextlib import contextmanager
 from typing import (
     Iterator,
@@ -63,6 +64,7 @@ from typing import (
     Tuple,
     Union,
     cast,
+    TypeVar,
     overload,
     runtime_checkable,
 )
@@ -100,6 +102,7 @@ from jax2onnx.converter.pytree_io import CallArguments
 from jax2onnx.converter.state_inputs import StateInput, prepare_state_inputs
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins.plugin_system import onnx_function as onnx_function_impl
+from jax2onnx.plugins.plugin_system import undecorated
 from jax2onnx.plugins.jax.random._prng_mode import (
     DEFAULT_PRNG_MODE,
     PrngMode,
@@ -118,8 +121,13 @@ _VALID_NORMALIZATION_MODES = {"auto", "prefer_native", "force_decomposed"}
 
 
 PathLikeStr = Union[str, os.PathLike[str]]
-OnnxFunctionTarget = Union[Callable[..., Any], type[Any]]
-OnnxFunctionDecorator = Callable[[OnnxFunctionTarget], OnnxFunctionTarget]
+OnnxFunctionTarget = TypeVar("OnnxFunctionTarget", bound=Callable[..., Any])
+
+
+class OnnxFunctionDecorator(Protocol):
+    """Returned by ``onnx_function(...)``. The decorated object keeps its type."""
+
+    def __call__(self, target: OnnxFunctionTarget, /) -> OnnxFunctionTarget: ...
 
 
 def _normalize_return_mode(value: str) -> ReturnMode:
@@ -152,15 +160,21 @@ def _normalize_normalization_mode(value: str) -> NormalizationMode:
 
 @runtime_checkable
 class _SupportsShapeAndDtype(Protocol):
-    shape: Tuple[Any, ...]
-    dtype: Any
+    @property
+    def shape(self) -> Tuple[Any, ...]: ...
+
+    @property
+    def dtype(self) -> Any: ...
 
 
+# `Any` stands for a pytree of the other entries. A type checker cannot know
+# which classes are registered as pytrees.
 UserInputSpec = Union[
     jax.ShapeDtypeStruct,
     core.ShapedArray,
     _SupportsShapeAndDtype,
     Sequence[ShapeDimSpec],
+    Any,
 ]
 
 
@@ -413,6 +427,29 @@ if TYPE_CHECKING:
         allow_unused_state: bool = ...,
     ) -> str: ...
 
+    # A variable holds the mode, so the call also has to say what the path is.
+    @overload
+    def to_onnx(
+        fn: Callable[..., Any],
+        inputs: Sequence[UserInputSpec],
+        input_params: Optional[Mapping[str, object]] = ...,
+        model_name: str = ...,
+        opset: int = ...,
+        *,
+        record_primitive_calls_file: Optional[str] = ...,
+        return_mode: ReturnMode,
+        output_path: Optional[PathLikeStr],
+        inputs_as_nchw: Optional[Sequence[int]] = ...,
+        outputs_as_nchw: Optional[Sequence[int]] = ...,
+        input_names: Optional[Sequence[str]] = ...,
+        output_names: Optional[Sequence[str]] = ...,
+        export_mode: ExportMode = ...,
+        normalization_mode: NormalizationMode = ...,
+        prng_mode: PrngMode = ...,
+        state: Optional[Sequence[StateInput]] = ...,
+        allow_unused_state: bool = ...,
+    ) -> Union[onnx.ModelProto, ir.Model, str]: ...
+
 
 def to_onnx(
     fn: Callable[..., Any],
@@ -605,6 +642,12 @@ def to_onnx(
                 "`output_path` must be provided when return_mode is 'file'."
             )
         file_path = os.fspath(output_path)
+    elif output_path is not None:
+        warnings.warn(
+            f"to_onnx writes no file with return_mode={normalized_mode!r}. "
+            "Use return_mode='file' to write the model to output_path.",
+            stacklevel=2,
+        )
 
     # A pytree argument contributes one model input for each of its arrays.
     arguments = CallArguments(inputs or ())
@@ -652,6 +695,8 @@ def to_onnx(
                 f"output_names collide with names reserved by input_params: {names}."
             )
 
+    # The main graph shows the operations of the exported function itself.
+    fn = undecorated(fn)
     reserved_state_names = set(param_map)
     reserved_state_names.update(
         normalized_input_names
@@ -798,13 +843,13 @@ def onnx_function(
 
 
 def onnx_function(
-    target: Optional[OnnxFunctionTarget] = None,
+    target: Optional[Callable[..., Any]] = None,
     *,
     unique: bool = False,
     namespace: Optional[str] = None,
     name: Optional[str] = None,
     type: Optional[str] = None,  # noqa: A002 - user-facing keyword
-) -> Union[OnnxFunctionTarget, OnnxFunctionDecorator]:
+) -> Union[Callable[..., Any], OnnxFunctionDecorator]:
     """
     Decorator to mark a function or class as an ONNX function.
 
@@ -849,7 +894,7 @@ def onnx_function(
         @onnx_function
         class MLPBlock(nnx.Module):
             def __init__(self, features, rngs):
-                self.dense = nnx.Linear(features, rngs=rngs)
+                self.dense = nnx.Linear(features, features, rngs=rngs)
                 self.activation = nnx.relu
 
             def __call__(self, x):
@@ -857,19 +902,17 @@ def onnx_function(
         ```
     """
 
-    return cast(
-        Union[OnnxFunctionTarget, OnnxFunctionDecorator],
-        onnx_function_impl(
-            target, unique=unique, namespace=namespace, name=name, type=type
-        ),
+    decorated: Union[Callable[..., Any], OnnxFunctionDecorator] = onnx_function_impl(
+        target, unique=unique, namespace=namespace, name=name, type=type
     )
+    return decorated
 
 
 def allclose(
     fn: Callable[..., Any],
-    onnx_model_path: str,
+    onnx_model_path: PathLikeStr,
     inputs: Sequence[Any],
-    input_params: Optional[Dict[str, Any]] = None,
+    input_params: Optional[Mapping[str, Any]] = None,
     rtol: float = 1e-3,
     atol: float = 1e-5,
     *,
@@ -951,7 +994,8 @@ def allclose(
 
     arguments = CallArguments(inputs)
     values = example_arrays(arguments.leaves)
-    parameters = input_params or {}
+    parameters = dict(input_params or {})
+    onnx_model_path = os.fspath(onnx_model_path)
     session = cpu_session(onnx_model_path, optimize=optimize)
     feeds = model_inputs(
         session_inputs(session),
@@ -981,7 +1025,7 @@ def allclose(
 
 
 def allclose_onnxruntime_web(
-    onnx_model_path: str,
+    onnx_model_path: PathLikeStr,
     inputs: Sequence[Any],
     input_params: Optional[Dict[str, Any]] = None,
     rtol: float = 1e-3,
@@ -1041,6 +1085,7 @@ def allclose_onnxruntime_web(
         ```
     """
 
+    onnx_model_path = os.fspath(onnx_model_path)
     arguments = CallArguments(inputs)
     try:
         session = cpu_session(onnx_model_path)

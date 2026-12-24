@@ -118,7 +118,8 @@ def _common_dimension(dimensions: Iterable[Dimension]) -> Dimension:
     return first if same else _UNKNOWN
 
 
-def _broadcast(shapes: Sequence[ir.Shape | None]) -> list[Dimension] | None:
+def broadcast_dimensions(shapes: Sequence[ir.Shape | None]) -> list[Dimension] | None:
+    """Return the shape after broadcasting ``shapes`` if all of them are known."""
     known = [shape for shape in shapes if shape is not None]
     if len(known) != len(shapes):
         return None
@@ -153,10 +154,10 @@ def _infer(node: ir.Node) -> tuple[ir.TypeProtocol | None, list[Dimension] | Non
     kind = node.op_type
     same_shape = list(first.shape) if first.shape is not None else None
     if kind in _PREDICATES:
-        shape = _broadcast([value.shape for value in operands])
+        shape = broadcast_dimensions([value.shape for value in operands])
         return ir.TensorType(ir.DataType.BOOL), shape
     if kind in _BROADCASTING:
-        return first.type, _broadcast([value.shape for value in operands])
+        return first.type, broadcast_dimensions([value.shape for value in operands])
     if kind in _SHAPE_PRESERVING:
         return first.type, same_shape
     if kind == "Cast":
@@ -164,7 +165,9 @@ def _infer(node: ir.Node) -> tuple[ir.TypeProtocol | None, list[Dimension] | Non
     if kind == "CastLike":
         return operands[1].type, same_shape
     if kind == "Where":
-        return operands[1].type, _broadcast([value.shape for value in operands])
+        return operands[1].type, broadcast_dimensions(
+            [value.shape for value in operands]
+        )
     if kind == "Gather":
         return first.type, _gather_shape(node)
     if kind == "Transpose" and same_shape is not None:

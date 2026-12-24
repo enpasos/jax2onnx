@@ -296,7 +296,7 @@ class DensePlugin(PrimitiveLeafPlugin):
         in_features = int(k_shape[0])
         out_features = int(k_shape[1])
 
-        need_flatten = len(x_shape) > 2
+        need_flatten = len(x_shape) != 2
         gemm_input = x_val
         batch_dim_vals: list[Any] = []
         all_batch_static = True

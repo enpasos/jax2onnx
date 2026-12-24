@@ -20,6 +20,7 @@ except ImportError:  # pragma: no cover - compatibility with older JAX versions
     from jax.core import InconclusiveDimensionOperation
 from jax.extend import core as jax_core_ext
 from jax.extend.core import ClosedJaxpr, Jaxpr, JaxprEqn, Primitive, jaxpr_as_fun
+from jax.extend.core import primitives as jax_primitives
 from jax.interpreters import ad, batching, partial_eval
 
 try:
@@ -316,6 +317,25 @@ def constant_atom(closed: ClosedJaxpr, atom: Any) -> tuple[bool, Any]:
     return (False, None) if position is None else (True, closed.consts[position])
 
 
+def computed_constant(closed: ClosedJaxpr, atom: Any) -> tuple[bool, Any]:
+    """Whether ``atom`` depends on no input of ``closed``, and its value."""
+    jaxpr = closed.jaxpr.replace(outvars=[atom])
+    equations = live_equations(jaxpr, 1)
+    used = {id(variable) for eqn in equations for variable in eqn.invars}
+    if any(id(variable) in used for variable in jaxpr.invars):
+        return False, None
+    constant = ClosedJaxpr(jaxpr.replace(eqns=equations, invars=[]), closed.consts)
+    with jax.ensure_compile_time_eval():
+        (value,) = jaxpr_as_fun(constant)()
+    return True, value
+
+
+def as_weakly_typed(value: Any) -> Any:
+    """Return the array ``value`` with a dtype that yields to other dtypes."""
+    primitive = jax_primitives.convert_element_type_p
+    return primitive.bind(value, new_dtype=value.dtype, weak_type=True, sharding=None)
+
+
 def dim_constant(value: int) -> Any:
     """Return a symbolic dimension constant when the active JAX exposes one."""
 
@@ -398,6 +418,13 @@ def named_scopes(eqn: JaxprEqn) -> tuple[str, ...]:
     )
 
 
+def outside_named_scopes() -> ContextManager[Any]:
+    """Trace a function on its own, without the names of the surrounding scopes."""
+    from jax._src import source_info_util
+
+    return cast(ContextManager[Any], source_info_util.reset_name_stack())
+
+
 def called_function(eqn: JaxprEqn) -> tuple[str, ...]:
     """Name of the function that a call such as ``jit`` runs, if it has one."""
     name = eqn.params.get("name")
@@ -460,6 +487,7 @@ def named_axis_size(name: object) -> Any:
 
 
 __all__ = [
+    "as_weakly_typed",
     "AbstractToken",
     "AbstractValue",
     "ClosedJaxpr",
@@ -480,6 +508,7 @@ __all__ = [
     "call_hi_primitive_jaxpr",
     "called_function",
     "canonicalize_precision",
+    "computed_constant",
     "concrete_or_error",
     "constant_atom",
     "definitely_equal_shape",
@@ -496,6 +525,7 @@ __all__ = [
     "named_axis_size",
     "named_scopes",
     "new_jaxpr_eqn",
+    "outside_named_scopes",
     "polynomial_decomposition",
     "preserve_precision_globals",
     "prng_impl",

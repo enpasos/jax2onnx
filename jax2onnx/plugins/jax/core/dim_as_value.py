@@ -15,7 +15,7 @@ from jax2onnx.converter.typing_support import (
 from jax2onnx.plugins._ir_shapes import _stamp_type_and_shape
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx._compat.jax import JaxprEqn
-from jax2onnx.plugins.jax.lax._index_utils import _const_i64
+from jax2onnx.plugins.jax.lax._index_utils import _const_i64, _shape_of
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -31,37 +31,6 @@ def _dynamic_or_constant(specs: list[Any]) -> Callable[[Any], bool]:
         return bool(dynamic_checker(model) or constant_checker(model))
 
     return _check
-
-
-def _infer_rank(value: ir.Value, axis: int) -> int:
-    """Best-effort rank extraction with a safe fallback."""
-    rank = None
-    shape_obj = getattr(value, "shape", None)
-    if shape_obj is not None:
-        dims = getattr(shape_obj, "dims", None)
-        if dims is not None:
-            rank = len(dims)
-        else:
-            try:
-                rank = len(tuple(shape_obj))
-            except TypeError:
-                rank = None
-    if rank is None:
-        type_obj = getattr(value, "type", None)
-        if isinstance(type_obj, ir.TensorType):
-            type_shape = getattr(type_obj, "shape", None)
-            if type_shape is not None:
-                dims = getattr(type_shape, "dims", None)
-                if dims is not None:
-                    rank = len(dims)
-                else:
-                    try:
-                        rank = len(tuple(type_shape))
-                    except TypeError:
-                        rank = None
-    if rank is None:
-        rank = int(axis) + 1
-    return rank
 
 
 @register_native_primitive(
@@ -129,17 +98,7 @@ class DimAsValuePlugin(PrimitiveLeafPlugin):
                 )
         else:
             axis = int(origin.axis)
-            src_rank = _infer_rank(origin.value, axis)
-
-            shape_vec = cast(
-                ir.Value,
-                ctx.builder.Shape(
-                    origin.value,
-                    _outputs=[ctx.fresh_name("dim_as_value_shape")],
-                ),
-            )
-            shape_vec.type = ir.TensorType(ir.DataType.INT64)
-            _stamp_type_and_shape(shape_vec, (src_rank,))
+            shape_vec = _shape_of(ctx, origin.value, "dim_as_value_shape")
 
             gather_idx = _const_i64(
                 ctx, np.asarray([axis], dtype=np.int64), "dim_as_value_axis"

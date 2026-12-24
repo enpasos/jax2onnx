@@ -57,6 +57,13 @@ def test_return_mode_ir():
     assert getattr(ir_model, "graph", None) is not None
 
 
+def test_an_unused_output_path_is_reported(tmp_path: Path) -> None:
+    path = tmp_path / "model.onnx"
+    with pytest.warns(UserWarning, match="return_mode='file'"):
+        to_onnx(_simple, inputs=[(2,)], output_path=path)
+    assert not path.exists()
+
+
 def test_return_mode_file(tmp_path: Path):
     output = tmp_path / "model.onnx"
     result = to_onnx(

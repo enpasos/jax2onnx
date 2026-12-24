@@ -43,6 +43,109 @@ inspect how it works and upgrade without surprises.
   arguments. Use [precise types](../developer_guide/advanced_topics/onnx_ir_typing_how_to.md)
   in the converter and plugins and document where `Any` is necessary.
 
+### **jax2onnx 1.0.0** (in development)
+
+#### Before you upgrade
+
+* **Training mode is no longer exported as inference.** BatchNorm and Dropout
+  layers in training mode compute what they compute in JAX. If a Flax NNX model
+  would lose a state update or a random draw, `to_onnx` raises
+  `UnfaithfulExportError`. Call `model.eval()` first, or
+  [pass the state](../user_guide/faithful_inference.md#state-that-changes)
+  through the model.
+* **Random numbers follow the key by default.** `prng_mode` is now `"threefry"`.
+  Use `prng_mode="onnx"` for the ONNX random operators, which ignore the key.
+* **Outputs have new default names.** They are `out_0`, `out_1`, …, or the keys of
+  a returned dictionary. Nodes and weights carry the names of the model. Set
+  `output_names` if your code depends on output names.
+* **ONNX functions appear where they were lost.** A model can contain more
+  functions than before. See [below](#functions).
+
+#### Faithful inference
+
+* **State and modes.** `UnfaithfulExportError` names the operation, explains the
+  difference and lists the ways to proceed. Before, masks, call-time flags and the
+  `axis` of some layers were silently ignored.
+* **Random numbers match JAX.** This covers Dropout masks and the distributions of
+  `jax.random`. `truncated_normal` and `rng_bit_generator` returned zeros,
+  `fold_in` returned the key unchanged, and `bernoulli` was inverted.
+* **Active dropout stays active.** ONNX Runtime 1.25 to 1.32 removes an ONNX
+  `Dropout` node in training mode. The export no longer relies on it.
+* **Flax transformations keep their variables.** Models can use `nnx.jit`,
+  `nnx.remat`, `nnx.scan`, `nnx.vmap` and `nnx.cond` inside, and also `nnx.RNN`,
+  `sow` and `perturb`.
+* **Constants of the program are computed by JAX.** Code inside
+  `jax.ensure_compile_time_eval()` runs the original JAX functions.
+* **An export leaves JAX as it was.** After the first export, `jnp.cumsum(x, 0)`
+  raised a `TypeError` for the rest of the process.
+
+#### Numbers, dtypes and shapes
+
+* **Numbers adopt the dtype of the arrays they meet.** For a float16 `x`,
+  `x * jnp.full((2,), 2.0)` was computed and returned in float32. The same happened
+  for bfloat16, and with x64 enabled for float32.
+* **Indexing outside an array follows JAX.** This covers clipping and filling,
+  negative positions, `dynamic_slice`, `dynamic_update_slice` and `x.at[...]`.
+  `x.at[...].apply(f)` wrote zeros.
+* **Special functions agree with JAX.** `gammainc`, `betainc`, `erf_inv`,
+  `digamma`, `lgamma`, `tan` and others were inaccurate or wrong for part of their
+  range.
+* **More types load and compute correctly.** This covers float64 and integer
+  convolutions and pools, float64 activations, float16 attention, small integers
+  and booleans, and the largest and smallest of int64 values on ONNX Runtime
+  before 1.32.
+* **Complex numbers.** Structural and elementwise operations, control flow,
+  Fourier transforms and linear algebra accept them.
+* **Symbolic sizes** work in random numbers, `arange`, transforms, pooling and more
+  kinds of indexing.
+* **Invalid models are refused.** Every node is checked against the operator
+  schemas of the target opset. The error explains what is missing.
+* **Dense and normalization layers accept a single vector.** `nnx.Linear`,
+  `nnx.LoRALinear`, `linen.Dense` and `BatchNorm` gave models that did not load.
+
+#### Functions
+
+A call of an [`@onnx_function`](../user_guide/onnx_functions.md) is now recorded
+when it happens. It computes what JAX computes at that moment.
+
+* **Changed weights take effect.** If a program changed weights, attributes or
+  globals between two calls, both calls used the same values, without an error.
+* **Every reference works.** A function imported by name, stored in a table or
+  wrapped in `functools.partial` lost its ONNX function. A decorated lambda, local
+  function or method made every later export in the process fail.
+* **Arguments and results can be any pytree.** Functions can return several
+  arrays, take dictionaries, `None` and strings, and have no result at all.
+* **`jax.vmap`, `jax.grad`, `jax.jvp` and `jax.checkpoint` work.** A mapped
+  function stays a function. A derivative is part of the calling graph.
+* **State passes through functions.** `nnx.split` and `nnx.merge` work with
+  decorated modules that contain BatchNorm, Dropout or a cache. A decorated module
+  can read [declared state](../user_guide/state_inputs.md) from itself.
+
+#### Readable models
+
+* **Names come from the model.** Weights, nodes and functions are named after
+  modules, attributes, dictionary keys, `jax.named_scope` and `checkpoint_name`.
+  They are unique in each graph.
+* **Inputs and outputs can be pytrees.** Every array gets a name such as
+  `state.norm.mean`.
+* **Smaller graphs.** Unused nodes, needless casts and transposes are gone.
+  Exporting a model twice gives the same graph.
+* **Errors name the source line** of the operation that cannot be exported.
+
+#### Types
+
+* **Editors and type checkers know the public interface.** The package ships its
+  type information. The return type of `to_onnx` follows from `return_mode`, and
+  `@onnx_function` keeps the type of a function or class.
+* **`output_path` without `return_mode="file"` gives a warning.** No file is
+  written in this case.
+
+#### Validation
+
+* **`python -m jax2onnx.validation`** checks an installation without a checkout.
+* **`allclose(..., runtime=..., optimize=...)`** compares with ONNX Runtime Web, or
+  with the graph optimizations of the runtime turned on.
+
 ## Upcoming Version
 
 ### **jax2onnx 0.22.0**

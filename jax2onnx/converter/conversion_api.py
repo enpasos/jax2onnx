@@ -33,10 +33,8 @@ from jax2onnx.ir_utils import (
     maybe_numpy_dtype,
     numpy_dtype_to_ir,
 )
-from jax2onnx.plugins import plugin_system as ps2
 from jax2onnx.plugins.plugin_system import (
     PLUGIN_REGISTRY,
-    keep_called_instances,
     apply_monkey_patches,
     import_conversion_plugins,
     leaf_plugin_classes,
@@ -45,6 +43,7 @@ from jax2onnx.plugins.jax._autodiff_utils import backfill_missing_transpose_rule
 from jax2onnx.plugins._ir_shapes import _as_ir_dim_label
 from jax2onnx.plugins._runtime_flags import runtime_flag_scope
 from jax2onnx.plugins._module_state import trace_module_state
+from jax2onnx.plugins._function_calls import drop_unused_state
 from jax2onnx.plugins.jax.random._physicalize import physicalize_closed_jaxpr
 
 from .ir_context import IRContext
@@ -425,15 +424,6 @@ def _apply_late_ir_attr_overrides(ir_model: ir.Model, ctx: IRContext) -> None:
             _log_nonfatal_stage_failure(f"function postprocess for {fn_name}", exc)
 
 
-def _consume_onnx_function_hits() -> None:
-    try:
-        ps2._consume_onnx_function_hits()
-    except AttributeError:
-        pass
-    except Exception:
-        pass
-
-
 def _build_and_finalize_ir_model(
     ctx: IRContext,
     *,
@@ -455,7 +445,6 @@ def _build_and_finalize_ir_model(
     )
 
     _apply_late_ir_attr_overrides(ir_model, ctx)
-    _consume_onnx_function_hits()
 
     # Not an optimization: a failure here must stop the export instead of
     # leaving a model that the target opset rejects.
@@ -756,7 +745,6 @@ def to_onnx(
     with (
         runtime_flag_scope(input_params or ()),
         source_names_scope(source_names),
-        keep_called_instances(),
     ):
         trace = _trace_to_jaxpr(
             fn=fn,
@@ -769,7 +757,7 @@ def to_onnx(
         )
         # Typed PRNG keys have no ONNX dtype; in every prng_mode they travel as
         # their uint32 key data.
-        physical = physicalize_closed_jaxpr(trace.closed_jaxpr)
+        physical = drop_unused_state(physicalize_closed_jaxpr(trace.closed_jaxpr))
         if physical is not trace.closed_jaxpr:
             trace = replace(trace, closed_jaxpr=physical, jaxpr=physical.jaxpr)
         ctx = _create_ir_context(
