@@ -201,7 +201,7 @@ def _const_scalar_as_float(value: ir.Value) -> Optional[float]:
         },
         {
             "testcase": "div_by_l2_norm",
-            "callable": lambda x: x / jnp.linalg.norm(x, axis=1, keepdims=True),
+            "callable": lambda x: (x / jnp.sqrt(jnp.sum(x * x, axis=1, keepdims=True))),
             "input_shapes": [(2, 3)],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(

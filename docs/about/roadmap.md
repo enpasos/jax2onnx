@@ -78,11 +78,9 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   for unsigned types, so ONNX Runtime refused to load the model with
   `INVALID_GRAPH`. The operands are now reinterpreted as the unsigned type
   of the same width and the result is cast back. Negative shift amounts and
-  amounts of at least the bit width give zero, as in JAX, from ONNX Runtime
-  1.27. [Earlier versions](dependencies.md#onnx-runtime-kernel-gaps) return
-  other values for such amounts. 16-bit shifts in both directions, including
-  `lax.shift_left` on uint16, use uint32 so that they load on ONNX Runtime
-  1.31.
+  amounts of at least the bit width give zero, as in JAX. 16-bit shifts in
+  both directions, including `lax.shift_left` on uint16, use uint32 so that
+  they load on ONNX Runtime 1.31.
 * **Arithmetic right shifts match JAX for every amount and type.**
   `lax.shift_right_arithmetic` and `jnp.right_shift` returned the operand
   unchanged for negative amounts. They now fill with the sign bit, as JAX

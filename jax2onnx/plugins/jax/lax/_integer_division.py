@@ -14,13 +14,42 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins.jax.lax._index_utils import _builder_op
 
 
+def _constant(value: ir.Value | None, depth: int = 4) -> np.ndarray | None:
+    """The integers in ``value`` if they are the same in every run."""
+    # A graph input keeps its default only until the caller overrides it.
+    if value is None or value.is_graph_input():
+        return None
+    tensor = ir.convenience.get_const_tensor(value)
+    if tensor is not None:
+        numbers = np.asarray(tensor.numpy())
+        return numbers if numbers.dtype.kind in "iub" else None
+    # JAX converts the 3 in ``x // 3`` to the type of ``x``. For ``x % 3``, it
+    # also replaces a zero divisor by one.
+    node, dtype = value.producer(), value.dtype
+    if node is None or node.domain or dtype is None or depth == 0:
+        return None
+    if node.op_type not in {"Cast", "Identity", "Equal", "Where"}:
+        return None
+    operands: list[np.ndarray] = []
+    for operand in node.inputs:
+        known = _constant(operand, depth - 1)
+        if known is None:
+            return None
+        operands.append(known)
+    result: np.ndarray
+    if node.op_type == "Where":
+        result = np.where(*operands)
+    elif node.op_type == "Equal":
+        result = np.equal(*operands)
+    else:
+        result = operands[0].astype(dtype.numpy())
+    return result
+
+
 def _may_contain(value: ir.Value, number: int) -> bool:
     """Whether ``value`` can contain ``number`` when the model runs."""
-    constant = ir.convenience.get_const_tensor(value)
-    # A graph input keeps its default only until the caller overrides it.
-    if constant is None or value.is_graph_input():
-        return True
-    return bool(np.any(constant.numpy() == number))
+    constant = _constant(value)
+    return constant is None or bool(np.any(constant == number))
 
 
 def _logical(
