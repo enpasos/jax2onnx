@@ -17,7 +17,7 @@ from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.flax._pooling import (
     PoolPadding,
     is_valid_padding,
-    lowers_as_onnx_pool,
+    lowers_as_average_pool,
     normalized_padding,
     padding_attributes,
     pooled_aval,
@@ -408,8 +408,8 @@ class AvgPoolPlugin(PrimitiveLeafPlugin):
             padding: PoolPadding = "VALID",
             count_include_pad: bool = True,
         ) -> Any:
-            if orig_fn is not None and not lowers_as_onnx_pool(
-                inputs, window_shape, padding, float64=False
+            if orig_fn is not None and not lowers_as_average_pool(
+                inputs, window_shape, padding, count_include_pad
             ):
                 return orig_fn(
                     inputs,

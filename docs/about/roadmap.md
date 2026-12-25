@@ -144,7 +144,8 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   did not round down, and `jnp.nancumprod` kept NaN. `jnp.fmod`, `lax.rem`, `x % y` and
   `lax.reduce_precision` failed.
 * **`avg_pool` with `count_include_pad=False` accepts float16 and bfloat16.** Flax returns
-  float32 for them, and so does the export now. It failed before.
+  float32 for them, and so does the export now. It failed before. With x64 enabled, the
+  result is float64, also for float32 images.
 
 #### Layers and attention
 
