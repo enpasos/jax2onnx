@@ -73,6 +73,39 @@ def test_return_mode_file(tmp_path: Path):
     assert any(node.op_type == "Add" for node in loaded.graph.node)
 
 
+def _projection(size: int):
+    weights = np.random.default_rng(size).normal(size=(size, size)).astype(np.float32)
+    return lambda x: x @ weights
+
+
+@pytest.mark.parametrize("folder", ["", "models"])
+def test_an_export_replaces_an_earlier_one(folder: str, tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    path = Path(folder) / "model.onnx"
+    weights_file = path.with_name("model.onnx.data")
+
+    for size in (512, 512, 600):
+        project = _projection(size)
+        to_onnx(project, [("B", size)], return_mode="file", output_path=path)
+        assert weights_file.stat().st_size == size * size * 4
+        matches, message = allclose(project, path, [(2, size)], rtol=1e-2, atol=1e-2)
+        assert matches, message
+
+    # The small weights of this model are part of the model file.
+    to_onnx(_projection(4), [("B", 4)], return_mode="file", output_path=path)
+    assert not weights_file.exists()
+
+
+def test_a_weights_file_in_the_working_directory_stays(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    other = tmp_path / "model.onnx.data"
+    other.write_bytes(b"weights of another model")
+    path = tmp_path / "models" / "model.onnx"
+    to_onnx(_projection(512), [("B", 512)], return_mode="file", output_path=path)
+    assert other.read_bytes() == b"weights of another model"
+    assert path.with_name("model.onnx.data").stat().st_size == 512 * 512 * 4
+
+
 def test_web_export_mode_writes_single_file(tmp_path: Path):
     output = tmp_path / "model.onnx"
     stale_sidecar = tmp_path / "model.onnx.data"

@@ -52,7 +52,7 @@ import subprocess
 import tempfile
 import threading
 from pathlib import Path
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import (
     Iterator,
     TYPE_CHECKING,
@@ -109,6 +109,7 @@ ReturnMode = Literal["proto", "ir", "file"]
 _VALID_RETURN_MODES = {"proto", "ir", "file"}
 ExportMode = Literal["standard", "web"]
 _VALID_EXPORT_MODES = {"standard", "web"}
+_EXTERNAL_DATA_THRESHOLD = 1_048_576  # bytes of a weight that gets into its own file
 NormalizationMode = Literal["auto", "prefer_native", "force_decomposed"]
 _VALID_NORMALIZATION_MODES = {"auto", "prefer_native", "force_decomposed"}
 
@@ -424,6 +425,28 @@ def _apply_custom_io_names_on_ir(
 
     renamed = [value for value in names if value.name is not None]
     ir.convenience.rename_values(renamed, [names[value] for value in renamed])
+
+
+def _write_files(model: ir.Model, path: str, mode: ExportMode) -> None:
+    """Write ``model`` to ``path``, and large weights to another file beside it."""
+    folder, name = os.path.split(path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    weights: list[str | None] = []
+    if mode == "web":
+        ir.save(model, path)
+    else:
+        ir.save(
+            model,
+            path,
+            external_data=f"{name}.data",
+            size_threshold_bytes=_EXTERNAL_DATA_THRESHOLD,
+            callback=lambda tensor, _: weights.append(tensor.name),
+        )
+    if not weights:
+        # An earlier export to the same path can have left its weights.
+        with suppress(OSError):
+            os.remove(f"{path}.data")
 
 
 if TYPE_CHECKING:
@@ -762,48 +785,6 @@ def to_onnx(
         )
         postprocess_ir_model(result)
 
-    def _save_model_proto(
-        model_proto: onnx.ModelProto,
-        dest: str,
-        *,
-        mode: ExportMode,
-        external_threshold: int = 1_048_576,  # 1 MB default before spilling to .data
-    ) -> str:
-        dest_dir = os.path.dirname(dest)
-        if dest_dir:
-            os.makedirs(dest_dir, exist_ok=True)
-        data_location = os.path.basename(dest) + ".data"
-        data_path = os.path.join(dest_dir or ".", data_location)
-
-        if mode == "web":
-            onnx.save_model(model_proto, dest, save_as_external_data=False)
-            # A previous standard export to the same path may have left a sidecar.
-            try:
-                if os.path.exists(data_path):
-                    os.remove(data_path)
-            except OSError:
-                pass
-            return dest
-
-        onnx.save_model(
-            model_proto,
-            dest,
-            save_as_external_data=True,
-            all_tensors_to_one_file=True,
-            location=data_location,
-            size_threshold=external_threshold,
-            convert_attribute=False,
-        )
-        # Only keep the .data sidecar if the export actually referenced external data.
-        if not any(init.external_data for init in model_proto.graph.initializer):
-            # No external payloads; remove an empty sidecar if one was produced.
-            try:
-                if os.path.exists(data_path) and os.path.getsize(data_path) == 0:
-                    os.remove(data_path)
-            except OSError:
-                pass
-        return dest
-
     _materialize_input_params_on_ir(result, param_map)
     protected: set[ir.Value] = set()
     if state_inputs is None:
@@ -835,12 +816,11 @@ def to_onnx(
     orient_four_bit_weights(result.graph, protected)
     if normalized_mode == "ir":
         return result
-
-    model_proto = ir.to_proto(result)
     if normalized_mode == "file":
         assert file_path is not None
-        return _save_model_proto(model_proto, file_path, mode=normalized_export_mode)
-    return model_proto
+        _write_files(result, file_path, normalized_export_mode)
+        return file_path
+    return ir.to_proto(result)
 
 
 @overload

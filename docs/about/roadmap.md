@@ -412,6 +412,11 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   model divided `x.mean(0)` by -1 and returned an empty array for `x[::-1]`, without an
   error. Use a name such as `"B"` for an axis of unknown size. This affected all releases
   since 0.9.0.
+* **An export replaces an earlier file.** With weights of at least 1 MiB, a second export to
+  a file in the working directory failed with `External data file exists`. In any other
+  folder, it added its weights to the old ones, so `model.onnx.data` grew with every export.
+  An export now replaces both files, and it needs less memory because it no longer copies
+  the weights. This affected the releases 0.10.2 to 0.21.0.
 * **An output can be an input.** With `input_names` and `output_names`, a function that
   returns an input unchanged or an array twice failed to export, for example
   `lambda x: (x, x + 1)`. With `output_names` alone, the input got the name of the output.
