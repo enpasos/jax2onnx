@@ -402,8 +402,32 @@ def atan2pi(y: jax.Array, x: jax.Array) -> jax.Array:
     return lax.atan2(y, x) / math.pi
 
 
+# The sum is half of pi. The first two have 33 bits, so that their product with an
+# integer below 2**20 is exact.
+_HALF_PI: Final[tuple[float, float, float]] = (
+    1.57079632673412561417e00,
+    6.07710050630396597660e-11,
+    2.02226624879595063154e-21,
+)
+
+
 def tan(x: jax.Array) -> jax.Array:
-    return lax.sin(x) / lax.cos(x)
+    """Reduce ``x`` by multiples of half of pi before the division.
+
+    The sine of ONNX Runtime has a small absolute error, which is a large relative
+    error near the poles and zeros of the tangent.
+    """
+    turns = jnp.round(x * (2 / math.pi))
+    first, second, rest = _HALF_PI
+    remainder = x - turns * first
+    shift = turns * second
+    angle = remainder - shift
+    angle = angle - (turns * rest - ((remainder - angle) - shift))
+    reduced = (turns != 0) & (jnp.abs(x) < 1e6)
+    angle = jnp.where(reduced, angle, x)
+    sin, cos = lax.sin(angle), lax.cos(angle)
+    odd = reduced & (turns != 2 * jnp.floor(turns / 2))
+    return jnp.where(odd, -cos, sin) / jnp.where(odd, sin, cos)
 
 
 def _split(x: jax.Array) -> tuple[jax.Array, jax.Array]:

@@ -176,6 +176,22 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 * **`jnp.mean` of integers loads.** It gave an invalid model. float16 numbers are now
   added in float32, as in JAX, so that a long axis does not overflow.
 
+#### Special functions
+
+* **Special functions agree with JAX in their whole range.** `gammainc`, `betainc`,
+  `erf_inv`, `digamma`, `lgamma`, `zeta` and others were inaccurate or wrong for part of
+  it.
+* **Special functions load in float64.** ONNX Runtime has no float64 kernels for `Erf`,
+  `Tan`, `Acos` and similar operators. This also affected `jax.random.normal` with
+  `prng_mode="threefry"`.
+* **`jnp.nextafter`, `jnp.spacing` and `jnp.frexp` are exact.** Close to a power of two
+  they could return another number, for example a mantissa of 1.0 instead of 0.5.
+  `jnp.nextafter` also failed for arguments of different shapes.
+* **`jnp.cumprod` works at every opset.** It needed opset 26. Below, it exports as a
+  `Loop`.
+* **`jnp.nancumprod` needs memory for its result only.** It built a square matrix over the
+  axis, and failed for 8-bit and 16-bit integers.
+
 #### Derivatives inside the model
 
 * **`jax.grad` reaches into `jax.jit`, `lax.scan`, `lax.cond` and `jax.checkpoint`.**

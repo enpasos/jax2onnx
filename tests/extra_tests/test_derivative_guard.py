@@ -23,12 +23,6 @@ from tests.extra_tests.test_vmap_consistency_guard import (
     _sample_inputs,
 )
 
-_INACCURATE: dict[str, str] = {
-    "digamma": "the export of lax.polygamma declares a wrong shape",
-    "igamma": "the export of lax.igamma_grad_a is not accurate",
-    "igammac": "the export of lax.igamma_grad_a is not accurate",
-}
-
 
 def _is_floating(value: Any) -> bool:
     return bool(jnp.issubdtype(jnp.result_type(value), jnp.floating))
@@ -45,8 +39,6 @@ def _first_cases() -> list[dict[str, Any]]:
 
 @pytest.mark.parametrize("tp", _first_cases(), ids=_case_id)
 def test_gradient_of_a_recorded_function(tp: dict[str, Any]) -> None:
-    if tp["component"] in _INACCURATE:
-        pytest.skip(_INACCURATE[tp["component"]])
     source = tp["callable"]
     if hasattr(source, "instantiate"):
         source = source.instantiate()

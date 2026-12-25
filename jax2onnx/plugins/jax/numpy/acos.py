@@ -50,17 +50,16 @@ _ACOS_PRIM: Final = make_jnp_primitive("jax.numpy.acos")
     testcases=[
         {
             "testcase": "jnp_acos_basic",
-            "run_only_f32_variant": True,
             "callable": lambda x: jnp.acos(x),
             "input_values": [np.array([-0.75, 0.0, 0.5], dtype=np.float32)],
             "post_check_onnx_graph": EG(
-                ["Acos:3"],
+                ["Acos:3", "Mul:3"],
+                mode="any",
                 no_unused_inputs=True,
             ),
         },
         {
             "testcase": "jnp_acos_int_promote",
-            "run_only_f32_variant": True,
             "callable": lambda x: jnp.acos(x),
             "input_values": [np.array([0, 1, 0], dtype=np.int32)],
             "expected_output_dtypes": [np.float32],
@@ -71,7 +70,6 @@ _ACOS_PRIM: Final = make_jnp_primitive("jax.numpy.acos")
         },
         {
             "testcase": "acos_vmap_batching",
-            "run_only_f32_variant": True,
             "callable": lambda x: jax.vmap(jnp.acos)(x),
             "input_values": [
                 np.array(
@@ -84,7 +82,6 @@ _ACOS_PRIM: Final = make_jnp_primitive("jax.numpy.acos")
             "testcase": "acos_grad_issue_batch_diff_rules",
             "callable": lambda x: jax.grad(lambda y: jnp.sum(jnp.acos(jnp.tanh(y))))(x),
             "input_shapes": [(2, 3)],
-            "run_only_f32_variant": True,
         },
     ],
 )
@@ -95,8 +92,9 @@ class JnpAcosPlugin(PrimitiveLeafPlugin):
 
     @staticmethod
     def abstract_eval(x: AbstractValue) -> ShapedArray:
+        # ONNX Runtime has no float64 kernel for Acos.
         return abstract_eval_via_orig_unary(
-            JnpAcosPlugin._PRIM, JnpAcosPlugin._FUNC_NAME, x
+            JnpAcosPlugin._PRIM, JnpAcosPlugin._FUNC_NAME, x, float64=False
         )
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:

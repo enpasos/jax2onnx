@@ -189,26 +189,10 @@ a table in the model.
   from its bits without `BitCast` (see
   [Bit Reinterpretation](#bit-reinterpretation-below-opset-26)). Scaling a uniform sample to a different interval and
   evaluating `erf_inv` for normal samples can introduce rounding differences.
-* CPU ONNX Runtime 1.32.0 lacks a float64 `Erf` kernel for `normal` and
-  `truncated_normal`, and lacks bfloat16 arithmetic kernels. For this
-  runtime, request `dtype=jnp.float32` explicitly when x64 is enabled.
+* CPU ONNX Runtime 1.32.0 lacks bfloat16 arithmetic kernels, so it cannot load a
+  model that draws bfloat16 samples.
   See also the [kernel gaps for `randint` on older runtimes](../about/dependencies.md#onnx-runtime-kernel-gaps).
 * Shapes passed to the samplers must be static.
-
-### Cumulative Products from Opset 26
-
-ONNX introduced `CumProd` in opset 26. `jnp.cumprod` and `lax.cumprod` export
-as that operator, so they need `opset=26` or newer. At the default opset 23 the
-export raises `NotImplementedError` and names the required opset.
-
-### Sign-Bit Functions from Opset 26
-
-`jnp.signbit` reads the sign bit of a floating-point value with
-`lax.bitcast_convert_type`, which exports as `BitCast` and needs `opset=26` or
-newer. From JAX 0.12.1 `jnp.modf` does the same to return a signed zero as the
-fractional part of an infinite input, so it needs opset 26 with that JAX
-version; with earlier versions it exports at the default opset 23. Below opset
-26 the export raises `NotImplementedError` and names the required opset.
 
 ### FP16 State before ONNX Runtime 1.30
 

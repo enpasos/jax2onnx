@@ -50,17 +50,16 @@ _ACOSH_PRIM: Final = make_jnp_primitive("jax.numpy.acosh")
     testcases=[
         {
             "testcase": "jnp_acosh_basic",
-            "run_only_f32_variant": True,
             "callable": lambda x: jnp.acosh(x),
             "input_values": [np.array([1.0, 2.0, 10.0], dtype=np.float32)],
             "post_check_onnx_graph": EG(
-                ["Acosh:3"],
+                ["Acosh:3", "Where:3"],
+                mode="any",
                 no_unused_inputs=True,
             ),
         },
         {
             "testcase": "jnp_acosh_int_promote",
-            "run_only_f32_variant": True,
             "callable": lambda x: jnp.acosh(x),
             "input_values": [np.array([1, 2, 3], dtype=np.int32)],
             "expected_output_dtypes": [np.float32],
@@ -71,7 +70,6 @@ _ACOSH_PRIM: Final = make_jnp_primitive("jax.numpy.acosh")
         },
         {
             "testcase": "acosh_vmap_batching",
-            "run_only_f32_variant": True,
             "callable": lambda x: jax.vmap(jnp.acosh)(x),
             "input_values": [
                 np.array(
@@ -86,7 +84,6 @@ _ACOSH_PRIM: Final = make_jnp_primitive("jax.numpy.acosh")
                 lambda y: jnp.sum(jnp.acosh(jnp.abs(y) + 1.1))
             )(x),
             "input_shapes": [(2, 3)],
-            "run_only_f32_variant": True,
         },
     ],
 )
@@ -97,8 +94,9 @@ class JnpAcoshPlugin(PrimitiveLeafPlugin):
 
     @staticmethod
     def abstract_eval(x: AbstractValue) -> ShapedArray:
+        # ONNX Runtime has no float64 kernel for Acosh.
         return abstract_eval_via_orig_unary(
-            JnpAcoshPlugin._PRIM, JnpAcoshPlugin._FUNC_NAME, x
+            JnpAcoshPlugin._PRIM, JnpAcoshPlugin._FUNC_NAME, x, float64=False
         )
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:

@@ -72,6 +72,7 @@ _REDUCTIONS: dict[str, Callable[[jax.Array], Any]] = {
     "argmax": lambda x: jnp.argmax(x, axis=1),
     "argmin": jnp.argmin,
     "cumsum": lambda x: jnp.cumsum(x, axis=1),
+    "cumprod": lambda x: jnp.cumprod(x, axis=1),
     "logsumexp": lambda x: jax.nn.logsumexp(x.astype(jnp.float32), axis=1),
     "ptp": lambda x: jnp.ptp(x, axis=1),
     "count_nonzero": lambda x: jnp.count_nonzero(x > 2, axis=0),

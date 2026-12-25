@@ -50,17 +50,16 @@ _ATANH_PRIM: Final = make_jnp_primitive("jax.numpy.atanh")
     testcases=[
         {
             "testcase": "jnp_atanh_basic",
-            "run_only_f32_variant": True,
             "callable": lambda x: jnp.atanh(x),
             "input_values": [np.array([-0.75, 0.0, 0.5], dtype=np.float32)],
             "post_check_onnx_graph": EG(
-                ["Atanh:3"],
+                ["Atanh:3", "Div:3"],
+                mode="any",
                 no_unused_inputs=True,
             ),
         },
         {
             "testcase": "jnp_atanh_int_promote",
-            "run_only_f32_variant": True,
             "callable": lambda x: jnp.atanh(x),
             "input_values": [np.array([0, 0, 0], dtype=np.int32)],
             "expected_output_dtypes": [np.float32],
@@ -71,7 +70,6 @@ _ATANH_PRIM: Final = make_jnp_primitive("jax.numpy.atanh")
         },
         {
             "testcase": "atanh_vmap_batching",
-            "run_only_f32_variant": True,
             "callable": lambda x: jax.vmap(jnp.atanh)(x),
             "input_values": [
                 np.array(
@@ -86,7 +84,6 @@ _ATANH_PRIM: Final = make_jnp_primitive("jax.numpy.atanh")
                 lambda y: jnp.sum(jnp.atanh(0.99 * jnp.tanh(y)))
             )(x),
             "input_shapes": [(2, 3)],
-            "run_only_f32_variant": True,
         },
     ],
 )
@@ -97,8 +94,9 @@ class JnpAtanhPlugin(PrimitiveLeafPlugin):
 
     @staticmethod
     def abstract_eval(x: AbstractValue) -> ShapedArray:
+        # ONNX Runtime has no float64 kernel for Atanh.
         return abstract_eval_via_orig_unary(
-            JnpAtanhPlugin._PRIM, JnpAtanhPlugin._FUNC_NAME, x
+            JnpAtanhPlugin._PRIM, JnpAtanhPlugin._FUNC_NAME, x, float64=False
         )
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:

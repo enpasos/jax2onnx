@@ -50,17 +50,16 @@ _ATAN_PRIM: Final = make_jnp_primitive("jax.numpy.atan")
     testcases=[
         {
             "testcase": "jnp_atan_basic",
-            "run_only_f32_variant": True,
             "callable": lambda x: jnp.atan(x),
             "input_values": [np.array([-2.0, 0.0, 3.5], dtype=np.float32)],
             "post_check_onnx_graph": EG(
-                ["Atan:3"],
+                ["Atan:3", "Mul:3"],
+                mode="any",
                 no_unused_inputs=True,
             ),
         },
         {
             "testcase": "jnp_atan_int_promote",
-            "run_only_f32_variant": True,
             "callable": lambda x: jnp.atan(x),
             "input_values": [np.array([-2, 0, 3], dtype=np.int32)],
             "expected_output_dtypes": [np.float32],
@@ -71,7 +70,6 @@ _ATAN_PRIM: Final = make_jnp_primitive("jax.numpy.atan")
         },
         {
             "testcase": "atan_vmap_batching",
-            "run_only_f32_variant": True,
             "callable": lambda x: jax.vmap(jnp.atan)(x),
             "input_shapes": [(3, 4)],
         },
@@ -79,7 +77,6 @@ _ATAN_PRIM: Final = make_jnp_primitive("jax.numpy.atan")
             "testcase": "atan_grad_issue_batch_diff_rules",
             "callable": lambda x: jax.grad(lambda y: jnp.sum(jnp.atan(y)))(x),
             "input_shapes": [(2, 3)],
-            "run_only_f32_variant": True,
         },
     ],
 )
@@ -90,8 +87,9 @@ class JnpAtanPlugin(PrimitiveLeafPlugin):
 
     @staticmethod
     def abstract_eval(x: AbstractValue) -> ShapedArray:
+        # ONNX Runtime has no float64 kernel for Atan.
         return abstract_eval_via_orig_unary(
-            JnpAtanPlugin._PRIM, JnpAtanPlugin._FUNC_NAME, x
+            JnpAtanPlugin._PRIM, JnpAtanPlugin._FUNC_NAME, x, float64=False
         )
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
