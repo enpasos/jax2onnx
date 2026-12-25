@@ -21,6 +21,7 @@ from jax2onnx.plugins._ir_shapes import (
     _is_static_int,
     _stamp_type_and_shape,
 )
+from jax2onnx.plugins._paddings import pad_spatial_axes
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph
 from jax2onnx.plugins._utils import inline_reshape_initializer
@@ -314,19 +315,16 @@ class ConvPlugin(PrimitiveLeafPlugin):
         if groups != 1:
             conv_kwargs["group"] = groups
 
-        if isinstance(padding, str):
-            mode = padding.upper()
-            if mode == "VALID":
-                conv_kwargs["pads"] = [0] * (2 * num_spatial)
-            elif mode in {"SAME", "SAME_UPPER"}:
-                conv_kwargs["auto_pad"] = "SAME_UPPER"
-            elif mode == "SAME_LOWER":
-                conv_kwargs["auto_pad"] = "SAME_LOWER"
-            else:
-                raise NotImplementedError(f"Unsupported padding mode {padding!r}")
-        else:
-            pad_pairs = tuple((int(lo), int(hi)) for lo, hi in tuple(padding))
-            conv_kwargs["pads"] = [p[0] for p in pad_pairs] + [p[1] for p in pad_pairs]
+        input_val, pads = pad_spatial_axes(
+            ctx,
+            input_val,
+            padding,
+            sizes=x_shape[-num_spatial:],
+            window=weight_var.aval.shape[2:],
+            strides=strides,
+            dilations=dilations,
+        )
+        conv_kwargs.update(pads)
 
         conv_inputs = [input_val, w_val]
         if use_bias and bias_val is not None:

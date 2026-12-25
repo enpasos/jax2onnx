@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Dict, TypeAlias, Union, cast
+from typing import TYPE_CHECKING, Any, Dict, TypeAlias, Union, cast
 
+from jax2onnx._compat.jax import InconclusiveDimensionOperation
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.utils.shape_poly import (
@@ -22,6 +23,14 @@ if TYPE_CHECKING:
 CacheKey = Union[str, int]
 OperandsTuple = tuple[DimExprLike | int, ...]
 TermWithMultiplier: TypeAlias = DimTermWithCoeff
+
+
+def _is_never_negative(size: DimExprLike | int) -> bool:
+    """Whether ``size`` is at least 0 for all values of the unknown sizes in it."""
+    try:
+        return bool(cast(Any, size) >= 0)
+    except InconclusiveDimensionOperation:
+        return False
 
 
 class LowerDimExpr:
@@ -99,6 +108,24 @@ class LowerDimExpr:
         value.type = ir.TensorType(ir.DataType.INT64)
         _ensure_value_metadata(self.ctx, value)
 
+    def _divisible(self, dividend: ir.Value, divisor: ir.Value) -> ir.Value:
+        """Subtract the remainder, which has the sign of ``divisor`` as in Python."""
+        remainder = cast(
+            ir.Value,
+            self.ctx.builder.Mod(
+                dividend, divisor, _outputs=[self.ctx.fresh_name("dimexpr_mod")]
+            ),
+        )
+        self._set_metadata(remainder)
+        result = cast(
+            ir.Value,
+            self.ctx.builder.Sub(
+                dividend, remainder, _outputs=[self.ctx.fresh_name("dimexpr_sub")]
+            ),
+        )
+        self._set_metadata(result)
+        return result
+
     def _convert_op(self, name: str, operands: list[ir.Value]) -> ir.Value:
         if name == "floordiv":
             result = cast(
@@ -142,6 +169,9 @@ class LowerDimExpr:
             return self.compute_cache[key]
 
         operand_vals = [self._lower_expr(operand) for operand in operands]
+        if name == "floordiv" and not all(map(_is_never_negative, operands)):
+            # Div rounds towards zero and Python downwards, as in -(-n // 2).
+            operand_vals[0] = self._divisible(*operand_vals)
         result_value = self._convert_op(name, operand_vals)
 
         self.compute_cache[key] = result_value

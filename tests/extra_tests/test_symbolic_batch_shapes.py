@@ -111,6 +111,26 @@ def test_every_axis_can_have_an_unknown_size(
     assert_matches_jax(fn, x, specs=[jax.ShapeDtypeStruct(("B", "N"), jnp.float32)])
 
 
+@pytest.mark.parametrize("size", [1, 4, 5])
+@pytest.mark.parametrize(
+    "fn",
+    [
+        lambda x: x[: -(-x.shape[0] // 2)],
+        lambda x: jnp.zeros(3 + (x.shape[0] - 5) // 2) + x[0],
+        lambda x: x + (-x.shape[0]) // 3,
+        lambda x: x + (-x.shape[0]) % 3,
+        lambda x: jnp.pad(x, (0, -x.shape[0] % 4)),
+        lambda x: jnp.resize(x, (2, 3)),
+    ],
+    ids=["ceil", "floor", "number", "remainder", "to-a-multiple", "resize"],
+)
+def test_divided_sizes_round_as_in_python(
+    fn: Callable[[jax.Array], jax.Array], size: int
+) -> None:
+    x = np.random.default_rng(0).normal(size=size).astype(np.float32)
+    assert_matches_jax(fn, x, specs=[jax.ShapeDtypeStruct(("B",), jnp.float32)])
+
+
 @pytest.mark.parametrize("fn", [jnp.cumprod, jnp.cumsum], ids=["prod", "sum"])
 def test_cumulative_over_all_axes(fn: Callable[[jax.Array], jax.Array]) -> None:
     name = fn.__name__

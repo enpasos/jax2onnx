@@ -14,13 +14,16 @@ that cannot compute them:
 - ``(1 / y) * z`` becomes ``z / y``. For integers, that is another number.
 - The float16 product of a constant matrix and an array whose first axis was moved
   becomes a ``FusedMatMul`` that ends the process while the session is created.
+- A ``Pad`` in front of an ``AveragePool`` becomes its padding. Older versions reject
+  one that is as large as the window. Below opset 21, version 1.24 divides by too few
+  elements if the end has more padding than the start.
 
 The replacements compute the same values and match none of these patterns.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Final
 
 import numpy as np
@@ -34,7 +37,7 @@ _KEEPS_TRANSPOSE: Final[frozenset[str]] = frozenset(
 )
 
 
-_FUSED: Final[frozenset[str]] = frozenset({"Div", "MatMul", "Sigmoid"})
+_FUSED: Final[frozenset[str]] = frozenset({"AveragePool", "Div", "MatMul", "Sigmoid"})
 
 # ONNX Runtime rewrites the division only for these integers.
 _DIVIDED_INTEGERS: Final[frozenset[ir.DataType]] = frozenset(
@@ -62,31 +65,40 @@ class _Origins:
                         self._arguments.setdefault(parameter, []).append(argument)
         return self._arguments.get(value, [])
 
+    def writers(self, value: ir.Value | None) -> Iterator[ir.Node]:
+        """The operators that write ``value``, also inside or outside a Function."""
+        pending: list[ir.Value | None] = [value]
+        seen: set[ir.Value] = set()
+        while pending:
+            current: ir.Value | None = pending.pop()
+            if current is None or current in seen:
+                continue
+            seen.add(current)
+            node: ir.Node | None = current.producer()
+            if node is None:
+                pending.extend(self.arguments(current))
+                continue
+            function = self._model.functions.get(node.op_identifier())
+            if function is None:
+                yield node
+            else:
+                pending.append(function.outputs[current.index() or 0])
+
     def is_transposed(
         self, value: ir.Value | None, moves: Callable[[ir.Node], bool]
     ) -> bool:
         """Whether a ``Transpose`` for which ``moves`` holds can end up at ``value``."""
         pending: list[ir.Value | None] = [value]
-        seen: set[ir.Node | ir.Value] = set()
+        seen: set[ir.Node] = set()
         while pending:
-            current: ir.Value | None = pending.pop()
-            if current is None:
-                continue
-            node: ir.Node | None = current.producer()
-            place: ir.Node | ir.Value = current if node is None else node
-            if place in seen:
-                continue
-            seen.add(place)
-            if node is None:
-                pending.extend(self.arguments(current))
-                continue
-            if node.op_type == "Transpose" and moves(node):
-                return True
-            function = self._model.functions.get(node.op_identifier())
-            if function is not None:
-                pending.append(function.outputs[current.index() or 0])
-            elif node.op_type not in _KEEPS_TRANSPOSE:
-                pending.extend(node.inputs)
+            for node in self.writers(pending.pop()):
+                if node in seen:
+                    continue
+                seen.add(node)
+                if node.op_type == "Transpose" and moves(node):
+                    return True
+                if node.op_type not in _KEEPS_TRANSPOSE:
+                    pending.extend(node.inputs)
         return False
 
     def is_constant(self, value: ir.Value | None) -> bool:
@@ -240,13 +252,39 @@ def _negate_twice(division: ir.Node, names: FreshNames) -> None:
     )
 
 
+def _is_padded(pool: ir.Node, origins: _Origins, opset: int) -> bool:
+    """Whether a ``Pad`` in front of ``pool`` must not become its padding."""
+    window: Sequence[int] = pool.attributes.get_ints("kernel_shape", ())
+    for pad in origins.writers(pool.inputs[0]):
+        if pad.op_type != "Pad":
+            continue
+        pads: ir.Value | None = pad.inputs[1]
+        amounts = None if pads is None else ir.convenience.get_const_tensor(pads)
+        if opset < 21 or amounts is None:
+            return True
+        if (amounts.numpy().reshape(2, -1)[:, -len(window) :] >= window).any():
+            return True
+    return False
+
+
+def _keep_padding_apart(pool: ir.Node) -> None:
+    """State that ``pool`` has no padding, which ONNX Runtime does not change."""
+    if not any(pool.attributes.get_ints("pads", ())):
+        pool.attributes.pop("pads", None)
+        pool.attributes["auto_pad"] = ir.AttrString("auto_pad", "VALID")
+
+
 def avoid_unsupported_fusions(model: ir.Model) -> None:
     """Rewrite the patterns that ONNX Runtime fuses but computes wrongly or not."""
     names: FreshNames = FreshNames(model)
     origins: _Origins = _Origins(model)
-    for graph, _ in model_graphs(model):
+    for graph, opset in model_graphs(model):
         for node in list(graph.all_nodes()):
             if node.domain not in STANDARD_DOMAINS or node.op_type not in _FUSED:
+                continue
+            if node.op_type == "AveragePool":
+                if _is_padded(node, origins, opset):
+                    _keep_padding_apart(node)
                 continue
             dtype: ir.DataType | None = tensor_dtype(node.inputs[0])
             is_float64: bool = dtype is ir.DataType.DOUBLE

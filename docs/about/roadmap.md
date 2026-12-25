@@ -278,6 +278,36 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   this, so a runtime that follows the text returned the opposite result. The model now
   compares a uniform number with the probability, as JAX does.
 
+#### Convolutions and windows
+
+* **Averages over small windows are correct.** With `padding="SAME"` and a window smaller
+  than the stride, such as 2×2 at every fourth pixel, `avg_pool` of Flax returned wrong
+  numbers in ONNX Runtime, without an error. `max_pool` returned wrong numbers in older
+  versions of the runtime and fails in newer ones. This affected all releases since 0.9.0.
+* **Averages at the border are correct in ONNX Runtime 1.24.** If the end of an axis gets
+  more padding than the start, as with `padding="SAME"` and a window of two elements,
+  `avg_pool` of Flax divided by too few elements at the lower and right border, without an
+  error. This affected all releases since 0.9.0, and the average pools of Equinox since
+  0.12.5. ONNX Runtime 1.25 and later calculate the same models correctly.
+* **Paddings are numbers.** The model named the padding `SAME` and left the calculation to
+  the runtime. The ONNX standard keeps this only for old models, and runtimes calculate it
+  differently. It is now used only if the padding depends on a size that is unknown at
+  export.
+* **Dilated convolutions keep their padding.** Flax `Conv` with `kernel_dilation` and an
+  image of unknown size was exported without any padding, so the result was too small. There
+  was no error, in all releases since 0.9.0. In Equinox, such a layer did not run at all.
+* **Every convolution and window accepts images of unknown size.** `lax.reduce_window` and
+  `lax.conv_general_dilated` with strides and `padding="SAME"` failed. `"SAME_LOWER"` works
+  as well.
+* **Generic pools know their size.** After `flax.linen.pool` with strides on an image of
+  unknown size, `y.shape` was the shape of the input. This also affected an `avg_pool` that
+  is imported by name, with `count_include_pad=False`.
+* **All pools of Equinox export.** The runtime rejected a padding as large as the window.
+  `use_ceil=True` works with an image of unknown size.
+* **More transposed convolutions of Linen export.** With a stride larger than the kernel,
+  current versions of ONNX Runtime rejected the model. Explicit paddings raised a
+  `TypeError`.
+
 #### Loops and symbolic sizes
 
 * **Loops keep every known size.** The export replaced the length of `lax.scan` by an
@@ -287,6 +317,12 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 * **Sorting works along an axis of symbolic size.** This includes `jnp.sort`,
   `jnp.argsort`, `jnp.median` and `jnp.quantile` over a batch whose size is not known at
   export. `jnp.sort` also takes `axis=None`.
+* **Every axis can have an unknown size.** `jnp.split`, `jnp.pad`, `lax.top_k` and
+  `jnp.fft.fft(x, n)` failed for the axis that they work on. `jax.nn.dot_product_attention`
+  failed for an unknown number of heads.
+* **Divided sizes are rounded as in Python.** Half of an odd unknown size, rounded up as in
+  `x[:-(-x.shape[0] // 2)]`, was rounded down, without an error. This affected the releases
+  0.10.4 to 0.21.0. `jnp.resize` works with unknown sizes.
 * **`jnp.arange(x.shape[0])` has the size of `x`.** With a symbolic batch size, it could not
   be added to a column of `x`.
 * **Statistics of a batch export.** `jax.lax.psum`, `pmean`, `pmax` and `pmin` work over an
