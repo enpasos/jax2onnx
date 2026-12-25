@@ -126,6 +126,16 @@ decoded output with the prepared JAX computation. See the
 [working raw-bit validation example](https://github.com/enpasos/jax2onnx/blob/main/tests/extra_tests/test_log1p_expm1_precision.py).
 Validate the provider and optimization settings used for deployment.
 
+### ONNX Tools
+
+Two tools of the `onnx` package damage some valid models. This was checked with version
+1.24.0 and models written by hand.
+
+- `onnx.version_converter` drops the [ONNX functions](onnx_functions.md) of a model. Export
+  with the `opset` that you need, or call `onnx.inliner.inline_local_functions` first.
+- `onnx.compose.add_prefix` does not rename weights that a branch or loop reads from the
+  surrounding graph. To connect two models, export one JAX function that calls both.
+
 ### BF16 Operators by Opset
 
 ONNX admitted BF16 one operator at a time: `Conv`, the pooling operators and

@@ -110,6 +110,7 @@ _VALID_RETURN_MODES = {"proto", "ir", "file"}
 ExportMode = Literal["standard", "web"]
 _VALID_EXPORT_MODES = {"standard", "web"}
 _EXTERNAL_DATA_THRESHOLD = 1_048_576  # bytes of a weight that gets into its own file
+_LARGEST_FILE = 2**31 - 1  # bytes; a limit of the format
 NormalizationMode = Literal["auto", "prefer_native", "force_decomposed"]
 _VALID_NORMALIZATION_MODES = {"auto", "prefer_native", "force_decomposed"}
 
@@ -434,6 +435,17 @@ def _write_files(model: ir.Model, path: str, mode: ExportMode) -> None:
         os.makedirs(folder, exist_ok=True)
     weights: list[str | None] = []
     if mode == "web":
+        size = sum(
+            value.const_value.nbytes
+            for graph in model.graphs()
+            for value in graph.initializers.values()
+            if value.const_value is not None
+        )
+        if size > _LARGEST_FILE:
+            raise ValueError(
+                f"The weights have {size:,} bytes, but one ONNX file can hold at most "
+                f"{_LARGEST_FILE:,}. export_mode='standard' uses a second file for them."
+            )
         ir.save(model, path)
     else:
         ir.save(
