@@ -9,6 +9,7 @@ from typing import Any
 
 import jax
 from jax import lax
+from jax.experimental import sparse
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -97,6 +98,31 @@ def test_composites_of_complex_numbers_match_jax() -> None:
         return lax.composite(lambda z: z * jnp.exp(1j * z.real), name="example.turn")(z)
 
     assert_matches_jax(rotated, _X + 1j * _X[::-1], rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("storage", ["BCOO", "BCSR", "COO", "CSR"])
+def test_products_with_a_sparse_matrix_match_jax(storage: str) -> None:
+    dense = np.zeros((5, 4), np.float32)
+    dense[[0, 1, 1, 4], [3, 0, 2, 1]] = [1.5, -2, 0.5, 3]
+    matrix = getattr(sparse, storage).fromdense(jnp.asarray(dense))
+
+    model = assert_matches_jax(lambda x: matrix @ x, _X, rtol=1e-6)
+    # The size of the graph does not depend on the matrix.
+    assert len(model.graph.node) <= 4
+    assert_matches_jax(lambda x: matrix @ x, _X, specs=[(4, "N")], rtol=1e-6)
+    assert_matches_jax(lambda x: matrix @ x[:, 0], _X, rtol=1e-6)
+
+
+def test_operations_on_sparse_matrices_match_jax() -> None:
+    dense = np.where(_X > 0, _X, 0)
+    matrix = sparse.BCOO.fromdense(dense)
+
+    def combined(values: jax.Array) -> list[jax.Array]:
+        other = sparse.BCOO((values, matrix.indices), shape=matrix.shape)
+        square = matrix.T @ other
+        return [other.todense(), (matrix + other).todense(), square.todense()]
+
+    assert_matches_jax(combined, np.asarray(matrix.data) + 1, rtol=1e-6)
 
 
 def _primitive(name: str, implementation: Callable[..., Any]) -> Primitive:

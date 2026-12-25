@@ -405,6 +405,8 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   `lax.custom_root` and functions with `jax.custom_batching.custom_vmap`. The solvers of
   Lineax, Optimistix and Diffrax use primitives of their own. Models with them, such as
   neural differential equations, can be exported now.
+* **Sparse matrices of `jax.experimental.sparse` export.** The product with a sparse
+  matrix, such as the adjacency matrix of a graph neural network, takes three or four nodes.
 * **`jax.debug.print` and `jax.debug.callback` no longer stop an export.** The model
   leaves them out, with a warning.
 * **An error explains why Python code cannot be exported.** It appears for
