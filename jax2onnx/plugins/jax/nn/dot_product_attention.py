@@ -31,14 +31,17 @@ from numpy.typing import ArrayLike
 
 from jax2onnx.plugins._attention_utils import expand_grouped_kv_heads
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins._ir_shapes import _stamp_type_and_shape, _to_ir_dim_for_shape
+from jax2onnx.plugins._ir_shapes import (
+    _ensure_value_metadata,
+    _stamp_type_and_shape,
+    _to_ir_dim_for_shape,
+)
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
 )
-from jax2onnx.plugins.jax.lax.scatter_utils import (
-    _ensure_value_metadata as _ensure_value_metadata,
+from jax2onnx.plugins.jax.lax._index_utils import (
     _gather_int_scalar,
     _scalar_i64,
     _shape_of,

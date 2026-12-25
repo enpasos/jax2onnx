@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, ClassVar, Final, TypeAlias, cast
+from typing import Any, ClassVar, Final, TypeAlias
 
 import jax
 import jax.numpy as jnp
@@ -25,6 +25,8 @@ from jax2onnx.plugins._ir_shapes import (
     _stamp_type_and_shape,
 )
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
+from jax2onnx.plugins._utils import cast_value_to_dtype
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -36,6 +38,13 @@ from jax2onnx.plugins.plugin_system import (
 
 
 _TAKE_PRIM: Final = make_jnp_primitive("jax.numpy.take")
+
+
+def _known_to_be_outside(indices: np.ndarray[Any, Any] | None, size: DimInput) -> bool:
+    """Whether a constant index lies outside an axis of a known size."""
+    if indices is None or not isinstance(size, int):
+        return False
+    return bool(np.any((indices < -size) | (indices >= size)))
 
 
 def _take_positions(*, dtype: DTypeLike, key: jax.Array) -> Callable[..., jax.Array]:
@@ -52,33 +61,6 @@ def _canonical_axis(axis: int, rank: int) -> int:
     if axis_norm < 0 or axis_norm >= rank:
         raise ValueError(f"jnp.take axis {axis} out of bounds for rank {rank}")
     return axis_norm
-
-
-def _as_int64(
-    ctx: LoweringContextProtocol,
-    value: ir.Value,
-    shape: tuple[DimInput, ...],
-    name_hint: str,
-) -> ir.Value:
-    current_type = getattr(value, "type", None)
-    current_dtype = getattr(current_type, "dtype", None)
-    if current_dtype == ir.DataType.INT64:
-        _stamp_type_and_shape(value, shape)
-        _ensure_value_metadata(ctx, value)
-        return value
-
-    cast_val = cast(
-        ir.Value,
-        ctx.builder.Cast(
-            value,
-            _outputs=[ctx.fresh_name(name_hint)],
-            to=int(ir.DataType.INT64.value),
-        ),
-    )
-    cast_val.type = ir.TensorType(ir.DataType.INT64)
-    _stamp_type_and_shape(cast_val, shape)
-    _ensure_value_metadata(ctx, cast_val)
-    return cast_val
 
 
 @register_native_primitive(
@@ -103,7 +85,7 @@ def _as_int64(
             "input_dtypes": [jnp.float32],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
-                ["Range:10 -> Cast:10 -> Gather:Bx16"],
+                ["Range:10 -> Gather:Bx16"],
                 symbols={"B": None},
             ),
         },
@@ -183,13 +165,20 @@ class JnpTakePlugin(PrimitiveLeafPlugin):
         if not np.issubdtype(indices_dtype, np.integer):
             raise TypeError("jnp.take indices must be integer typed")
 
-        indices_shape: tuple[DimInput, ...] = tuple(
-            getattr(indices_var.aval, "shape", ())
-        )
-        indices_val = _as_int64(ctx, indices_val, indices_shape, "take_indices_int64")
-
         arr_shape = tuple(getattr(arr_var.aval, "shape", ()))
         axis = _canonical_axis(int(axis_param), len(arr_shape))
+        if _known_to_be_outside(ctx.try_evaluate_const(indices_var), arr_shape[axis]):
+            # JAX marks these entries as invalid, for instance with NaN. At run
+            # time ONNX Runtime reports an index outside the array instead.
+            original = get_orig_impl(self._PRIM, self._FUNC_NAME)
+            lower_decomposition(
+                ctx, eqn, lambda arr, indices: original(arr, indices, axis=axis)
+            )
+            return
+        if indices_val.dtype not in (ir.DataType.INT32, ir.DataType.INT64):
+            indices_val = cast_value_to_dtype(
+                ctx, indices_val, ir.DataType.INT64, name_hint="take_indices"
+            )
 
         result = ctx.builder.Gather(
             arr_val,

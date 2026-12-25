@@ -28,6 +28,12 @@ from jax2onnx.ir_utils import (
     tensor_attr,
 )
 from .ir_builder import IRBuilder
+from .index_calculations import (
+    MAX_INDEX_ENTRIES,
+    calculate,
+    calculate_sizes,
+    is_index_calculation,
+)
 from .ir_constants import ConstantFolder
 from .lower_dimexpr import LowerDimExpr
 from .state_inputs import StateInputs
@@ -171,6 +177,20 @@ def _maybe_shape(aval: Any) -> Optional[Tuple[Any, ...]]:
 _STACKTRACE_METADATA_ENV: Final[str] = "JAX2ONNX_ENABLE_STACKTRACE_METADATA"
 
 
+def _tensor_form(dtype: Any, shape: tuple[Any, ...]) -> dict[str, Any]:
+    """The type and shape of an array in the model.
+
+    A complex array is a real one whose last axis holds the two parts.
+    """
+    if np.issubdtype(dtype, np.complexfloating):
+        dtype = np.float64 if dtype == np.complex128 else np.float32
+        shape = (*shape, 2)
+    return {
+        "type": ir.TensorType(numpy_dtype_to_ir(dtype)),
+        "shape": _to_ir_shape(shape),
+    }
+
+
 class IRContext:
     def __init__(
         self,
@@ -236,6 +256,10 @@ class IRContext:
         self._external_flag_resolver: Callable[[str], ir.Value] | None = None
         self._state_inputs: StateInputs | None = None
         self._const_folder = ConstantFolder()
+        # The results of index calculations that need no input of the model.
+        self._constants: dict[ir.Value, np.ndarray] = {}
+        # Integers that are calculated from the sizes of symbolic axes.
+        self._sizes: dict[ir.Value, tuple[Any, ...]] = {}
         self._current_eqn: JaxprEqn | None = None
         self._primitive_call_records: list[RecordedPrimitiveCallLog] = []
         self._lowering_record_depth: int = 0
@@ -263,7 +287,51 @@ class IRContext:
         self._const_folder.register_handler(prim_name, handler)
 
     def try_evaluate_const(self, var: Any) -> Optional[NDArray[np.generic]]:
-        return self._const_folder.try_evaluate(var)
+        known = self._const_folder.try_evaluate(var)
+        if known is None and (value := self.lookup_value_for_var(var)) is not None:
+            known = self._constants.get(value)
+        return known
+
+    def note_index_calculation(self, eqn: JaxprEqn) -> None:
+        """Remember the results of ``eqn`` if they depend on no input of the model.
+
+        The nodes of ``eqn`` stay. They disappear from the finished model if only
+        operators that know their indices use the results.
+        """
+        if not is_index_calculation(eqn):
+            self._note_size_calculation(eqn)
+            return
+        operands = []
+        for atom in eqn.invars:
+            operand = self.try_evaluate_const(atom)
+            if operand is None:
+                self._note_size_calculation(eqn)
+                return
+            operands.append(operand)
+        for var, result in zip(eqn.outvars, calculate(eqn, operands) or ()):
+            value = self.lookup_value_for_var(var)
+            if value is not None:
+                self._constants[value] = result
+
+    def known_integers(self, var: Any) -> tuple[Any, ...] | None:
+        """The entries of ``var``: numbers, or expressions of symbolic sizes.
+
+        The result is None if they depend on more than the sizes of the inputs.
+        """
+        constant = self.try_evaluate_const(var)
+        if constant is None:
+            value = self.lookup_value_for_var(var)
+            return None if value is None else self._sizes.get(value)
+        if constant.dtype.kind not in "iu" or constant.size > MAX_INDEX_ENTRIES:
+            return None
+        return tuple(constant.reshape(-1).tolist())
+
+    def _note_size_calculation(self, eqn: JaxprEqn) -> None:
+        """Remember a result that depends only on the sizes of symbolic axes."""
+        sizes = calculate_sizes(eqn, self.known_integers)
+        value = None if sizes is None else self.lookup_value_for_var(eqn.outvars[0])
+        if sizes is not None and value is not None:
+            self._sizes[value] = sizes
 
     @property
     def opset(self) -> int:
@@ -692,11 +760,7 @@ class IRContext:
         aval_dtype = _maybe_dtype(aval)
         if aval_dtype is None:
             raise TypeError("Aval missing dtype")
-        val = ir.Value(
-            name=f"in_{index}",
-            type=ir.TensorType(numpy_dtype_to_ir(aval_dtype)),
-            shape=_to_ir_shape(shp),
-        )
+        val = ir.Value(name=f"in_{index}", **_tensor_form(aval_dtype, shp))
         self.builder._var2val[var] = val
         self.add_graph_input_value(val)
         self.record_symbolic_dim_origins(shp, val)
@@ -789,8 +853,7 @@ class IRContext:
             raise TypeError("Aval missing shape")
         v = ir.Value(
             name=name_hint or self.fresh_name("v"),
-            type=ir.TensorType(numpy_dtype_to_ir(aval_dtype)),
-            shape=_to_ir_shape(shape_tuple),
+            **_tensor_form(aval_dtype, shape_tuple),
         )
         self.builder._var2val[var] = v
         return v

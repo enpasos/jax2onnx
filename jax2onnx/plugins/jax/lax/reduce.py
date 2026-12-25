@@ -2,94 +2,30 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-from typing import Any, cast
+from collections.abc import Callable, Sequence
+import math
 
 import jax
-import numpy as np
+from jax import lax
 import jax.numpy as jnp
+import numpy as np
 
+from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax.lax._reduce_utils import (
-    lower_boolean_reduction,
-    lower_reduction,
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
+from jax2onnx.plugins.jax.lax._reducers import (
+    MONOIDS,
+    array_reducer,
+    fold,
+    identity,
+    monoid_name,
+    starts_with_identity,
 )
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
 )
-
-
-def _canonical_reducer_name(name: str | None) -> str | None:
-    if name is None:
-        return None
-
-    base = name.split(".")[-1]
-    alias_map = {
-        "maximum": "max",
-        "minimum": "min",
-        "logical_and": "and",
-        "logical_or": "or",
-        "logical_xor": "xor",
-    }
-    return alias_map.get(base, base)
-
-
-def _extract_reducer_primitive_name(params: dict[str, Any]) -> str | None:
-    jaxpr_obj = params.get("jaxpr") or params.get("computation")
-    jaxpr = getattr(jaxpr_obj, "jaxpr", jaxpr_obj)
-    eqns = tuple(getattr(jaxpr, "eqns", ()) or ())
-    outvars = tuple(getattr(jaxpr, "outvars", ()) or ())
-    if len(eqns) != 1 or len(outvars) != 1:
-        return None
-    inner = eqns[0]
-    inner_outvars = tuple(getattr(inner, "outvars", ()) or ())
-    if len(inner_outvars) != 1 or inner_outvars[0] != outvars[0]:
-        return None
-    primitive = getattr(inner, "primitive", None)
-    return _canonical_reducer_name(getattr(primitive, "name", None))
-
-
-def _extract_scalar_literal(var: Any) -> np.ndarray | None:
-    if hasattr(var, "val"):
-        arr = np.asarray(getattr(var, "val"))
-        if arr.ndim == 0:
-            return cast(np.ndarray, arr)
-    return None
-
-
-def _is_identity_init(reducer: str, init_arr: np.ndarray, dtype: np.dtype) -> bool:
-    val: Any = init_arr.item()
-    if reducer == "add":
-        return bool(np.asarray(val == 0))
-    if reducer == "mul":
-        return bool(np.asarray(val == 1))
-    if reducer == "max":
-        if np.issubdtype(dtype, np.floating):
-            return bool(np.isneginf(val))
-        if np.issubdtype(dtype, np.integer):
-            return int(val) == np.iinfo(dtype).min
-        return False
-    if reducer == "min":
-        if np.issubdtype(dtype, np.floating):
-            return bool(np.isposinf(val))
-        if np.issubdtype(dtype, np.integer):
-            return int(val) == np.iinfo(dtype).max
-        return False
-    if reducer == "and":
-        if np.issubdtype(dtype, np.bool_):
-            return bool(val is True)
-        if np.issubdtype(dtype, np.integer):
-            return int(val) == np.iinfo(dtype).max
-        return False
-    if reducer in {"or", "xor"}:
-        if np.issubdtype(dtype, np.bool_):
-            return bool(val is False)
-        if np.issubdtype(dtype, np.integer):
-            return int(val) == 0
-        return False
-    return False
 
 
 @register_native_primitive(
@@ -146,69 +82,71 @@ def _is_identity_init(reducer: str, init_arr: np.ndarray, dtype: np.dtype) -> bo
                 no_unused_inputs=True,
             ),
         },
+        {
+            "testcase": "reduce_with_start_value",
+            "callable": lambda x: jax.lax.reduce(x, 2.0, jax.lax.add, (1,)),
+            "input_shapes": [("B", 4, 3)],
+            "post_check_onnx_graph": EG(
+                ["ReduceSum:Bx3 -> Add:Bx3"],
+                symbols={"B": None},
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "reduce_with_own_function",
+            "callable": lambda x: jax.lax.reduce(x, -np.inf, jnp.logaddexp, (1,)),
+            "input_shapes": [("B", 4, 3)],
+            "post_check_onnx_graph": EG(["Loop"], symbols={"B": None}),
+        },
     ],
 )
 class ReducePlugin(PrimitiveLeafPlugin):
-    """Lower selected ``lax.reduce`` reducers to ONNX reductions."""
+    """Lower ``lax.reduce`` to an ONNX reduction or to a loop over the elements."""
 
-    def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
-        params = dict(getattr(eqn, "params", {}) or {})
-        reducer = _extract_reducer_primitive_name(params)
-        if reducer not in {"add", "mul", "max", "min", "and", "or", "xor"}:
-            raise NotImplementedError(
-                "reduce currently supports reducer primitives: add/mul/max/min/and/or/xor"
+    def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
+        dimensions = tuple(eqn.params["dimensions"])
+        name = monoid_name(eqn)
+        if name is None:
+            lower_decomposition(
+                ctx, eqn, _fold_axes, reducer=array_reducer(eqn), dimensions=dimensions
             )
-
-        if len(eqn.invars) != 2:
-            raise NotImplementedError(
-                "reduce currently supports a single operand and scalar init value"
-            )
-        init_lit = _extract_scalar_literal(eqn.invars[1])
-        if init_lit is None:
-            raise NotImplementedError(
-                "reduce currently requires a scalar literal init value"
-            )
-
-        operand_dtype = np.dtype(getattr(getattr(eqn.invars[0], "aval", None), "dtype"))
-        if not _is_identity_init(reducer, init_lit, operand_dtype):
-            raise NotImplementedError(
-                f"reduce with reducer='{reducer}' currently requires its identity init value"
-            )
-
-        dimensions = tuple(int(d) for d in (params.get("dimensions", ()) or ()))
-        proxy_eqn = cast(
-            Any,
-            SimpleNamespace(
-                invars=[eqn.invars[0]],
-                outvars=eqn.outvars,
-                params={"axes": dimensions, "keepdims": False},
-            ),
+            return
+        lower_decomposition(
+            ctx,
+            eqn,
+            _reduce_monoid,
+            name=name,
+            dimensions=dimensions,
+            use_start=not starts_with_identity(name, eqn),
         )
 
-        if reducer == "add":
-            lower_reduction(
-                ctx, proxy_eqn, op_type="ReduceSum", allow_dtype_param=False
-            )
-            return
-        if reducer == "mul":
-            lower_reduction(
-                ctx, proxy_eqn, op_type="ReduceProd", allow_dtype_param=False
-            )
-            return
-        if reducer == "max":
-            lower_reduction(
-                ctx, proxy_eqn, op_type="ReduceMax", allow_dtype_param=False
-            )
-            return
-        if reducer == "min":
-            lower_reduction(
-                ctx, proxy_eqn, op_type="ReduceMin", allow_dtype_param=False
-            )
-            return
-        if reducer == "and":
-            lower_boolean_reduction(ctx, proxy_eqn, mode="reduce_and")
-            return
-        if reducer == "or":
-            lower_boolean_reduction(ctx, proxy_eqn, mode="reduce_or")
-            return
-        lower_boolean_reduction(ctx, proxy_eqn, mode="reduce_xor")
+
+def _reduce_monoid(
+    x: jax.Array,
+    start: jax.Array,
+    *,
+    name: str,
+    dimensions: tuple[int, ...],
+    use_start: bool,
+) -> jax.Array:
+    # JAX has a primitive for this reduction when it starts with the identity.
+    result = lax.reduce(x, identity(name, x.dtype), MONOIDS[name], dimensions)
+    return MONOIDS[name](result, start) if use_start else result
+
+
+def _fold_axes(
+    *values: jax.Array,
+    reducer: Callable[..., Sequence[jax.Array]],
+    dimensions: tuple[int, ...],
+) -> tuple[jax.Array, ...]:
+    operands, starts = values[: len(values) // 2], values[len(values) // 2 :]
+    kept = [axis for axis in range(operands[0].ndim) if axis not in dimensions]
+    shape = operands[0].shape
+    folded = (
+        math.prod(shape[axis] for axis in dimensions),
+        *(shape[axis] for axis in kept),
+    )
+    arrays = [
+        jnp.reshape(jnp.transpose(x, (*dimensions, *kept)), folded) for x in operands
+    ]
+    return fold(arrays, starts, reducer)

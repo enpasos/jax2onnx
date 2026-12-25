@@ -135,6 +135,13 @@ class SelectNPlugin(PrimitiveLeafPlugin):
     """IR-only lowering of ``lax.select_n`` using ``Where`` cascades."""
 
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
+        which = ctx.try_evaluate_const(eqn.invars[0])
+        cases = set() if which is None else set(which.reshape(-1).tolist())
+        if len(cases) == 1:
+            # JAX adds the size of an axis to an index if this is negative.
+            chosen = eqn.invars[1 + int(cases.pop())]
+            ctx.bind_value_for_var(eqn.outvars[0], ctx.require_value_for_var(chosen))
+            return
         builder = ctx.builder
 
         invars = list(eqn.invars)
