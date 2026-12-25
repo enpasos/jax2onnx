@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from types import ModuleType
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from enum import Enum
 
 import jax
@@ -33,11 +33,30 @@ from onnxruntime.capi.onnxruntime_pybind11_state import (  # type: ignore[import
 )
 
 from jax2onnx import to_onnx
-from jax2onnx.converter.typing_support import AxisOverrideInfo, AxisOverrideMap
 
 DATA_DIR = pathlib.Path(__file__).resolve().parent
 PAYLOAD_PATH = DATA_DIR / "issue52_feedforward_payload.npz"
 ONNX_PATH = pathlib.Path("sod_issue52_payload.onnx")
+
+
+@dataclass(frozen=True)
+class AxisOverrideInfo:
+    """Axis-0 extent that converters up to 0.21 noted for a value of a loop."""
+
+    extent: int
+    op_type: str | None = None
+
+    def allows_restamp(self, allowed_ops: Collection[str] | None = None) -> bool:
+        """Return True when the override may safely restamp ONNX metadata."""
+
+        if self.extent <= 1:
+            return False
+        if not allowed_ops:
+            return True
+        return self.op_type in allowed_ops
+
+
+AxisOverrideMap = dict[str, AxisOverrideInfo]
 
 
 @dataclass

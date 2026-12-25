@@ -64,12 +64,9 @@ EXPECT_GROUP_NORM_NATIVE_FLATTENED: Final = EG(
             "Reshape -> GroupNormalization -> Reshape",
             {
                 "counts": {
-                    "Concat": 1,
                     "GroupNormalization": 1,
-                    "ReduceProd": 1,
                     "Reshape": 2,
-                    "Shape": 1,
-                    "Slice": 2,
+                    "Shape": 0,
                     "Transpose": 2,
                 }
             },

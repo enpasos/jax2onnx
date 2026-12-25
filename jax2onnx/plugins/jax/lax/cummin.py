@@ -66,4 +66,4 @@ class CumMinPlugin(PrimitiveLeafPlugin):
     """Lower ``lax.cummin`` via sign-flip + ``MaxPool``."""
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
-        lower_cum_extrema(ctx, eqn, mode="min")
+        lower_cum_extrema(ctx, eqn, maximum=False)

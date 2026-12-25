@@ -13,7 +13,7 @@ from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.converter.typing_support import NativeLoweringContext
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
-from jax2onnx.plugins.jax.lax._index_utils import _const_i64
+from jax2onnx.plugins.jax.lax._index_utils import _lower_i64_vector
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -64,12 +64,12 @@ class TopKPlugin(PrimitiveLeafPlugin):
         arr_shape = tuple(arr_var.aval.shape)
         arr_dtype = arr_val.dtype
 
-        k = int(eqn.params.get("k", 1))
+        k = eqn.params["k"]
         axis = int(eqn.params.get("axis", eqn.params.get("dimension", -1)))
         if axis < 0 and arr_shape:
             axis += len(arr_shape)
 
-        k_val = _const_i64(ctx, np.asarray([k], dtype=np.int64), "topk_k")
+        k_val = _lower_i64_vector(ctx, [k], "topk_k")
         values_spec.name = ctx.fresh_name("TopK_Values")
         values, indices = ctx.builder.op_multi_out(
             "TopK",

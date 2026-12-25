@@ -458,8 +458,8 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         rhs_shape = tuple(getattr(rhs_var.aval, "shape", ()))
         out_shape = tuple(getattr(out_var.aval, "shape", ()))
 
-        if any(lhs_shape[axis] == 0 for axis in lhs_contract):
-            zeros = self._empty_contraction(
+        if 0 in (*lhs_shape, *rhs_shape):
+            zeros = self._zeros(
                 ctx,
                 (lhs_val, lhs_shape, lhs_batch, lhs_contract),
                 (rhs_val, rhs_shape, rhs_batch, rhs_contract),
@@ -593,18 +593,18 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         )
         ctx.bind_value_for_var(out_var, result)
 
-    def _empty_contraction(
+    def _zeros(
         self,
         ctx: LoweringContextProtocol,
         lhs: tuple[ir.Value, tuple[Any, ...], tuple[int, ...], tuple[int, ...]],
         rhs: tuple[ir.Value, tuple[Any, ...], tuple[int, ...], tuple[int, ...]],
         dtype: ir.DataType,
     ) -> ir.Value:
-        """The zeros of a contraction over an axis of size zero.
+        """The product of two operands, one of which has no elements.
 
-        ``MatMulInteger`` can leave this result uninitialized in ONNX Runtime, and
-        ``Einsum`` can end the process. Each operand comes with its shape, its batch
-        axes and its contracted axes.
+        For empty operands, ``MatMulInteger`` can leave its result uninitialized in
+        ONNX Runtime, and ``Einsum`` can end the process. Each operand comes with its
+        shape, its batch axes and its contracted axes.
         """
         sizes: list[tuple[ir.Value, tuple[Any, ...], tuple[int, ...]]] = [
             (lhs[0], lhs[1], (axis,)) for axis in lhs[2]

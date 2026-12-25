@@ -86,8 +86,6 @@ aligned with project policy.
   values without casts or result-shape guessing.
 - Use `SymbolicDimOrigin` when passing symbolic-dimension provenance between the
   converter, `dim_as_value`, and shape helpers.
-- Use `AxisOverrideInfo` / `AxisOverrideMap` only for loop/scan extent metadata
-  where axis-0 overrides must survive nested graph rewrites.
 - Use `PrimitiveLowering` and `FunctionLowering` protocols when dispatch code
   needs to accept plugin instances without depending on concrete base classes.
 

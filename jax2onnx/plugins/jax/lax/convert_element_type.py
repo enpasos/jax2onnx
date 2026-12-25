@@ -19,7 +19,6 @@ from jax2onnx.plugins._complex_utils import (
 )
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
-from jax2onnx.plugins._loop_extent_meta import propagate_axis0_override
 from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -139,7 +138,6 @@ class ConvertElementTypePlugin(PrimitiveLeafPlugin):
         operand_val = ctx.get_value_for_var(
             operand_var, name_hint=ctx.fresh_name("convert_in")
         )
-        source_val = operand_val
         out_spec = ctx.get_value_for_var(
             out_var, name_hint=ctx.fresh_name("convert_out")
         )
@@ -160,7 +158,6 @@ class ConvertElementTypePlugin(PrimitiveLeafPlugin):
                 result = pack_known_real(
                     ctx, operand_val, component_dtype, name_hint="convert_real"
                 )
-            propagate_axis0_override(source_val, result)
             _ensure_value_metadata(ctx, result)
             ctx.bind_value_for_var(out_var, result)
             return
@@ -194,6 +191,5 @@ class ConvertElementTypePlugin(PrimitiveLeafPlugin):
         result.type = ir.TensorType(target_dtype)
         result.shape = operand_val.shape
         _stamp_type_and_shape(result, tuple(getattr(out_var.aval, "shape", ())))
-        propagate_axis0_override(source_val, result)
         _ensure_value_metadata(ctx, result)
         ctx.bind_value_for_var(out_var, result)

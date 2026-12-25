@@ -113,11 +113,8 @@ def test_issue52_scatter_window_keeps_update_axis(tmp_path):
         model_proto = onnx.load(str(model_path))
         bcast_dim_values = []
         for name, value in _iter_initializers(model_proto):
-            if "bcast_dim_c_" not in name and "bcast_reshape_dim_" not in name:
-                continue
-            if value.size != 1:
-                continue
-            bcast_dim_values.append(int(value.reshape(-1)[0]))
+            if "bcast_" in name:
+                bcast_dim_values.extend(value.reshape(-1).tolist())
 
         assert (
             bcast_dim_values

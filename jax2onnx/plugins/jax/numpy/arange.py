@@ -27,6 +27,7 @@ from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
 )
+from jax2onnx.utils.shape_poly import is_dim_expr
 
 
 _DYNAMIC_DIM_LABEL: Final[str] = "JAX2ONNX_DYNAMIC_DIM_SENTINEL"
@@ -184,6 +185,29 @@ def _static_scalar(value: object) -> float | int | None:
     if isinstance(scalar, (float, np.floating)):
         return float(scalar)
     return None
+
+
+def _symbolic_length(values: Sequence[object]) -> Any | None:
+    """Return the length of a sequence between symbolic dimensions.
+
+    ``jnp.arange(x.shape[0])`` has as many elements as ``x`` has rows. Keeping
+    that size lets the result combine with other arrays of the same batch.
+    """
+    start, stop, *rest = values
+    step = rest[0] if rest else 1
+    if not (is_dim_expr(start) or is_dim_expr(stop)):
+        return None
+    if not all(
+        is_dim_expr(bound) or type(bound) is int or isinstance(bound, np.integer)
+        for bound in (start, stop)
+    ):
+        return None
+    if not (type(step) is int or isinstance(step, np.integer)) or step == 0:
+        return None
+    stride = int(cast(int, step))
+    first, last = cast(Any, start), cast(Any, stop)
+    distance = last - first if stride > 0 else first - last
+    return jax.core.max_dim(0, distance + abs(stride) - 1) // abs(stride)
 
 
 def _all_scalars(
@@ -858,8 +882,11 @@ class JnpArangePlugin(PrimitiveLeafPlugin):
         *in_avals: AbstractValue,
         dtype: np.dtype[Any] | type,
         static_args: tuple[float | int | None, ...] | None = None,
+        length: Any | None = None,
     ) -> ShapedArray:
         result_dtype = np.dtype(dtype)
+        if length is not None:
+            return ShapedArray((length,), result_dtype)
         scalars = None
         if static_args is not None and len(static_args) == len(in_avals):
             if all(val is not None for val in static_args):
@@ -869,9 +896,11 @@ class JnpArangePlugin(PrimitiveLeafPlugin):
         if scalars is None:
             shape: tuple[int | _DynamicDimSentinel, ...] = (DATA_DEPENDENT_DYNAMIC_DIM,)
         else:
-            length = _determine_length(scalars)
+            static_length = _determine_length(scalars)
             length_dim: int | _DynamicDimSentinel = (
-                DATA_DEPENDENT_DYNAMIC_DIM if length is None else int(length)
+                DATA_DEPENDENT_DYNAMIC_DIM
+                if static_length is None
+                else int(static_length)
             )
             shape = (length_dim,)
         return ShapedArray(shape, result_dtype)
@@ -1140,7 +1169,10 @@ class JnpArangePlugin(PrimitiveLeafPlugin):
                         lambda: jnp.asarray(0, dtype=dtype_param)
                     ).dtype
                 return cls._PRIM.bind(
-                    *values, dtype=np.dtype(prepared_dtype), static_args=static_args
+                    *values,
+                    dtype=np.dtype(prepared_dtype),
+                    static_args=static_args,
+                    length=_symbolic_length(values),
                 )
 
             return _patched
@@ -1163,6 +1195,7 @@ def _arange_impl(
     *args: Any,
     dtype: np.dtype[Any] | type | None = None,
     static_args: tuple[float | int | None, ...] | None = None,
+    length: Any | None = None,
 ) -> jax.Array:
     try:
         orig = get_orig_impl(JnpArangePlugin._PRIM, JnpArangePlugin._FUNC_NAME)

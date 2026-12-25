@@ -118,6 +118,17 @@ main data edge (by default we skip `Reshape`, `Identity`, `Cast`, `CastLike`,
 out into shape-building side chains, such as the CNN dynamic example where the
 `Transpose` output feeds both `Reshape` and the shape-construction subgraph.
 
+### Float64 variants
+
+ONNX Runtime has no float64 kernel for some operators, so the float64 variant of
+a testcase can have other nodes than its float32 variant:
+
+- A matrix product with a transposed operand is an `Einsum` in float64. The
+  matcher counts it as `MatMul`, so one expectation covers both variants.
+- `expect_by_precision(float32, float64)` chooses between two checks by the type
+  of the model's inputs. `float64_gelu(shape)` returns the path of the
+  approximate GELU for the second one.
+
 ### Function naming compatibility
 
 Function exports now keep the original callable name as the node `op_type`

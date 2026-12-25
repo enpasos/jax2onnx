@@ -330,9 +330,7 @@ class JnpSplitPlugin(PrimitiveLeafPlugin):
                 axis_norm = _normalize_axis(axis, arr.ndim)
                 dim = arr.shape[axis_norm]
                 if not isinstance(dim, int):
-                    raise TypeError(
-                        "jnp.split requires concrete size along split axis in IR path"
-                    )
+                    raise NotImplementedError("JAX splits an axis of symbolic size")
                 sizes = _resolve_split_sizes(
                     dim_size=dim,
                     indices_or_sections=indices_or_sections,

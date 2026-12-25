@@ -218,7 +218,9 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 * **Norms of images load.** `jnp.linalg.norm(x, axis=(1, 2), keepdims=True)` of an array
   with four axes gave a model that ONNX Runtime cannot load. Norms now export as one
   `ReduceL2` or `ReduceL1`.
-* **`jnp.all` of an empty array is true.** It was false in ONNX Runtime 1.24.
+* **Empty arrays give the results of JAX.** `jnp.all` of an empty array is true. It was
+  false in ONNX Runtime 1.24. `jnp.mean` over an axis of size 0 returns NaN instead of 0.
+  `jnp.einsum` with an empty array no longer ends the process in ONNX Runtime 1.24.
 * **`jnp.mean` of integers loads.** It gave an invalid model. float16 numbers are now
   added in float32, as in JAX, so that a long axis does not overflow.
 
@@ -275,6 +277,26 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   opposite of what the text of the ONNX operator `Bernoulli` says. The export balanced
   this, so a runtime that follows the text returned the opposite result. The model now
   compares a uniform number with the probability, as JAX does.
+
+#### Loops and symbolic sizes
+
+* **Loops keep every known size.** The export replaced the length of `lax.scan` by an
+  unknown one. A loop that runs no step then returned an array with the wrong shape, as in
+  `lax.scan(f, x[0], x[1:])` with a single element. The first size of other values was
+  guessed from the surrounding loop. It now comes from JAX alone.
+* **Sorting works along an axis of symbolic size.** This includes `jnp.sort`,
+  `jnp.argsort`, `jnp.median` and `jnp.quantile` over a batch whose size is not known at
+  export. `jnp.sort` also takes `axis=None`.
+* **`jnp.arange(x.shape[0])` has the size of `x`.** With a symbolic batch size, it could not
+  be added to a column of `x`.
+* **Statistics of a batch export.** `jax.lax.psum`, `pmean`, `pmax` and `pmin` work over an
+  axis that `jax.vmap(..., axis_name="batch")` names.
+* **Models calculate fewer sizes.** With a symbolic batch size, `x.reshape(x.shape[0], 2, 2)`
+  and `x[:, None]` take one node instead of four. Elementwise operators broadcast their
+  inputs without a copy.
+* **Only the selected branch is exported** if the predicate of `lax.cond` or the index of
+  `lax.switch` is known at export.
+* **`jnp.eye` of booleans and small integers loads.**
 
 #### Reading and writing parts of arrays
 

@@ -346,7 +346,7 @@ def test_rank5_native_group_norm_flattens_only_spatial_dimensions() -> None:
     )
     assert producer.op_type == "Reshape"
     assert consumer.op_type == "Reshape"
-    assert sum(node.op_type == "ReduceProd" for node in model.graph.node) == 1
+    assert not {node.op_type for node in model.graph.node} & {"Shape", "ReduceProd"}
 
     value_info = {
         value.name: value

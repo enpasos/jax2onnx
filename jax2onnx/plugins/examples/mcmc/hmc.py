@@ -182,12 +182,7 @@ register_example(
             "callable": logistic_hmc_chain,
             "input_values": [np.array([0, 3], dtype=np.uint32)],
             "prng_mode": "threefry",
-            # The export declares the stacked outputs of every lax.scan with a
-            # symbolic length; ONNX Runtime returns N_SAMPLES rows.
-            "expected_output_shapes": [
-                ("JAX2ONNX_DYNAMIC_DIM_SENTINEL", 2),
-                ("JAX2ONNX_DYNAMIC_DIM_SENTINEL",),
-            ],
+            "expected_output_shapes": [(N_SAMPLES, 2), (N_SAMPLES,)],
             "expected_output_dtypes": [np.dtype(np.float32), np.dtype(np.bool_)],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": _expect_keyed_graph(["Loop"]),
@@ -258,10 +253,7 @@ register_example(
             "callable": ar1_hmc_chain,
             "input_values": [np.array([0, 5], dtype=np.uint32)],
             "prng_mode": "threefry",
-            "expected_output_shapes": [
-                ("JAX2ONNX_DYNAMIC_DIM_SENTINEL", 2),
-                ("JAX2ONNX_DYNAMIC_DIM_SENTINEL",),
-            ],
+            "expected_output_shapes": [(N_SAMPLES, 2), (N_SAMPLES,)],
             "expected_output_dtypes": [np.dtype(np.float32), np.dtype(np.bool_)],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": _expect_keyed_graph(["Loop"]),

@@ -10,7 +10,6 @@ import onnx_ir as ir
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.ir_utils import ir_dtype_to_numpy
-from jax2onnx.plugins._loop_extent_meta import propagate_axis0_override
 from jax2onnx.plugins._precision_utils import require_default_accuracy
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx._compat.jax import JaxprEqn
@@ -64,7 +63,6 @@ class RsqrtPlugin(PrimitiveLeafPlugin):
                 shape=x_val.shape,
             )
             builder.op("Cast", [x_val], {"to": int(ir.DataType.FLOAT)}, output=work)
-            propagate_axis0_override(x_val, work)
             sqrt = ir.Value(
                 name=ctx.fresh_name("rsqrt_float_sqrt"),
                 type=ir.TensorType(ir.DataType.FLOAT),
@@ -84,7 +82,6 @@ class RsqrtPlugin(PrimitiveLeafPlugin):
             result = builder.op(
                 "Cast", [computed], {"to": int(ir.DataType.FLOAT16)}, output=out_spec
             )
-            propagate_axis0_override(x_val, result)
             ctx.bind_value_for_var(out_var, result)
             return
 

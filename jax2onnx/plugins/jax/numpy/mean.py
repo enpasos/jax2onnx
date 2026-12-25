@@ -19,6 +19,7 @@ import jax.numpy as jnp
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.numpy._common import (
     get_orig_impl,
     make_jnp_primitive,
@@ -238,6 +239,12 @@ class JnpMeanPlugin(PrimitiveLeafPlugin):
             axes_attr = tuple(normalized)
         else:
             axes_attr = None  # reduce all
+
+        shape = operand_var.aval.shape
+        if 0 in (shape if axes_attr is None else [shape[ax] for ax in axes_attr]):
+            # ONNX leaves the mean of no numbers undefined. In JAX, it is NaN.
+            lower_decomposition(ctx, eqn, _mean_impl, **params)
+            return
 
         # Build ReduceMean
         # Note: we skip casting for now as abstract_eval handles weak types usually

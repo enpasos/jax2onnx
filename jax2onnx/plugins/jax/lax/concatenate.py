@@ -11,11 +11,6 @@ import onnx_ir as ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
-from jax2onnx.plugins._loop_extent_meta import (
-    get_axis0_override,
-    propagate_axis0_override,
-    set_axis0_override,
-)
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -172,27 +167,4 @@ class ConcatenatePlugin(PrimitiveLeafPlugin):
         out_shape = tuple(getattr(out_var.aval, "shape", ()))
         _stamp_type_and_shape(result, out_shape)
         _ensure_value_metadata(ctx, result)
-        for inp in inputs:
-            propagate_axis0_override(inp, result)
-        if norm_axis == 0:
-            out_axis0 = (
-                int(out_shape[0])
-                if out_shape
-                and isinstance(out_shape[0], (int, np.integer))
-                and int(out_shape[0]) >= 0
-                else None
-            )
-            candidate_overrides: list[int] = []
-            for inp in inputs:
-                axis0_candidate = get_axis0_override(inp)
-                if (
-                    isinstance(axis0_candidate, (int, np.integer))
-                    and int(axis0_candidate) > 1
-                ):
-                    candidate_overrides.append(int(axis0_candidate))
-            override = max(candidate_overrides, default=None)
-            if override is None and isinstance(out_axis0, int) and out_axis0 > 1:
-                override = out_axis0
-            if override is not None:
-                set_axis0_override(result, override)
         ctx.bind_value_for_var(out_var, result)

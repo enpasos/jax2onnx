@@ -21,7 +21,7 @@ import onnx_ir as ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
-from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
+from jax2onnx.plugins._ir_shapes import _stamp_type_and_shape
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.jax.numpy._common import make_jnp_primitive, get_orig_impl
 from jax2onnx.plugins.plugin_system import (
@@ -247,71 +247,25 @@ class JnpStackPlugin(PrimitiveLeafPlugin):
         return ShapedArray(tuple(out_shape), ref_dtype)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
-        axis = int(getattr(eqn, "params", {}).get("axis", 0))
+        shape = eqn.outvars[0].aval.shape
+        axis = eqn.params["axis"] % len(shape)
+        axes = _const_i64(ctx, [axis], "stack_unsqueeze_axis")
 
-        input_vals: list[ir.Value] = []
-        input_shapes: list[tuple[int, ...]] = []
-        for invar in eqn.invars:
-            val = ctx.get_value_for_var(invar, name_hint=ctx.fresh_name("stack_in"))
-            input_vals.append(val)
-            input_shapes.append(tuple(getattr(invar.aval, "shape", ())))
+        def output(name: str, dtype: ir.TypeProtocol | None, size: Any) -> ir.Value:
+            value = ir.Value(name=ctx.fresh_name(name), type=dtype)
+            _stamp_type_and_shape(value, (*shape[:axis], size, *shape[axis + 1 :]))
+            return value
 
-        if not input_vals:
-            raise ValueError("jnp.stack lowering received no inputs")
-
-        rank = len(input_shapes[0])
-        unsqueeze_axis = axis if axis >= 0 else axis + rank + 1
-        if unsqueeze_axis < 0 or unsqueeze_axis > rank:
-            raise ValueError(f"stack axis {axis} is out of range for input rank {rank}")
-
-        axes_const = _const_i64(ctx, [unsqueeze_axis], "stack_unsqueeze_axis")
-
-        unsqueezed_vals: list[ir.Value] = []
-        for val, shape in zip(input_vals, input_shapes):
-            out_shape = list(shape)
-            out_shape.insert(unsqueeze_axis, 1)
-
-            unsqueezed = ctx.builder.Unsqueeze(
-                val,
-                axes_const,
-                _outputs=[ctx.fresh_name("stack_unsqueeze")],
-            )
-            dtype_enum = getattr(getattr(val, "type", None), "dtype", None)
-            if dtype_enum is not None:
-                unsqueezed.type = ir.TensorType(dtype_enum)
-            _stamp_type_and_shape(unsqueezed, tuple(out_shape))
-            _ensure_value_metadata(ctx, unsqueezed)
-            unsqueezed_vals.append(unsqueezed)
-
-        out_var = eqn.outvars[0]
-        out_spec = ctx.get_value_for_var(out_var, name_hint=ctx.fresh_name("stack_out"))
-        out_shape_tuple = tuple(getattr(out_var.aval, "shape", ()))
-        concat_axis = axis if axis >= 0 else axis + len(out_shape_tuple)
-
-        desired_name = getattr(out_spec, "name", None) or ctx.fresh_name("Concat")
-        producer = getattr(out_spec, "producer", lambda: None)
-        if callable(producer) and producer() is not None:
-            desired_name = ctx.fresh_name("Concat")
-
-        result = ctx.builder.Concat(
-            *unsqueezed_vals,
-            axis=int(concat_axis),
-            _outputs=[desired_name],
-        )
-        result_dtype = None
-        if unsqueezed_vals:
-            result_dtype = getattr(
-                getattr(unsqueezed_vals[0], "type", None), "dtype", None
-            )
-        if result_dtype is None:
-            result_dtype = getattr(getattr(out_spec, "type", None), "dtype", None)
-        if result_dtype is not None:
-            result.type = ir.TensorType(result_dtype)
-        else:
-            result.type = out_spec.type
-        _stamp_type_and_shape(result, tuple(out_shape_tuple))
-        _ensure_value_metadata(ctx, result)
-        ctx.bind_value_for_var(out_var, result)
+        parts = []
+        for var in eqn.invars:
+            part = ctx.require_value_for_var(var)
+            unsqueezed = output("stack_unsqueeze", part.type, 1)
+            parts.append(ctx.builder.op("Unsqueeze", [part, axes], output=unsqueezed))
+        result = parts[0]
+        if len(parts) > 1:
+            result = output("stack_out", result.type, len(parts))
+            ctx.builder.op("Concat", parts, {"axis": axis}, output=result)
+        ctx.bind_value_for_var(eqn.outvars[0], result)
 
     @classmethod
     def binding_specs(cls) -> list[AssignSpec | MonkeyPatchSpec]:

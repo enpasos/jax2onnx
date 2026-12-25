@@ -12,7 +12,6 @@ from jax2onnx.converter.typing_support import (
     NativeLoweringContext,
 )
 from jax2onnx.ir_utils import const_value_to_numpy, ir_dtype_to_numpy
-from jax2onnx.plugins._loop_extent_meta import propagate_axis0_override
 
 
 def cast_value_to_dtype(
@@ -33,7 +32,6 @@ def cast_value_to_dtype(
     result: ir.Value = ctx.builder.op(
         "Cast", [value], {"to": int(dtype.value)}, output=output
     )
-    propagate_axis0_override(value, result)
     return result
 
 

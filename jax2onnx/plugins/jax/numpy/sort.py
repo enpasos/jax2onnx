@@ -12,7 +12,6 @@ from jax2onnx._compat.jax import (
     batching,
 )
 import jax.numpy as jnp
-import numpy as np
 import onnx_ir as ir
 from numpy.typing import ArrayLike
 
@@ -21,8 +20,8 @@ from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
-from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.jax.lax._sort_utils import (
+    sort_length,
     gather_original_by_sort_indices,
     make_nan_last_sort_key,
     stabilize_nan_last_sort_indices,
@@ -83,6 +82,11 @@ def _sort_eval(x: AbstractValue, axis: int = -1) -> jax.ShapeDtypeStruct:
                 ],
                 no_unused_inputs=True,
             ),
+        },
+        {
+            "testcase": "sort_flattened",
+            "callable": lambda x: jnp.sort(x, axis=None),
+            "input_shapes": [(3, 4)],
         },
         {
             "testcase": "sort_basic",
@@ -155,10 +159,7 @@ class JnpSortPlugin(PrimitiveLeafPlugin):
         if builder is None:
             raise AttributeError("IR build context missing builder for sort lowering")
 
-        axis_size = arr_shape[axis] if arr_shape else 1
-        if not isinstance(axis_size, (int, np.integer)):
-            raise TypeError("jnp.sort requires static axis length")
-        k_val = _const_i64(ctx, np.asarray([axis_size], dtype=np.int64), "sort_k")
+        k_val = sort_length(ctx, arr_val, arr_shape, axis)
         target_shape = tuple(getattr(out_var.aval, "shape", ()))
         sort_key, is_nan = make_nan_last_sort_key(
             ctx,
@@ -232,7 +233,7 @@ class JnpSortPlugin(PrimitiveLeafPlugin):
 
             def _patched(
                 a: ArrayLike,
-                axis: int = -1,
+                axis: int | None = -1,
                 kind: str | None = None,
                 order: Any | None = None,
             ) -> jax.Array:
@@ -242,6 +243,8 @@ class JnpSortPlugin(PrimitiveLeafPlugin):
                     )
                 if kind not in (None, "stable", "mergesort"):
                     raise NotImplementedError("Only default/stable sorts supported")
+                if axis is None:
+                    a, axis = jnp.ravel(a), -1
                 return cls._PRIM.bind(a, axis=axis, kind=kind, order=order)
 
             return _patched

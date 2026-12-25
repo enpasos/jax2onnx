@@ -12,6 +12,7 @@ import numpy.typing as npt
 import onnx_ir as ir
 from numpy.typing import ArrayLike
 
+from jax2onnx._compat.jax import resize_implementation
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins._ir_shapes import _stamp_type_and_shape
@@ -80,27 +81,24 @@ def _canonical_method(method: str) -> str:
 
 def _jax_resize_impl() -> Callable[..., jax.Array]:
     """Return JAX's resize, called as ``(image, shape, method, antialias, precision)``."""
-    try:
-        from jax._src.image.scale import _resize as jax_resize_impl  # noqa: PLC0415
-    except Exception:
-        orig_resize = get_orig_impl(_RESIZE_PRIM, "resize")
+    implementation = resize_implementation()
+    if implementation is not None:
+        return implementation
+    original = get_orig_impl(_RESIZE_PRIM, "resize")
 
-        def jax_resize_impl(
-            image: ArrayLike,
-            shape: Sequence[int],
-            method: str,
-            antialias: bool,
-            precision: object,
-        ) -> jax.Array:
-            return orig_resize(
-                image,
-                shape,
-                method=method,
-                antialias=antialias,
-                precision=precision,
-            )
+    def resize(
+        image: ArrayLike,
+        shape: Sequence[int],
+        method: str,
+        antialias: bool,
+        precision: object,
+    ) -> jax.Array:
+        result: jax.Array = original(
+            image, shape, method=method, antialias=antialias, precision=precision
+        )
+        return result
 
-    return cast(Callable[..., jax.Array], jax_resize_impl)
+    return resize
 
 
 def _compute_axis_resize_weights(

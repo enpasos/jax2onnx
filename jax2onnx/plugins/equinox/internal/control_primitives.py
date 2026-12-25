@@ -47,14 +47,13 @@ def _lower_unvmap_reduction(
             name_hint="unvmap_bool_to_i64",
         )
 
-    effective_op_type = "ReduceSum" if boolean and op_type == "ReduceMax" else op_type
     reduction = builder_reduce_with_axes(
         ctx,
         reduction_input,
-        op_type=effective_op_type,
+        op_type=op_type,
         axes=tuple(range(input_rank)),
         keepdims=0,
-        name_hint=effective_op_type,
+        name_hint=op_type,
     )
     reduction.type = reduction_input.type
     _stamp_type_and_shape(reduction, ())
@@ -100,7 +99,7 @@ def _lower_unvmap_reduction(
 )
 class UnvmapAnyPlugin(PrimitiveLeafPlugin):
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
-        _lower_unvmap_reduction(ctx, eqn, op_type="ReduceMax", boolean=True)
+        _lower_unvmap_reduction(ctx, eqn, op_type="ReduceSum", boolean=True)
 
 
 @register_native_primitive(
@@ -108,8 +107,8 @@ class UnvmapAnyPlugin(PrimitiveLeafPlugin):
     jax_doc="https://docs.kidger.site/equinox/api/internal/",
     onnx=[
         {
-            "component": "ReduceMin",
-            "doc": "https://onnx.ai/onnx/operators/onnx__ReduceMin.html",
+            "component": "ReduceProd",
+            "doc": "https://onnx.ai/onnx/operators/onnx__ReduceProd.html",
         }
     ],
     since="0.15.1",
@@ -121,13 +120,13 @@ class UnvmapAnyPlugin(PrimitiveLeafPlugin):
             "callable": eqx.internal.unvmap_all,
             "input_shapes": [(2, 3)],
             "input_dtypes": [np.bool_],
-            "post_check_onnx_graph": expect_graph(["Cast -> ReduceMin -> Cast"]),
+            "post_check_onnx_graph": expect_graph(["Cast -> ReduceProd -> Cast"]),
         }
     ],
 )
 class UnvmapAllPlugin(PrimitiveLeafPlugin):
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
-        _lower_unvmap_reduction(ctx, eqn, op_type="ReduceMin", boolean=True)
+        _lower_unvmap_reduction(ctx, eqn, op_type="ReduceProd", boolean=True)
 
 
 @register_native_primitive(

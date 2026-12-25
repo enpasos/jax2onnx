@@ -24,6 +24,12 @@ Not every JAX shape-polymorphic expression can necessarily be represented
 directly in ONNX. For validation and debugging, prefer starting with concrete
 input shapes and then introducing symbolic dimensions where needed.
 
+An axis of unknown size can have the size 0 when the model runs. ONNX does not
+define the mean of no numbers, so `jnp.mean` over such an axis can return 0
+instead of NaN. ONNX Runtime before 1.31 can also fail for an empty batch. The
+[table of kernel gaps](../about/dependencies.md#onnx-runtime-kernel-gaps) lists
+the operators.
+
 ### Resizing an axis of unknown size
 
 `jax.image.resize` accepts symbolic dimensions in the input and in the target
@@ -129,10 +135,9 @@ Inputs, outputs, constants and state inputs keep their BF16 type, and the file
 passes `onnx.checker.check_model(..., full_check=True)`. From the admitting
 opset on, the operator stays in BF16.
 
-Some cases cannot be fixed by casts and raise `NotImplementedError` with the
-required opset: BF16 `jax.random.normal` and `jnp.eye` before opset 22, and BF16
-values through `lax.cond`, `lax.scan` or `lax.while_loop` before opset 16.
-Raise the target opset, or produce the value in FP32 and convert it to BF16.
+BF16 values through `lax.cond`, `lax.scan` or `lax.while_loop` need opset 16.
+Casts cannot replace it, so the export raises `NotImplementedError` below it and
+names the required opset. Raise the target opset, or carry the value in FP32.
 
 A valid BF16 file does not have to load. CPU ONNX Runtime 1.32.0 has no BF16
 kernels for arithmetic such as `Add`, `Mul`, `MatMul` or `Conv`, so a BF16
@@ -334,18 +339,25 @@ opset 25, and ONNX Runtime 1.24.1 does not load opset-26 models.
 
 ### Bit Reinterpretation below Opset 26
 
-Below opset 26, `lax.bitcast_convert_type` from a 16-, 32- or 64-bit integer
-to `float16`, `bfloat16`, `float32` or `float64` of the same width exports
-without `BitCast`. The sign, exponent and mantissa are extracted with
-`BitShift` and `BitwiseAnd` (opset 18), and the value is assembled as
-`(lead + mantissa * 2**-M) * 2**(exponent - bias)`, with the leading bit and
-the power of two read from tables indexed by the exponent. Every finite value,
-subnormal, signed zero and infinity is bit-exact; a NaN stays a NaN but loses
-its payload and sign. `float16` and `bfloat16` are assembled in `float32` and
-cast, which is exact. Float-to-integer reinterpretation and width changes still
-need opset 26 and raise `NotImplementedError` below it. Because `BitwiseAnd`
-entered ONNX in opset 18, the integer-to-float export also raises
-`NotImplementedError` below opset 18.
+Below opset 26, `lax.bitcast_convert_type` between a 16-, 32- or 64-bit integer
+and `float16`, `bfloat16`, `float32` or `float64` of the same width exports
+without `BitCast`. JAX uses it in functions such as `jnp.signbit`.
+
+- **Integer to float.** The sign, exponent and mantissa are extracted with
+  `BitShift` and `BitwiseAnd`, and the value is assembled as
+  `(lead + mantissa * 2**-M) * 2**(exponent - bias)`, with the leading bit and
+  the power of two read from tables indexed by the exponent. `float16` and
+  `bfloat16` are assembled in `float32` and cast, which is exact.
+  `BitwiseAnd` entered ONNX in opset 18; below it the export raises
+  `NotImplementedError`.
+- **Float to integer.** The exponent and the distance to the next number are read
+  from tables, and the bits are computed from them in `float64`, where every step
+  is exact.
+
+Every finite value, subnormal, signed zero and infinity is bit-exact in both
+directions. A NaN stays a NaN but loses its payload and sign, so `jnp.signbit`
+of a NaN is false below opset 26. Reinterpretation between types of different
+width needs opset 26 and raises `NotImplementedError` below it.
 
 ## Numerical Differences
 

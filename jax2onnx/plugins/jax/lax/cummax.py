@@ -65,4 +65,4 @@ class CumMaxPlugin(PrimitiveLeafPlugin):
     """Lower ``lax.cummax`` via reshape + ``MaxPool`` prefix/suffix windows."""
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
-        lower_cum_extrema(ctx, eqn, mode="max")
+        lower_cum_extrema(ctx, eqn, maximum=True)
