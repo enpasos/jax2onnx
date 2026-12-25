@@ -24,6 +24,7 @@ from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax._batching_utils import broadcast_batcher_compat
 from jax2onnx.plugins.jax.lax._integer_division import truncated_quotient
 from jax2onnx.plugins.jax.numpy._common import (
+    abstract_eval_via_jax,
     get_orig_impl,
     jnp_binding_specs,
     make_jnp_primitive,
@@ -35,25 +36,6 @@ from jax2onnx.plugins.plugin_system import (
 
 
 _FLOOR_DIVIDE_PRIM: Final = make_jnp_primitive("jax.numpy.floor_divide")
-
-
-def _abstract_eval_via_orig_binary(
-    prim: Any,
-    func_name: str,
-    x: AbstractValue,
-    y: AbstractValue,
-) -> ShapedArray:
-    x_shape = tuple(getattr(x, "shape", ()))
-    y_shape = tuple(getattr(y, "shape", ()))
-    x_dtype: np.dtype[Any] = np.dtype(x.dtype)
-    y_dtype: np.dtype[Any] = np.dtype(y.dtype)
-    x_spec = jax.ShapeDtypeStruct(x_shape, x_dtype)
-    y_spec = jax.ShapeDtypeStruct(y_shape, y_dtype)
-    orig = get_orig_impl(prim, func_name)
-    out = jax.eval_shape(lambda a, b: orig(a, b), x_spec, y_spec)
-    out_shape = tuple(getattr(out, "shape", ()))
-    out_dtype = np.dtype(out.dtype)
-    return ShapedArray(out_shape, out_dtype)
 
 
 def _cast_to_dtype(
@@ -151,9 +133,8 @@ class JnpFloorDividePlugin(PrimitiveLeafPlugin):
         x: AbstractValue,
         y: AbstractValue,
     ) -> ShapedArray:
-        return _abstract_eval_via_orig_binary(
-            JnpFloorDividePlugin._PRIM,
-            JnpFloorDividePlugin._FUNC_NAME,
+        return abstract_eval_via_jax(
+            get_orig_impl(JnpFloorDividePlugin._PRIM, JnpFloorDividePlugin._FUNC_NAME),
             x,
             y,
         )

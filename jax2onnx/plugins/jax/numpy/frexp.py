@@ -375,7 +375,8 @@ class JnpFrexpPlugin(PrimitiveLeafPlugin):
             setattr(cls._PRIM, storage_slot, orig)
 
             def _patched(x: object) -> tuple[jax.Array, jax.Array]:
-                return cast(tuple[jax.Array, jax.Array], cls._PRIM.bind(x))
+                mantissa, exponent = cls._PRIM.bind(x)
+                return mantissa, exponent
 
             return _patched
 

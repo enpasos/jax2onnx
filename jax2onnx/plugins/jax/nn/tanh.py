@@ -19,6 +19,7 @@ from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax.nn._builder_utils import (
+    floating_like,
     lower_unary_elementwise,
     register_unary_elementwise_batch_rule,
 )
@@ -72,7 +73,7 @@ class TanhPlugin(PrimitiveLeafPlugin):
 
     @staticmethod
     def abstract_eval(x: AbstractValue) -> ShapedArray:
-        return ShapedArray(x.shape, x.dtype)
+        return floating_like(x)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         lower_unary_elementwise(

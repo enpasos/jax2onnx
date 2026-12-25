@@ -11,6 +11,7 @@ from jax2onnx._compat.jax import (
     ShapedArray,
 )
 from flax import nnx
+import numpy as np
 from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
@@ -21,6 +22,7 @@ from jax2onnx.plugins.plugin_system import (
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.jax.nn._builder_utils import (
+    floating_like,
     lower_unary_elementwise,
 )
 
@@ -109,7 +111,7 @@ class EluPlugin(PrimitiveLeafPlugin):
     @staticmethod
     def abstract_eval(x: AbstractValue, alpha: float = 1.0) -> ShapedArray:
         del alpha
-        return ShapedArray(x.shape, x.dtype)
+        return floating_like(x)
 
     # ---------- lowering (IR) ----------
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
@@ -131,10 +133,14 @@ class EluPlugin(PrimitiveLeafPlugin):
     def _make_patch(
         orig_fn: Callable[..., ArrayLike] | None,
     ) -> Callable[..., ArrayLike]:
-        del orig_fn
+        if orig_fn is None:
+            raise RuntimeError("Original nnx.elu not found")
         prim = EluPlugin._PRIM
 
-        def patched_elu(x: ArrayLike, alpha: float = 1.0) -> ArrayLike:
+        def patched_elu(x: ArrayLike, alpha: ArrayLike = 1.0) -> ArrayLike:
+            # The attribute cannot hold a learned parameter.
+            if not np.isscalar(alpha):
+                return orig_fn(x, alpha)
             return cast(ArrayLike, prim.bind(x, alpha=alpha))
 
         return patched_elu

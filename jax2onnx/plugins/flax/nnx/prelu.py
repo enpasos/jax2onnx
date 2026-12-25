@@ -17,6 +17,7 @@ from jax2onnx._compat.jax import (
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
+from jax2onnx.plugins.jax.nn._builder_utils import floating_like
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._utils import cast_param_like
@@ -84,7 +85,7 @@ class PReluPlugin(PrimitiveLeafPlugin):
         negative_slope: AbstractValue,
     ) -> ShapedArray:
         del negative_slope
-        return ShapedArray(x.shape, x.dtype)
+        return floating_like(x)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         x_var, slope_var = eqn.invars

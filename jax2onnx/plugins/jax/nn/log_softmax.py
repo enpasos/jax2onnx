@@ -23,7 +23,10 @@ from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
 )
-from jax2onnx.plugins.jax.nn._builder_utils import lower_unary_elementwise
+from jax2onnx.plugins.jax.nn._builder_utils import (
+    floating_like,
+    lower_unary_elementwise,
+)
 
 
 _LOG_SOFTMAX_PRIM: Final[Primitive] = Primitive("jax.nn.log_softmax")
@@ -135,7 +138,7 @@ class LogSoftmaxPlugin(PrimitiveLeafPlugin):
         axis: int = -1,
     ) -> ShapedArray:
         del axis
-        return ShapedArray(x.shape, x.dtype)
+        return floating_like(x)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         axis_param = eqn.params.get("axis", -1)

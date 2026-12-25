@@ -115,6 +115,32 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   and casts the result back. Sorting uint64 is
   [still not possible](dependencies.md#onnx-runtime-kernel-gaps).
 
+#### Numbers and their types
+
+* **A number adopts the type of the array beside it, as in JAX.** For a float16 `x`,
+  `x * jnp.full((2,), 2.0)`, `jnp.floor_divide(x, 0.5)` and `jnp.fmod(x, 0.5)` were
+  computed and returned in float32. `jnp.bitwise_and(x, 1)` turned int8 into int32.
+  With x64 enabled, float32 became float64.
+* **`jnp.clip` of integers accepts fractional bounds.** `jnp.clip(x, 0.5, 2.5)`
+  rounded the bounds down and returned integers. JAX returns floats between 0.5 and 2.5.
+* **Activations of integers load.** `jax.nn.gelu`, `elu`, `selu` and others of an
+  integer array gave models that ONNX Runtime rejects.
+* **The parameter of an activation can be an array.** `jax.nn.elu`, `celu` and
+  `leaky_relu` failed if `alpha` or `negative_slope` was learned.
+* **Every form of a call exports.** If a call used an argument that the export does
+  not know, or passed numbers where it expects arrays, the export failed. It now
+  follows the implementation of the function in JAX.
+* **Max and min pooling accepts any axes and types.** `lax.reduce_window` with
+  `lax.max` or `lax.min` gave a model that ONNX Runtime cannot run if the array had more
+  than three axes, for example a batch of images with channels. Integers export too, and so do
+  `linen.max_pool` and `min_pool` in `jax.vmap`.
+* **Constants of the program are computed by JAX.** Code inside
+  `jax.ensure_compile_time_eval()` runs the original JAX functions.
+* **An export leaves JAX as it was.** After the first export, `jnp.cumsum(x, 0)`
+  raised a `TypeError` for the rest of the process. For that reason, `jnp.cumsum` no
+  longer accepts `reverse` and `exclusive`, which JAX does not have.
+  `jax.lax.cumsum` accepts `reverse`.
+
 #### Other fixes
 
 * **Installation with JAX 0.12.2.** Flax up to 0.12.12 cannot be imported with

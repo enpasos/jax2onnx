@@ -25,6 +25,7 @@ from jax2onnx.plugins.plugin_system import (
     register_native_primitive,
 )
 from jax2onnx.plugins.jax.nn._builder_utils import (
+    floating_like,
     lower_unary_elementwise,
     register_unary_elementwise_batch_rule,
 )
@@ -108,7 +109,7 @@ class LeakyReluPlugin(PrimitiveLeafPlugin):
     @staticmethod
     def abstract_eval(x: AbstractValue, negative_slope: float = 0.01) -> ShapedArray:
         del negative_slope
-        return ShapedArray(x.shape, x.dtype)
+        return floating_like(x)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         negative_slope = float(eqn.params.get("negative_slope", 0.01))
@@ -136,7 +137,10 @@ class LeakyReluPlugin(PrimitiveLeafPlugin):
             if orig is None:
                 raise RuntimeError("Original jax.nn.leaky_relu not found")
 
-            def _patched(x: ArrayLike, negative_slope: float = 0.01) -> ArrayLike:
+            def _patched(x: ArrayLike, negative_slope: ArrayLike = 0.01) -> ArrayLike:
+                # The attribute cannot hold a learned parameter.
+                if not np.isscalar(negative_slope):
+                    return orig(x, negative_slope)
                 # ORT can merge LeakyRelu(+0) and LeakyRelu(-0). Select a
                 # factor so Where never has to carry a signed zero. For -0,
                 # negate both operands to keep the zero factor positive.

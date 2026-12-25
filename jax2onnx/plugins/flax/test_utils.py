@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Mapping
 from typing import Any, cast
 
 import jax
@@ -112,33 +111,6 @@ def _call_with_rngs(
     return model(*args, rngs=rngs, **kwargs)
 
 
-@contextmanager
-def _use_original_jnp_shape() -> Iterator[None]:
-    try:
-        from jax2onnx.plugins.jax.numpy._common import get_orig_impl
-        from jax2onnx.plugins.jax.numpy.shape import JnpShapePlugin
-    except Exception:
-        yield
-        return
-
-    try:
-        orig_shape = get_orig_impl(JnpShapePlugin._PRIM, JnpShapePlugin._FUNC_NAME)
-    except Exception:
-        yield
-        return
-
-    current_shape = jnp.shape
-    if current_shape is orig_shape:
-        yield
-        return
-
-    jnp.shape = orig_shape
-    try:
-        yield
-    finally:
-        jnp.shape = current_shape
-
-
 def _rnn_input_shape_without_time(
     inputs: Any, cell: Any, time_major: bool
 ) -> tuple[Any, ...]:
@@ -225,14 +197,13 @@ class _LinenToNNXRNNCallable:
             initial_carry = kwargs.pop("initial_carry")
         else:
             initial_carry = self._carry_init(inputs)
-        with _use_original_jnp_shape():
-            return _call_with_rngs(
-                self._model,
-                self._rngs,
-                inputs,
-                initial_carry=initial_carry,
-                **kwargs,
-            )
+        return _call_with_rngs(
+            self._model,
+            self._rngs,
+            inputs,
+            initial_carry=initial_carry,
+            **kwargs,
+        )
 
 
 def linen_to_nnx(

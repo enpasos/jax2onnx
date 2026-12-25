@@ -193,8 +193,13 @@ Patch rules:
   `primitive.bind(x, approximate=approximate)` even when the caller passes
   `approximate` positionally; forwarding both values as operands changes the
   primitive's arity and loses the requested option during lowering.
-- The wrapper must call the original implementation for unsupported modes, not
-  silently lower an unsupported case.
+- For a call that the plugin cannot lower, the wrapper calls the original
+  implementation or raises `NotImplementedError`. The converter then traces the
+  original function, whose simpler operations may have an ONNX equivalent. The same
+  happens if a call passes an argument that the wrapper does not declare.
+- Results that JAX types weakly, such as `jnp.full((2,), 2.0)`, need no extra code.
+  The patch wrapper compares such calls with the original function and restores the
+  weak type. If the dtype differs, it traces the original function instead.
 - Do not seed, allocate modules, or capture mutable state inside the patch
   wrapper.
 - `patch_info()` exists for older compatibility paths. Prefer
