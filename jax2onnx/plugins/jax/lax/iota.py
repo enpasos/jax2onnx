@@ -185,6 +185,11 @@ class IotaPlugin(PrimitiveLeafPlugin):
 
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
         builder = ctx.builder
+        if ctx.opset < 11:
+            raise NotImplementedError(
+                "lax.iota exports as ONNX Range, which requires opset >= 11; "
+                f"got opset {ctx.opset}"
+            )
 
         params = eqn.params
         dtype = np.dtype(params["dtype"])

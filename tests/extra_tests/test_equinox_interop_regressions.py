@@ -348,7 +348,7 @@ def test_linen_norm_float16_reductions_without_float32_promotion(
 
 
 @pytest.mark.parametrize("kind", ["group", "instance"])
-def test_linen_norm_rejects_unrepresentable_raw_input_staging(kind: str) -> None:
+def test_linen_norm_keeps_raw_input_staging(kind: str) -> None:
     with jax.enable_x64():
         module: nn.Module
         if kind == "group":
@@ -369,8 +369,10 @@ def test_linen_norm_rejects_unrepresentable_raw_input_staging(kind: str) -> None
         x = 1.0 + jnp.arange(2 * 3 * 3 * 4, dtype=jnp.float32).reshape(2, 3, 3, 4) / 64
         fn = _linen_apply(module, x)
 
-        with pytest.raises(NotImplementedError, match="dtype staging"):
-            to_onnx(fn, [x], opset=21)
+        _, actual = _convert_and_run(fn, [x], opset=21)
+        expected = np.asarray(fn(x))
+    assert actual[0].dtype == expected.dtype == np.dtype(np.float16)
+    np.testing.assert_allclose(actual[0], expected, rtol=4e-3, atol=4e-3)
 
 
 @pytest.mark.parametrize("opset", [17, 18, 21])

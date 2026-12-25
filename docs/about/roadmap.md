@@ -130,6 +130,10 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 * **Every form of a call exports.** If a call used an argument that the export does
   not know, or passed numbers where it expects arrays, the export failed. It now
   follows the implementation of the function in JAX.
+* **Max and min pooling accepts any axes and types.** `lax.reduce_window` with
+  `lax.max` or `lax.min` gave a model that ONNX Runtime cannot run if the array had more
+  than three axes, for example a batch of images with channels. Integers export too, and so do
+  `linen.max_pool` and `min_pool` in `jax.vmap`.
 * **Constants of the program are computed by JAX.** Code inside
   `jax.ensure_compile_time_eval()` runs the original JAX functions.
 * **An export leaves JAX as it was.** After the first export, `jnp.cumsum(x, 0)`
