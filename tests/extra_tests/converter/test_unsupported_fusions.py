@@ -8,6 +8,7 @@ from collections.abc import Callable
 from itertools import product
 from typing import Any
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -198,7 +199,7 @@ def test_products_with_the_quotient_of_one(name: str, dtype: Any) -> None:
 
 
 def test_other_quotients_stay_a_division() -> None:
-    model = to_onnx(lambda y: (3 // y) * y, [np.array([1, 2], np.int32)])
+    model = to_onnx(lambda y: (np.int32(3) // y) * y, [np.array([1, 2], np.int32)])
     assert "Neg" not in {node.op_type for node in model.graph.node}
 
 
@@ -228,3 +229,33 @@ def test_float16_product_after_moving_the_first_axis(
     # ONNX Runtime ends the process otherwise, so look at the model first.
     assert "MatMul" not in {node.op_type for node in model_nodes(model)}
     assert_matches_jax(function, x, rtol=5e-3, atol=5e-3)
+
+
+_AVERAGE = jax.vmap(eqx.nn.AvgPool2d(2))
+
+
+@onnx_function
+def _average(x: jax.Array) -> jax.Array:
+    y: jax.Array = _AVERAGE(x)
+    return y
+
+
+@pytest.mark.parametrize("opset", [17, 18, 20, 21, 23])
+@pytest.mark.parametrize("amounts", [(0, 1), (2, 2)], ids=["end", "large"])
+@pytest.mark.parametrize("pool", [_AVERAGE, _average], ids=["graph", "function"])
+def test_padding_in_front_of_an_average_pool(
+    pool: Callable[[jax.Array], jax.Array], amounts: tuple[int, int], opset: int
+) -> None:
+    """ONNX Runtime joins them, and older versions calculate or load the result wrongly."""
+
+    def fn(x: jax.Array) -> jax.Array:
+        return pool(jnp.pad(x, ((0, 0), (0, 0), amounts, amounts)))
+
+    x = np.random.default_rng(0).normal(size=(2, 3, 5, 4)).astype(np.float32)
+    model = assert_matches_jax(fn, x, opset=opset)
+    (node,) = [n for n in model_nodes(model) if n.op_type == "AveragePool"]
+    names = {a.name: helper.get_attribute_value(a) for a in node.attribute}
+    # Every version that joins the others calculates correctly.
+    kept_apart = opset < 21 or max(amounts) == 2
+    assert names.get("auto_pad") == (b"VALID" if kept_apart else None)
+    assert "pads" not in names

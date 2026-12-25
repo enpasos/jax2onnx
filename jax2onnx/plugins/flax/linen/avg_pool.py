@@ -1,36 +1,14 @@
 # jax2onnx/plugins/flax/linen/avg_pool.py
 
 from __future__ import annotations
-from typing import Any, Callable, ClassVar, Final, Optional, Sequence, cast
+from typing import Any, ClassVar, Final
 
-import numpy as np
 from flax import linen as nn
-import onnx_ir as ir
 
-from jax2onnx._compat.jax import JaxprEqn, Primitive, ShapedArray
-from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.plugins._utils import cast_value_to_dtype
-from jax2onnx.plugins.plugin_system import (
-    PrimitiveLeafPlugin,
-    register_native_primitive,
-)
-from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
-from jax2onnx.plugins.flax._pooling import (
-    PoolPadding,
-    is_valid_padding,
-    lowers_as_average_pool,
-    normalized_padding,
-    padding_attributes,
-    pooled_aval,
-)
+from jax2onnx._compat.jax import Primitive
+from jax2onnx.plugins.plugin_system import register_native_primitive
+from jax2onnx.plugins.flax._pooling import FlaxAveragePoolPlugin
 from jax2onnx.plugins.flax.nnx import avg_pool as nnx_avg_pool
-from jax2onnx.plugins._ir_shapes import (
-    _stamp_type_and_shape,
-    is_shape_all_unknown,
-    _dim_label_from_value_or_aval,
-    _to_ir_dim_for_shape,
-    _ensure_value_metadata,
-)
 
 
 EXPECT_32_TO_16: Final = nnx_avg_pool.EXPECT_32_TO_16
@@ -38,12 +16,6 @@ EXPECT_8_TO_7: Final = nnx_avg_pool.EXPECT_8_TO_7
 EXPECT_10_TO_4: Final = nnx_avg_pool.EXPECT_10_TO_4
 EXPECT_8_TO_4: Final = nnx_avg_pool.EXPECT_8_TO_4
 EXPECT_8_TO_1_GLOBAL: Final = nnx_avg_pool.EXPECT_8_TO_1_GLOBAL
-
-
-def _static_dim_as_int(dim: object) -> int:
-    if not isinstance(dim, (int, np.integer)):
-        raise TypeError(f"Expected static dimension, got {dim!r}")
-    return int(dim)
 
 
 @register_native_primitive(
@@ -151,264 +123,14 @@ def _static_dim_as_int(dim: object) -> int:
         },
     ],
 )
-class AvgPoolPlugin(PrimitiveLeafPlugin):
-    """
-    IR-only plugin for flax.linen.avg_pool.
-    We export in NCHW: NHWC -> AveragePool(NCHW) -> NHWC.
-    """
+class AvgPoolPlugin(FlaxAveragePoolPlugin):
+    """IR-only plugin for flax.linen.avg_pool."""
 
     _PRIM: ClassVar[Primitive] = Primitive("linen.avg_pool")
     _PRIM.multiple_results = False
-    _ORIG_CALL: ClassVar[Callable[..., Any] | None] = None
-    _ABSTRACT_EVAL_BOUND: ClassVar[bool] = False
-
-    # ---------------- abstract eval ----------------
-    @staticmethod
-    def abstract_eval(
-        x: Any,
-        *,
-        window_shape: Sequence[int],
-        strides: Optional[Sequence[int]],
-        padding: PoolPadding,
-        count_include_pad: bool,
-    ) -> ShapedArray:
-        return pooled_aval(
-            AvgPoolPlugin._ORIG_CALL,
-            x,
-            window_shape=tuple(window_shape),
-            strides=strides,
-            padding=padding,
-            count_include_pad=count_include_pad,
-        )
-
-    # ---------------- lowering (IR) ----------------
-    def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
-        x_var = eqn.invars[0]
-        y_var = eqn.outvars[0]
-        window_shape = tuple(int(v) for v in eqn.params["window_shape"])
-        strides = cast(Optional[Sequence[int]], eqn.params.get("strides"))
-        padding = cast(PoolPadding, eqn.params.get("padding", "VALID"))
-        count_include_pad = bool(eqn.params.get("count_include_pad", True))
-
-        actual_strides = (
-            tuple(strides) if strides is not None else (1,) * len(window_shape)
-        )
-
-        x_val = ctx.get_value_for_var(x_var, name_hint=ctx.fresh_name("x"))
-        y_val = ctx.get_value_for_var(y_var, name_hint=ctx.fresh_name("out"))
-
-        x_shape: tuple[object, ...] = tuple(
-            getattr(getattr(x_var, "aval", None), "shape", ())
-        )
-        y_shape: tuple[object, ...] = tuple(
-            getattr(getattr(y_var, "aval", None), "shape", ())
-        )
-
-        if is_shape_all_unknown(getattr(x_val, "shape", None)) and any(
-            d is not None for d in x_shape
-        ):
-            _stamp_type_and_shape(
-                x_val, tuple(_to_ir_dim_for_shape(d) for d in x_shape)
-            )
-
-        # Without padding in the mean, Flax divides by float32 counts.
-        if y_val.dtype is not None:
-            x_val = cast_value_to_dtype(
-                ctx, x_val, y_val.dtype, name_hint="avgpool_cast"
-            )
-
-        rank = len(x_shape)
-        need_layout_convert = rank > 2
-        builder = ctx.builder
-
-        def _label(idx: int) -> str | int | None:
-            label: str | int | None = _dim_label_from_value_or_aval(x_val, x_shape, idx)
-            return label
-
-        pool_in: ir.Value = x_val
-        perm = list(range(rank))
-        inv_perm = perm
-        if need_layout_convert:
-            perm = [0, rank - 1] + list(range(1, rank - 1))
-            inv_perm = [perm.index(i) for i in range(rank)]
-            nchw_dims_in = (
-                _label(0),
-                _label(rank - 1),
-                *[_label(i) for i in range(1, rank - 1)],
-            )
-            pool_in = cast(
-                ir.Value,
-                builder.Transpose(
-                    x_val,
-                    _outputs=[ctx.fresh_name("avgpool_nchw_in")],
-                    perm=tuple(perm),
-                ),
-            )
-            pool_in.type = x_val.type
-            _stamp_type_and_shape(
-                pool_in, tuple(_to_ir_dim_for_shape(d) for d in nchw_dims_in)
-            )
-            _ensure_value_metadata(ctx, pool_in)
-
-        spatial_in = x_shape[1:-1]
-        spatial_out = y_shape[1:-1]
-        use_global_average_pool = (
-            need_layout_convert
-            and is_valid_padding(padding)
-            and len(window_shape) == len(spatial_in)
-            and len(actual_strides) == len(window_shape)
-            and all(int(s) == 1 for s in actual_strides)
-            and all(
-                isinstance(dim, (int, np.integer))
-                for dim in (*spatial_in, *spatial_out)
-            )
-            and all(
-                int(win) == _static_dim_as_int(inp)
-                for win, inp in zip(window_shape, spatial_in, strict=False)
-            )
-            and all(_static_dim_as_int(out) == 1 for out in spatial_out)
-        )
-
-        if use_global_average_pool:
-            pool_result = cast(
-                ir.Value,
-                builder.GlobalAveragePool(
-                    pool_in,
-                    _outputs=[ctx.fresh_name("GlobalAveragePool")],
-                ),
-            )
-        else:
-            pool_result = cast(
-                ir.Value,
-                builder.AveragePool(
-                    pool_in,
-                    _outputs=[ctx.fresh_name("AveragePool")],
-                    kernel_shape=tuple(int(v) for v in window_shape),
-                    strides=tuple(int(v) for v in actual_strides),
-                    count_include_pad=1 if count_include_pad else 0,
-                    **padding_attributes(padding),
-                ),
-            )
-
-        dtype = getattr(getattr(x_val, "type", None), "dtype", None)
-        if dtype is not None:
-            pool_result.type = ir.TensorType(dtype)
-
-        n_label = _label(0) if rank else None
-        c_label = _label(rank - 1) if rank else None
-        if rank <= 2:
-            nhwc_dims = tuple(y_shape)
-        else:
-            nhwc_dims = (n_label, *y_shape[1:-1], c_label)
-
-        if need_layout_convert:
-            nchw_dims_out = (nhwc_dims[0], nhwc_dims[-1], *nhwc_dims[1:-1])
-            _stamp_type_and_shape(
-                pool_result, tuple(_to_ir_dim_for_shape(d) for d in nchw_dims_out)
-            )
-            _ensure_value_metadata(ctx, pool_result)
-
-            final = cast(
-                ir.Value,
-                builder.Transpose(
-                    pool_result,
-                    _outputs=[
-                        getattr(y_val, "name", None)
-                        or ctx.fresh_name("avgpool_transpose")
-                    ],
-                    perm=tuple(inv_perm),
-                ),
-            )
-            if dtype is not None:
-                final.type = ir.TensorType(dtype)
-            _stamp_type_and_shape(
-                final, tuple(_to_ir_dim_for_shape(d) for d in nhwc_dims)
-            )
-            _ensure_value_metadata(ctx, final)
-        else:
-            final = pool_result
-            _stamp_type_and_shape(
-                final, tuple(_to_ir_dim_for_shape(d) for d in nhwc_dims[:rank])
-            )
-            _ensure_value_metadata(ctx, final)
-
-        ctx.bind_value_for_var(y_var, final)
-
-    # ---------------- eager impl (for tests) ----------------
-    # ---------------- monkey-patch ----------------
-    @staticmethod
-    def get_monkey_patch(orig_fn: Callable[..., Any]) -> Callable[..., Any]:
-        AvgPoolPlugin._ORIG_CALL = orig_fn
-
-        def patched(
-            inputs: Any,
-            *,
-            window_shape: Sequence[int],
-            strides: Optional[Sequence[int]] = None,
-            padding: PoolPadding = "VALID",
-            count_include_pad: bool = True,
-        ) -> Any:
-            if orig_fn is not None and not lowers_as_average_pool(
-                inputs, window_shape, padding, count_include_pad
-            ):
-                return orig_fn(
-                    inputs,
-                    window_shape,
-                    strides=strides,
-                    padding=padding,
-                    count_include_pad=count_include_pad,
-                )
-            actual_strides = (
-                tuple(strides) if strides is not None else (1,) * len(window_shape)
-            )
-            return AvgPoolPlugin._PRIM.bind(
-                inputs,
-                window_shape=tuple(window_shape),
-                strides=actual_strides,
-                padding=normalized_padding(padding),
-                count_include_pad=bool(count_include_pad),
-            )
-
-        return patched
-
-    @classmethod
-    def binding_specs(cls) -> list[AssignSpec | MonkeyPatchSpec]:
-        return [
-            MonkeyPatchSpec(
-                target="flax.linen.pooling",
-                attr="avg_pool",
-                make_value=lambda orig: cls.get_monkey_patch(orig),
-                delete_if_missing=False,
-            ),
-            MonkeyPatchSpec(
-                target="flax.linen",
-                attr="avg_pool",
-                make_value=lambda orig: cls.get_monkey_patch(orig),
-                delete_if_missing=False,
-            ),
-        ]
-
-    @classmethod
-    def ensure_abstract_eval_bound(cls) -> None:
-        if not cls._ABSTRACT_EVAL_BOUND:
-            cls._PRIM.def_abstract_eval(cls.abstract_eval)
-            cls._ABSTRACT_EVAL_BOUND = True
+    _MODULES: ClassVar[tuple[str, ...]] = ("flax.linen.pooling", "flax.linen")
 
 
 @AvgPoolPlugin._PRIM.def_impl
-def _impl(
-    x: Any,
-    *,
-    window_shape: Sequence[int],
-    strides: Optional[Sequence[int]],
-    padding: PoolPadding,
-    count_include_pad: bool,
-) -> Any:
-    assert AvgPoolPlugin._ORIG_CALL is not None
-    return AvgPoolPlugin._ORIG_CALL(
-        x,
-        window_shape=window_shape,
-        strides=strides,
-        padding=padding,
-        count_include_pad=count_include_pad,
-    )
+def _impl(x: Any, **params: Any) -> Any:
+    return AvgPoolPlugin.call_original(x, **params)

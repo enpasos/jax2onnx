@@ -327,6 +327,21 @@ If a formula takes one step per row or column, write the steps as
 same for every size. `plugins/jax/lax/_matrix_formulas.py` does this for matrix
 factorizations.
 
+### Paddings and Unknown Sizes
+
+`pad_spatial_axes(...)` in `plugins/_paddings.py` translates the padding of a convolution
+or a pool. It returns the attributes of the ONNX operator. If no attribute can express the
+padding, or if a supported runtime calculates it wrongly, a `Pad` node adds the elements.
+Do not write `auto_pad` by hand: runtimes calculate it differently for dilated windows and
+for windows smaller than the stride (see the [kernel gaps](../about/dependencies.md)).
+
+`lower_pool(...)` in `plugins/_pooling.py` exports a pooling layer as one `MaxPool` or
+`AveragePool`. The layers of Flax and Equinox share it.
+
+`_lower_i64_vector(ctx, values, name)` in `plugins/jax/lax/_index_utils.py` turns a list
+of numbers and unknown sizes, such as `[3, H // 2]`, into one INT64 vector. Known numbers
+become a constant.
+
 ### Primitives Owned by Another Library
 
 A library can define its own JAX primitive, including abstract evaluation and

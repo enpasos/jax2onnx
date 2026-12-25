@@ -18,6 +18,7 @@ from jax2onnx.plugins._ir_shapes import (
     _stamp_type_and_shape,
     _is_static_int,
 )
+from jax2onnx.plugins._paddings import is_known, pad_spatial_axes
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.lax._index_utils import (
@@ -245,7 +246,7 @@ class ReduceWindowSumPlugin(PrimitiveLeafPlugin):
             raise ValueError(
                 "reduce_window_sum lowering expects concrete padding pairs inside JAX eqn"
             )
-        padding_pairs = tuple(tuple(int(v) for v in pair) for pair in padding_raw)
+        padding_pairs = tuple(tuple(pair) for pair in padding_raw)
         if len(padding_pairs) != len(window_dims):
             raise ValueError(
                 f"Padding rank mismatch: expected {len(window_dims)}, received {padding_pairs}"
@@ -259,7 +260,12 @@ class ReduceWindowSumPlugin(PrimitiveLeafPlugin):
         )
 
         dtype = operand_var.aval.dtype
-        if dtype == np.float64 or jnp.issubdtype(dtype, np.complexfloating):
+        known = all(is_known(amount) for pair in padding_pairs for amount in pair)
+        if (
+            dtype == np.float64
+            or jnp.issubdtype(dtype, np.complexfloating)
+            or not (known or jnp.issubdtype(dtype, jnp.floating))
+        ):
             # ONNX Runtime has no float64 Conv and no float64 LpPool.
             lower_decomposition(
                 ctx,
@@ -358,9 +364,16 @@ class ReduceWindowSumPlugin(PrimitiveLeafPlugin):
             "strides": window_strides,
             "group": 1,
         }
-        pads_flat = _flatten_padding(padding_pairs)
-        if any(pads_flat):
-            conv_kwargs["pads"] = pads_flat
+        lifted, pads = pad_spatial_axes(
+            ctx,
+            lifted,
+            padding_pairs,
+            sizes=layout.shape[2:],
+            window=window_dims,
+            strides=window_strides,
+            dilations=window_dilation,
+        )
+        conv_kwargs.update(pads)
         if any(d != 1 for d in window_dilation):
             conv_kwargs["dilations"] = window_dilation
 
@@ -369,9 +382,8 @@ class ReduceWindowSumPlugin(PrimitiveLeafPlugin):
                 "kernel_shape": tuple(window_dims),
                 "strides": window_strides,
                 "p": 1,
+                **pads,
             }
-            if any(pads_flat):
-                lppool_kwargs["pads"] = pads_flat
             if any(d != 1 for d in window_dilation):
                 lppool_kwargs["dilations"] = window_dilation
             conv_out = cast(

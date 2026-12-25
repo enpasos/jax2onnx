@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 import operator
 from typing import Any, ClassVar, Final, TypeAlias, cast
 
@@ -20,12 +20,9 @@ from numpy.typing import ArrayLike
 import onnx_ir as ir
 
 from jax2onnx.ir_utils import numpy_dtype_to_ir
-from jax2onnx.converter.typing_support import (
-    LoweringContextProtocol,
-    SymbolicDimOrigin,
-)
+from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax.lax._index_utils import _const_i64
+from jax2onnx.plugins.jax.lax._index_utils import _const_i64, _lower_i64_vector
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.plugins._ir_shapes import (
     DimInput,
@@ -146,7 +143,7 @@ def _tile_with_symbolic_repeats(a: jax.Array) -> jax.Array:
             "callable": _tile_param,
             "input_shapes": [("B", 5)],
             "post_check_onnx_graph": EG(
-                ["Concat -> Tile:Bx1x4"],
+                ["Tile:Bx1x4"],
                 symbols={"B": None},
             ),
         },
@@ -290,7 +287,8 @@ class JnpTilePlugin(PrimitiveLeafPlugin):
                 raise ValueError("Dynamic tile repeats must have concrete length")
             repeats_rank = repeats_rank_dim
         elif static_repeats is not None:
-            repeats_val, repeats_rank = self._build_static_repeats(ctx, static_repeats)
+            repeats_val = _lower_i64_vector(ctx, static_repeats, "tile_repeats")
+            repeats_rank = len(static_repeats)
         else:
             raise ValueError("jnp.tile lowering requires repeats information")
 
@@ -363,77 +361,6 @@ class JnpTilePlugin(PrimitiveLeafPlugin):
                 delete_if_missing=False,
             ),
         ]
-
-    @staticmethod
-    def _shape_vector(
-        ctx: LoweringContextProtocol, cache: dict[ir.Value, ir.Value], src: ir.Value
-    ) -> ir.Value:
-        cached = cache.get(src)
-        if cached is not None:
-            return cached
-        rank = len(getattr(getattr(src, "shape", None), "dims", ()) or ())
-        shape_val = cast(
-            ir.Value,
-            ctx.builder.Shape(src, _outputs=[ctx.fresh_name("tile_shape")]),
-        )
-        shape_val.type = ir.TensorType(ir.DataType.INT64)
-        _stamp_type_and_shape(shape_val, (rank,))
-        _ensure_value_metadata(ctx, shape_val)
-        cache[src] = shape_val
-        return shape_val
-
-    def _build_static_repeats(
-        self,
-        ctx: LoweringContextProtocol,
-        repeats_param: Sequence[object] | int | np.integer | str,
-    ) -> tuple[ir.Value, int]:
-        repeats_tuple = (
-            (repeats_param,)
-            if isinstance(repeats_param, (int, np.integer))
-            else tuple(repeats_param)
-        )
-        origin_getter = getattr(ctx, "get_symbolic_dim_origin", None)
-
-        def _origin(dim: object) -> SymbolicDimOrigin | None:
-            return SymbolicDimOrigin.resolve(origin_getter, dim)
-
-        shape_cache: dict[ir.Value, ir.Value] = {}
-        pieces: list[ir.Value] = []
-        for idx, rep in enumerate(repeats_tuple):
-            if isinstance(rep, (int, np.integer)):
-                pieces.append(_const_i64(ctx, [int(rep)], f"tile_rep_{idx}"))
-            elif is_dim_expr(rep) or isinstance(rep, str):
-                origin = _origin(rep)
-                if origin is None:
-                    raise ValueError(f"Symbolic repeat '{rep}' has no origin")
-                shape_vec = self._shape_vector(ctx, shape_cache, origin.value)
-                gather_idx = _const_i64(ctx, [int(origin.axis)], f"tile_sym_idx_{idx}")
-                gathered = ctx.builder.Gather(
-                    shape_vec,
-                    gather_idx,
-                    axis=0,
-                    _outputs=[ctx.fresh_name("tile_rep_dyn")],
-                )
-                _stamp_type_and_shape(gathered, (1,))
-                gathered.type = ir.TensorType(ir.DataType.INT64)
-                _ensure_value_metadata(ctx, gathered)
-                pieces.append(gathered)
-            else:
-                raise TypeError(f"Unsupported repeats element type: {type(rep)}")
-
-        if len(pieces) == 1:
-            repeats_vec = pieces[0]
-        else:
-            repeats_vec = ctx.builder.Concat(
-                *pieces,
-                axis=0,
-                _outputs=[ctx.fresh_name("tile_repeats")],
-            )
-            repeats_vec.type = ir.TensorType(ir.DataType.INT64)
-            _stamp_type_and_shape(repeats_vec, (len(pieces),))
-            _ensure_value_metadata(ctx, repeats_vec)
-        repeats_rank = len(pieces)
-        return repeats_vec, repeats_rank
 
     def _align_repeats_rank(
         self,
