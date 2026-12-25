@@ -174,6 +174,31 @@ def test_derivative_of_an_update_outside_the_array(method: str, mode: str) -> No
     assert_matches_jax(gradients, _X[0], new)
 
 
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda x, i: x[i],
+        lambda x, i: x[:, i],
+        lambda x, i: x[i, i],
+        lambda x, i: x[i + 1],
+        lambda x, i: jnp.nan_to_num(jnp.take(x, i + 1, axis=0)),
+    ],
+)
+def test_derivative_of_a_read_outside_the_array(
+    read: Callable[..., Any], known: bool
+) -> None:
+    rows = np.array([0, 5, -1, -9, 0], np.int32)
+
+    def gradient(x: jax.Array, rows: jax.Array) -> jax.Array:
+        return jax.grad(lambda x: (read(x, rows) ** 2).sum())(x)
+
+    if known:
+        assert_matches_jax(lambda x: gradient(x, jnp.asarray(rows)), _X[0])
+    else:
+        assert_matches_jax(gradient, _X[0], rows)
+
+
 @pytest.mark.parametrize("opset", [23, 24])
 @pytest.mark.parametrize("start", [-9, -1, 0, 2, 9])
 def test_dynamic_update_slice_keeps_the_window_inside(start: int, opset: int) -> None:

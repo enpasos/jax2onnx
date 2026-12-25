@@ -329,6 +329,10 @@ If a formula takes one step per row or column, write the steps as
 same for every size. `plugins/jax/lax/_matrix_formulas.py` does this for matrix
 factorizations.
 
+A formula can read `x[i]` at positions that are always valid. Lower it inside
+`with_valid_positions()` from `plugins/jax/lax/_positions.py` then. Without this context,
+the model moves every position into the array, as JAX does for `x[i]`.
+
 ### Paddings and Unknown Sizes
 
 `pad_spatial_axes(...)` in `plugins/_paddings.py` translates the padding of a convolution

@@ -1,0 +1,398 @@
+# jax2onnx/plugins/jax/lax/_positions.py
+
+"""Positions at which a program reads an array.
+
+``x[i]`` of JAX counts a negative position from the end, and reads the nearest
+element for a position outside of the array. ``Gather`` and ``GatherND`` also count
+from the end, but ONNX Runtime reports an error for a position outside. Positions
+that may lie outside are therefore moved into the array.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import reduce
+from typing import Any, Final, NamedTuple
+
+import jax.numpy as jnp
+import numpy as np
+import onnx_ir as ir
+
+from jax2onnx.converter.typing_support import LoweringContextProtocol
+from jax2onnx.plugins.jax.lax._index_utils import (
+    _builder_op,
+    _const_i64,
+    _lower_i64_vector,
+)
+from jax2onnx.plugins.jax.lax._slice_bounds import is_at_most
+
+_ARRANGE: Final[frozenset[str]] = frozenset(
+    {"Expand", "Identity", "Reshape", "Squeeze", "Transpose", "Unsqueeze"}
+)
+# The results are some of the numbers in the first input.
+_SELECT: Final[frozenset[str]] = _ARRANGE | {
+    "Gather",
+    "GatherElements",
+    "GatherND",
+    "Slice",
+}
+# Longer calculations are not followed.
+_MAX_NODES: Final[int] = 64
+
+
+class _Numbers(NamedTuple):
+    """What the graph shows about the integers in a tensor."""
+
+    low: int
+    high: int
+    # A symbolic size that is larger than all of them.
+    size: str | None = None
+
+
+# No axis is longer.
+_POSITIONS: Final[_Numbers] = _Numbers(0, 2**31 - 1)
+
+
+def _constant(value: ir.Value | None) -> np.ndarray[Any, Any] | None:
+    tensor = None if value is None else ir.convenience.get_const_tensor(value)
+    return None if tensor is None else tensor.numpy()
+
+
+def _all_numbers(dtype: ir.DataType) -> _Numbers:
+    if dtype == ir.DataType.BOOL:
+        return _Numbers(0, 1)
+    limits = jnp.iinfo(dtype.numpy())
+    return _Numbers(int(limits.min), int(limits.max))
+
+
+def _together(parts: Iterable[_Numbers]) -> _Numbers:
+    found = list(parts)
+    sizes = {part.size for part in found}
+    return _Numbers(
+        min(part.low for part in found),
+        max(part.high for part in found),
+        sizes.pop() if len(sizes) == 1 else None,
+    )
+
+
+def _larger(a: _Numbers, b: _Numbers) -> _Numbers:
+    return _Numbers(max(a.low, b.low), max(a.high, b.high))
+
+
+def _smaller(a: _Numbers, b: _Numbers) -> _Numbers:
+    return _Numbers(min(a.low, b.low), min(a.high, b.high), a.size or b.size)
+
+
+def _positions_on(size: int | ir.SymbolicDim) -> _Numbers:
+    if isinstance(size, int):
+        return _Numbers(0, max(size - 1, 0))
+    return _POSITIONS._replace(size=size.value)
+
+
+def _numbers(value: ir.Value | None, nodes: Iterator[int]) -> _Numbers | None:
+    """What the graph shows about ``value``. None if it does not hold integers.
+
+    ``nodes`` has an entry for each node that can still be looked at.
+    """
+    if value is None or value.dtype is None:
+        return None
+    if not (value.dtype.is_integer() or value.dtype == ir.DataType.BOOL):
+        return None
+    constant = _constant(value)
+    if constant is not None and constant.size:
+        return _Numbers(int(constant.min()), int(constant.max()))
+    possible = _all_numbers(value.dtype)
+    found = _calculated(value, nodes)
+    # Other numbers wrap around.
+    fits = found and possible.low <= found.low and found.high <= possible.high
+    return found if fits else possible
+
+
+def _calculated(value: ir.Value, nodes: Iterator[int]) -> _Numbers | None:
+    node = value.producer()
+    if node is None or next(nodes, None) is None:
+        return None
+
+    def of(operands: Sequence[ir.Value | None]) -> list[_Numbers]:
+        found = [_numbers(operand, nodes) for operand in operands]
+        known = [numbers for numbers in found if numbers is not None]
+        return known if len(known) == len(found) else []
+
+    operands = node.inputs
+    if node.op_type in _SELECT or node.op_type == "Cast":
+        return next(iter(of(operands[:1])), None)
+    if node.op_type in ("Concat", "Where"):
+        parts = of(operands if node.op_type == "Concat" else operands[1:])
+        return _together(parts) if parts else None
+    if node.op_type in ("Max", "Min"):
+        parts = of(operands)
+        choose = _larger if node.op_type == "Max" else _smaller
+        return reduce(choose, parts) if parts else None
+    if node.op_type == "Clip" and len(parts := of(operands)) == 3:
+        return _smaller(_larger(parts[0], parts[1]), parts[2])
+    if node.op_type == "Range" and value.shape is not None:
+        start, _, step = map(_constant, operands)
+        if start is not None and step is not None and start == 0 and step == 1:
+            return _positions_on(value.shape[0])
+    axis = {"ArgMax": 0, "ArgMin": 0, "TopK": -1}.get(node.op_type)
+    counted = operands[0].shape if axis is not None and operands[0] else None
+    if axis is None or counted is None or value is not node.outputs[-1]:
+        return None
+    return _positions_on(counted[node.attributes.get_int("axis", axis)])
+
+
+def _are_between(value: ir.Value, lowest: Any, size: Any) -> bool:
+    """Whether the graph shows that ``lowest <= value < size`` holds."""
+    numbers = _numbers(value, iter(range(_MAX_NODES)))
+    if numbers is None or not is_at_most(lowest, numbers.low):
+        return False
+    return numbers.size == str(size) or is_at_most(numbers.high, size - 1)
+
+
+def _counted_from_the_end(
+    ctx: LoweringContextProtocol, value: ir.Value, size: Any
+) -> tuple[ir.Value, ir.Value] | None:
+    """Return ``i`` and ``size`` if ``value`` is ``where(i < 0, i + size, i)``."""
+    choice = value.producer()
+    if choice is None or choice.op_type != "Where":
+        return None
+    if value.dtype not in (ir.DataType.INT32, ir.DataType.INT64):
+        return None
+    condition, moved, positions = choice.inputs
+    test = None if condition is None else condition.producer()
+    addition = None if moved is None else moved.producer()
+    if test is None or addition is None or positions is None:
+        return None
+    if (test.op_type, addition.op_type) != ("Less", "Add"):
+        return None
+    zero, added = _constant(test.inputs[1]), addition.inputs[1]
+    if test.inputs[0] is not positions or addition.inputs[0] is not positions:
+        return None
+    if zero is None or zero.any() or added is None or added.shape is None:
+        return None
+    if added.shape.rank() != 0:
+        return None
+    number = _constant(added)
+    known = ctx.known_integers(added) if number is None else tuple(number.reshape(-1))
+    return (positions, added) if known == (size,) else None
+
+
+class _Column(NamedTuple):
+    """Positions on one axis, and how they were calculated."""
+
+    # The program took ``numbers``. Negative ones count from the end if ``wraps``.
+    numbers: ir.Value
+    wraps: bool
+    # The scalar size of the axis, if the program added it to negative numbers.
+    size: ir.Value | None
+    # The nodes that arranged the numbers afterwards.
+    arrangement: tuple[ir.Node, ...]
+
+
+def _column(ctx: LoweringContextProtocol, positions: ir.Value, size: Any) -> _Column:
+    source, arrangement = positions, []
+    while (node := source.producer()) is not None and node.op_type in _ARRANGE:
+        if node.inputs[0] is None:
+            break
+        arrangement.append(node)
+        source = node.inputs[0]
+    counted = _counted_from_the_end(ctx, source, size)
+    if node is not None and node.op_type == "Cast" and node.inputs[0] is not None:
+        # JAX makes INT64 positions smaller afterwards. Large ones wrap around.
+        before = _counted_from_the_end(ctx, node.inputs[0], size)
+        if before is not None and _are_between(before[0], -size, size):
+            arrangement.append(node)
+            source, counted = node.inputs[0], before
+    numbers, added = (source, None) if counted is None else counted
+    return _Column(numbers, counted is not None, added, tuple(reversed(arrangement)))
+
+
+def _columns(positions: ir.Value, count: int) -> tuple[ir.Value, ...] | None:
+    """The positions on each axis, if ``positions`` joins them to rows."""
+    if count == 1:
+        return (positions,)
+    join = positions.producer()
+    if join is None or join.op_type != "Concat" or len(join.inputs) != count:
+        return None
+    columns = tuple(column for column in join.inputs if column is not None)
+    shapes = [column.shape for column in columns if column.shape is not None]
+    # A join along another axis adds rows.
+    axis = join.attributes.get_int("axis")
+    if len(shapes) != count or any(
+        axis not in (-1, len(shape) - 1) or shape[-1] != 1 for shape in shapes
+    ):
+        return None
+    return columns
+
+
+def are_given(positions: ir.Value) -> bool:
+    """Whether the model takes ``positions`` as an input and does not compute them."""
+    open_values: list[ir.Value | None] = [positions]
+    for _ in range(_MAX_NODES):
+        if not open_values:
+            return True
+        value = open_values.pop()
+        node = None if value is None else value.producer()
+        if node is None or _constant(value) is not None:
+            continue
+        if node.op_type == "Concat":
+            open_values.extend(node.inputs)
+        elif node.op_type in _SELECT or node.op_type == "Cast":
+            open_values.append(node.inputs[0])
+        else:
+            return False
+    return False
+
+
+def lie_on_axis(positions: ir.Value, size: Any) -> bool:
+    """Whether the graph shows that ``positions``, counted from either end, exist."""
+    return _are_between(positions, -size, size)
+
+
+def are_valid(
+    ctx: LoweringContextProtocol, positions: ir.Value, sizes: Sequence[Any]
+) -> bool:
+    """Whether the graph shows that all rows of ``positions`` lie in an array.
+
+    The last axis of ``positions`` has an entry for each axis of the array that is
+    used, and ``sizes`` are the sizes of these axes.
+    """
+    columns = _columns(positions, len(sizes))
+    if columns is None:
+        return all(_are_between(positions, 0, size) for size in sizes)
+    for column, size in zip(columns, sizes, strict=True):
+        found = _column(ctx, column, size)
+        if not _are_between(found.numbers, -size if found.wraps else 0, size):
+            return False
+    return True
+
+
+def _repeated(
+    ctx: LoweringContextProtocol, node: ir.Node, inputs: Sequence[ir.Value | None]
+) -> ir.Value:
+    """The result of ``node`` for other inputs of the same shapes."""
+    (before,) = node.outputs
+    result = ir.Value(
+        name=ctx.fresh_name("positions"), type=before.type, shape=before.shape
+    )
+    return ctx.builder.op(node.op_type, inputs, dict(node.attributes), output=result)
+
+
+def _limits(
+    ctx: LoweringContextProtocol, numbers: Sequence[Any], positions: ir.Value
+) -> ir.Value:
+    """Numbers, which can contain symbolic sizes, for a comparison with ``positions``.
+
+    One number becomes a scalar.
+    """
+    dtype = positions.dtype
+    assert dtype is not None
+    shape = (len(numbers),) if len(numbers) > 1 else ()
+    if all(isinstance(number, int) for number in numbers):
+        return ctx.builder.add_initializer_from_array(
+            name=ctx.fresh_name("position_limits"),
+            array=np.asarray(numbers, dtype=dtype.numpy()).reshape(shape),
+        )
+    limits = _lower_i64_vector(ctx, numbers, "position_limits")
+    if not shape:
+        limits = _builder_op(
+            ctx,
+            "Squeeze",
+            [limits, _const_i64(ctx, [0], "position_limits_axis")],
+            name_hint="position_limits",
+            dtype=ir.DataType.INT64,
+            shape=shape,
+        )
+    if dtype == ir.DataType.INT64:
+        return limits
+    return _builder_op(
+        ctx,
+        "Cast",
+        [limits],
+        name_hint="position_limits",
+        dtype=dtype,
+        shape=shape,
+        attributes={"to": int(dtype)},
+    )
+
+
+def _emit(
+    ctx: LoweringContextProtocol,
+    op_type: str,
+    inputs: Sequence[ir.Value],
+    shape: ir.Shape | None,
+) -> ir.Value:
+    nearest = ir.Value(name=ctx.fresh_name("nearest"), type=inputs[0].type, shape=shape)
+    return ctx.builder.op(op_type, inputs, output=nearest)
+
+
+def _on_axis(ctx: LoweringContextProtocol, positions: ir.Value, size: Any) -> ir.Value:
+    """``positions`` on one axis, moved into the array."""
+    numbers, wraps, added, arrangement = _column(ctx, positions, size)
+    nearest = numbers
+    if not _are_between(numbers, -size if wraps else 0, size):
+        if added is None or isinstance(size, int):
+            limits = [
+                _limits(ctx, [number], numbers)
+                for number in (-size if wraps else 0, size - 1)
+            ]
+        else:
+            scalar = ir.Shape(())
+            one = _limits(ctx, [1], numbers)
+            limits = [
+                _emit(ctx, "Neg", [added], scalar),
+                _emit(ctx, "Sub", [added, one], scalar),
+            ]
+        nearest = _emit(ctx, "Clip", [numbers, *limits], numbers.shape)
+    elif not wraps:
+        return positions
+    for node in arrangement:
+        nearest = _repeated(ctx, node, [nearest, *node.inputs[1:]])
+    return nearest
+
+
+def nearest_positions(
+    ctx: LoweringContextProtocol, positions: ir.Value, sizes: Sequence[Any]
+) -> ir.Value:
+    """Move rows of INT32 or INT64 positions into an array, as for ``are_valid``."""
+    columns = _columns(positions, len(sizes))
+    if columns is not None:
+        moved = [
+            _on_axis(ctx, column, size)
+            for column, size in zip(columns, sizes, strict=True)
+        ]
+        if len(moved) == 1:
+            return moved[0]
+        join = positions.producer()
+        assert join is not None
+        unchanged = all(new is old for new, old in zip(moved, columns, strict=True))
+        return positions if unchanged else _repeated(ctx, join, moved)
+    if all(_are_between(positions, 0, size) for size in sizes):
+        return positions
+    for op_type, limits in (
+        ("Max", [0] * len(sizes)),
+        ("Min", [size - 1 for size in sizes]),
+    ):
+        limit = _limits(ctx, limits, positions)
+        positions = _emit(ctx, op_type, [positions, limit], positions.shape)
+    return positions
+
+
+# Whether a lowering moved the positions of its own reads and updates before.
+_ARE_VALID: ContextVar[bool] = ContextVar("jax2onnx_valid_positions", default=False)
+
+
+@contextmanager
+def with_valid_positions() -> Iterator[None]:
+    """Trust the positions of all reads and updates that are lowered inside."""
+    token = _ARE_VALID.set(True)
+    try:
+        yield
+    finally:
+        _ARE_VALID.reset(token)
+
+
+def have_valid_positions() -> bool:
+    return _ARE_VALID.get()

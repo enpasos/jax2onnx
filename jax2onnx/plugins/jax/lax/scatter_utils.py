@@ -30,6 +30,12 @@ from jax2onnx.plugins.jax.lax._known_positions import (
     known_windows,
     one_known_window,
     update_window,
+    window_sizes,
+)
+from jax2onnx.plugins.jax.lax._positions import (
+    are_valid,
+    have_valid_positions,
+    with_valid_positions,
 )
 from jax2onnx.plugins.jax.lax._reducers import identity
 
@@ -383,11 +389,23 @@ def _emit(
     ctx.bind_value_for_var(eqn.outvars[0], result)
 
 
+def _updates_lie_inside(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> bool:
+    shape, sizes = eqn.invars[0].aval.shape, window_sizes(eqn)
+    axes = eqn.params["dimension_numbers"].scatter_dims_to_operand_dims
+    places = [shape[axis] - sizes[axis] + 1 for axis in axes]
+    return are_valid(ctx, ctx.require_value_for_var(eqn.invars[1]), places)
+
+
 def lower_scatter(
     ctx: LoweringContextProtocol, eqn: JaxprEqn, *, reduction: str
 ) -> None:
     """Lower ``eqn``, which combines windows by ``reduction``, or replaces them."""
     numbers, mode = eqn.params["dimension_numbers"], eqn.params["mode"]
+    if mode == lax.GatherScatterMode.PROMISE_IN_BOUNDS and reduction == "add":
+        # JAX also makes this promise for the derivative of ``x[i]``, where nothing
+        # ensures it. XLA ignores updates outside of the array.
+        if not (have_valid_positions() or _updates_lie_inside(ctx, eqn)):
+            mode = lax.GatherScatterMode.FILL_OR_DROP
     if mode == lax.GatherScatterMode.PROMISE_IN_BOUNDS and reduction != "sub":
         axis = _written_axis(eqn)
         if axis is not None or _writes_leading_positions(eqn):
@@ -434,4 +452,5 @@ def lower_scatter(
             operand, indices, updates, numbers=numbers, mode=mode, reduction=operator
         )
 
-    lower_decomposition(ctx, eqn, update)
+    with with_valid_positions():
+        lower_decomposition(ctx, eqn, update)

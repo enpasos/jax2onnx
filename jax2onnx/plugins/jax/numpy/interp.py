@@ -21,6 +21,7 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
+from jax2onnx.plugins.jax.lax._positions import with_valid_positions
 from jax2onnx.plugins.jax.numpy._common import (
     abstract_eval_via_jax,
     get_orig_impl,
@@ -207,15 +208,13 @@ class JnpInterpPlugin(PrimitiveLeafPlugin):
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         _, xp, fp = eqn.invars
-        lower_decomposition(
-            ctx,
-            eqn,
-            partial(
-                _interp,
-                known_xp=ctx.try_evaluate_const(xp),
-                known_fp=ctx.try_evaluate_const(fp),
-            ),
+        interpolate = partial(
+            _interp,
+            known_xp=ctx.try_evaluate_const(xp),
+            known_fp=ctx.try_evaluate_const(fp),
         )
+        with with_valid_positions():
+            lower_decomposition(ctx, eqn, interpolate)
 
     @classmethod
     def binding_specs(cls) -> list[AssignSpec | MonkeyPatchSpec]:

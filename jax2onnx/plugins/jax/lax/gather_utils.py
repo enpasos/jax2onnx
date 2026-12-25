@@ -19,13 +19,17 @@ import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
 
-from jax2onnx._compat import jax as jax_compat
 from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._complex_utils import ensure_packed_real_pair
 from jax2onnx.plugins._ir_shapes import _stamp_type_and_shape
 from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.lax._index_utils import _cast_to_i64, _const_i64
+from jax2onnx.plugins.jax.lax._positions import (
+    have_valid_positions,
+    nearest_positions,
+    with_valid_positions,
+)
 from jax2onnx.plugins.jax.lax._slice_bounds import is_at_most
 
 _Mode = lax.GatherScatterMode
@@ -101,6 +105,10 @@ def _emit(
         positions = _const_i64(ctx, known.reshape(shape), "indices")
     else:
         positions = ctx.require_value_for_var(indices)
+        if not have_valid_positions():
+            axes = eqn.params["dimension_numbers"].start_index_map
+            sizes = [operand.aval.shape[axis] for axis in axes]
+            positions = nearest_positions(ctx, positions, sizes)
         if axis is None or indices.aval.dtype != np.int32:
             positions = _cast_to_i64(ctx, positions, "gather_positions")
         if axis is not None:
@@ -336,9 +344,8 @@ def lower_gather(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
             # XLA moves the windows into the array also where JAX promises valid
             # indices, as it does in the derivative of a clipped scatter.
             mode = _Mode.CLIP
-    elif mode == _Mode.PROMISE_IN_BOUNDS and jax_compat.promised_indices_can_be_invalid(
-        eqn.params
-    ):
+    elif mode == _Mode.PROMISE_IN_BOUNDS and not have_valid_positions():
+        # JAX uses this mode for ``x[i]``, and XLA reads the nearest element.
         mode = _Mode.CLIP
     if known is None and all(size == 1 for size in indices.aval.shape[:-1]):
         one_start = ctx.known_integers(indices)
@@ -350,7 +357,13 @@ def lower_gather(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
                 mode = _Mode.PROMISE_IN_BOUNDS
             else:
                 one_start = None
-    if mode == _Mode.PROMISE_IN_BOUNDS and one_start is None:
+    has_valid_positions = mode == _Mode.PROMISE_IN_BOUNDS
+    can_be_moved = (
+        mode == _Mode.CLIP
+        and known is None
+        and indices.aval.dtype in (np.int32, np.int64)
+    )
+    if one_start is None and (has_valid_positions or can_be_moved):
         axis, shared = _read_axis(eqn), _shared_axes(eqn)
         if axis is not None or shared is not None:
             _emit(ctx, eqn, axis=axis, shared=shared or 0)
@@ -367,4 +380,5 @@ def lower_gather(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
             fill_value=eqn.params["fill_value"],
         )
 
-    lower_decomposition(ctx, eqn, read)
+    with with_valid_positions():
+        lower_decomposition(ctx, eqn, read)

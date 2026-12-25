@@ -200,20 +200,6 @@ def scan_arity(params: Any, total_invars: int) -> tuple[int, int, int]:
     return num_consts, num_carry, num_xs
 
 
-def promised_indices_can_be_invalid(params: Any) -> bool:
-    """Whether JAX promised valid indices for a ``gather`` without a check.
-
-    JAX before 0.9 did so for ``x[i]`` and for a batched ``lax.dynamic_slice``.
-    XLA moves such windows into the array.
-    """
-
-    return bool(
-        jax.__version_info__ < (0, 9)
-        and params["indices_are_sorted"]
-        and params["unique_indices"]
-    )
-
-
 def lax_special_function(name: str) -> Callable[..., jax.Array] | None:
     """Return the ``lax`` operations with which JAX computes a special function.
 
@@ -457,7 +443,6 @@ __all__ = [
     "polynomial_decomposition",
     "preserve_precision_globals",
     "prng_impl",
-    "promised_indices_can_be_invalid",
     "random_sampler",
     "resize_implementation",
     "scan_arity",

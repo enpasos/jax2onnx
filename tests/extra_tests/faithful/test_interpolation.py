@@ -1,9 +1,9 @@
 # tests/extra_tests/faithful/test_interpolation.py
 
-"""``jnp.interp`` for every kind of table.
+"""``jnp.interp`` for every kind of table, and interpolation in images.
 
-NumPy gives the expected values, because JAX returned NaN next to infinite
-numbers before version 0.12.
+NumPy gives the expected values for tables, because JAX returned NaN next to
+infinite numbers before version 0.12.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+from jax.scipy.ndimage import map_coordinates
 import numpy as np
 import pytest
 
@@ -76,3 +77,21 @@ def test_options(name: str, types: tuple[Any, Any, Any]) -> None:
     values = ([[-1, 0, 0.5], [1, 2.6, 4]], [0, 1, 3], [2, 10, -30])
     inputs = [np.array(value, dtype) for value, dtype in zip(values, types)]
     assert_matches_jax(_OPTIONS[name], *inputs, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("order", [0, 1])
+@pytest.mark.parametrize("mode", ["constant", "nearest", "wrap", "mirror", "reflect"])
+def test_points_outside_of_an_image(mode: str, order: int) -> None:
+    image = np.arange(20, dtype=np.float32).reshape(4, 5)
+    points = np.array(
+        [[-7.3, -0.4, 0, 1.2, 3.4, 9], [2, 4.6, -1.8, 3.3, 11, -6]], np.float32
+    )
+    assert_matches_jax(
+        lambda image, points: map_coordinates(
+            image, list(points), order, mode=mode, cval=0.5
+        ),
+        image,
+        points,
+        rtol=1e-5,
+        atol=1e-5,
+    )

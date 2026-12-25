@@ -316,8 +316,11 @@ class IRContext:
     def known_integers(self, var: Any) -> tuple[Any, ...] | None:
         """The entries of ``var``: numbers, or expressions of symbolic sizes.
 
-        The result is None if they depend on more than the sizes of the inputs.
+        ``var`` can also be a value of the graph. The result is None if the entries
+        depend on more than the sizes of the inputs.
         """
+        if isinstance(var, ir.Value):
+            return self._sizes.get(var)
         constant = self.try_evaluate_const(var)
         if constant is None:
             value = self.lookup_value_for_var(var)
