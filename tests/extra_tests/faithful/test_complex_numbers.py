@@ -129,6 +129,35 @@ def test_functions_and_unused_inputs_take_pairs() -> None:
     assert_matches_jax(lambda z: z, z)
 
 
+@pytest.mark.parametrize("groups", [1, 2])
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"lhs_dilation": (2, 2)}, {"rhs_dilation": (1, 2)}],
+    ids=["plain", "transposed", "dilated"],
+)
+@pytest.mark.parametrize("real", ["none", "input", "kernel"])
+def test_convolutions_of_complex_arrays_match_jax(
+    real: str, options: dict[str, Any], groups: int
+) -> None:
+    x, kernel = _array(1, 4, 5, 6), _array(4, 4 // groups, 3, 3, seed=1)
+    if real == "input":
+        x.imag = 0
+    elif real == "kernel":
+        kernel.imag = 0
+
+    def convolve(value: jax.Array) -> jax.Array:
+        return lax.conv_general_dilated(
+            value,
+            jnp.asarray(kernel),
+            (1, 1),
+            ((1, 1), (1, 1)),
+            feature_group_count=groups,
+            **options,
+        )
+
+    assert_matches_jax(convolve, x, rtol=2e-5, atol=2e-5)
+
+
 def test_layers_with_complex_parameters_match_jax() -> None:
     z = _array(3, 4)
     types: dict[str, Any] = {"dtype": jnp.complex64, "param_dtype": jnp.complex64}

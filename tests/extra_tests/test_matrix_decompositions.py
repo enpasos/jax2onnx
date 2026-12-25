@@ -319,7 +319,7 @@ def test_the_graph_does_not_grow_with_the_matrix() -> None:
     ids=["svdvals", "eigvalsh", "qr"],
 )
 def test_complex_matrices_are_rejected(function: Callable[..., Any]) -> None:
-    with pytest.raises(NotImplementedError, match="complex matrices"):
+    with pytest.raises(NotImplementedError, match="complex numbers"):
         to_onnx(function, [np.eye(3, dtype=np.complex64)])
 
 

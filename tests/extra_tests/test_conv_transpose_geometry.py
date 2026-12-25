@@ -228,19 +228,8 @@ _KERNEL: jax.Array = _random((4, 2, 3, 3), seed=1)
             _random((1, 2, 5, 5)),
             "window_strides",
         ),
-        (
-            lambda x: jax.lax.conv_general_dilated(
-                x,
-                _KERNEL.astype(jnp.complex64),
-                (1, 1),
-                ((1, 1), (1, 1)),
-                lhs_dilation=(2, 2),
-            ),
-            _random((1, 2, 5, 5)).astype(jnp.complex64),
-            "Complex transposed convolution",
-        ),
     ],
-    ids=["batch_group_count", "strided_input_dilation", "complex_transpose"],
+    ids=["batch_group_count", "strided_input_dilation"],
 )
 def test_unsupported_conv_configurations_fail_explicitly(
     fn: Callable[[jax.Array], jax.Array], x: jax.Array, message: str
