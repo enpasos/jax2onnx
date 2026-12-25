@@ -24,6 +24,12 @@ Not every JAX shape-polymorphic expression can necessarily be represented
 directly in ONNX. For validation and debugging, prefer starting with concrete
 input shapes and then introducing symbolic dimensions where needed.
 
+An axis of unknown size can have the size 0 when the model runs. ONNX does not
+define the mean of no numbers, so `jnp.mean` over such an axis can return 0
+instead of NaN. ONNX Runtime before 1.31 can also fail for an empty batch. The
+[table of kernel gaps](../about/dependencies.md#onnx-runtime-kernel-gaps) lists
+the operators.
+
 ### Resizing an axis of unknown size
 
 `jax.image.resize` accepts symbolic dimensions in the input and in the target

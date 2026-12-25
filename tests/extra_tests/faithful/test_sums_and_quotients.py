@@ -58,6 +58,23 @@ def test_log_sums_of_integers_and_empty_arrays() -> None:
         assert_matches_jax(lambda x: jax.nn.logsumexp(x, axis=0), rows, specs=symbolic)
 
 
+@pytest.mark.parametrize("shape", [(0, 3), (2, 0), (0,)])
+@pytest.mark.parametrize(
+    "mean",
+    [
+        lambda x: jnp.mean(x),
+        lambda x: jnp.mean(x, axis=0),
+        lambda x: jnp.mean(x, axis=-1, keepdims=True),
+        lambda x: jnp.mean(x.astype(jnp.int32), axis=0),
+        lambda x: jnp.var(x, axis=0),
+    ],
+)
+def test_the_mean_of_no_numbers_is_nan(
+    mean: Callable[..., Any], shape: tuple[int, ...]
+) -> None:
+    assert_matches_jax(mean, np.zeros(shape, np.float32))
+
+
 @pytest.mark.parametrize("dtype", _DTYPES)
 @pytest.mark.parametrize(
     "divide",

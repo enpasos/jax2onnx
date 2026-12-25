@@ -38,6 +38,7 @@ from jax2onnx.plugins.plugin_system import (
     register_native_primitive,
 )
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.lax._index_utils import (
     _builder_op,
     _gather_int_scalar,
@@ -916,10 +917,8 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
                 "jax.nn.dot_product_attention requires a static head dimension"
             )
         if not (num_heads_static and key_num_heads_static and value_num_heads_static):
-            raise NotImplementedError(
-                "jax.nn.dot_product_attention requires static query/key/value "
-                "head counts"
-            )
+            lower_decomposition(ctx, eqn, _impl, **eqn.params)
+            return
         q_len_v, _ = _coerce_dim(q_len, "query length")
         k_len_v, _ = _coerce_dim(k_len, "key length")
 

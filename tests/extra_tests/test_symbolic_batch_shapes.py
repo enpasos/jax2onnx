@@ -12,6 +12,7 @@ import onnxruntime as ort
 import pytest
 
 from jax2onnx import to_onnx
+from tests.extra_tests.helpers.runtime import assert_matches_jax
 
 
 def _check_batches(fn: Callable[..., jax.Array], *inputs: np.ndarray) -> None:
@@ -82,6 +83,32 @@ def test_order_along_a_symbolic_axis(fn: Callable[[jax.Array], jax.Array]) -> No
     # Values that repeat show whether the order of equal entries is kept.
     values = np.random.default_rng(0).integers(0, 4, (3, 5))
     _check_batches(fn, values.astype(np.float32))
+
+
+def _attention_with_unknown_heads(x: jax.Array) -> jax.Array:
+    y = jnp.stack([x, x + 1.0], axis=-1)[None]
+    return jax.nn.dot_product_attention(y, y, y)
+
+
+@pytest.mark.parametrize("shape", [(2, 4), (5, 3)])
+@pytest.mark.parametrize(
+    "fn",
+    [
+        lambda x: jnp.split(x, [1], axis=1),
+        lambda x: jnp.split(jnp.concatenate([x, x], axis=1), 2, axis=1),
+        lambda x: jnp.pad(x, ((0, x.shape[0]), (1, x.shape[1]))),
+        lambda x: jax.lax.top_k(x, x.shape[1]),
+        lambda x: jnp.abs(jnp.fft.fft(x, 6)),
+        lambda x: jnp.outer(x, x[:1]),
+        _attention_with_unknown_heads,
+    ],
+    ids=["split", "halves", "pad", "top_k", "fft", "outer", "attention"],
+)
+def test_every_axis_can_have_an_unknown_size(
+    fn: Callable[[jax.Array], object], shape: tuple[int, int]
+) -> None:
+    x = np.random.default_rng(0).normal(size=shape).astype(np.float32)
+    assert_matches_jax(fn, x, specs=[jax.ShapeDtypeStruct(("B", "N"), jnp.float32)])
 
 
 @pytest.mark.parametrize("fn", [jnp.cumprod, jnp.cumsum], ids=["prod", "sum"])
