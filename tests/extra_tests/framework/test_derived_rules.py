@@ -32,6 +32,12 @@ def _linear() -> nnx.Linear:
     return nnx.Linear(3, 2, rngs=nnx.Rngs(0))
 
 
+@pytest.fixture(autouse=True, scope="module")
+def _construct_the_layer() -> None:
+    """Construct it before a test traces a function that uses it."""
+    _linear()
+
+
 def _agrees(function: Callable[..., Any], *inputs: np.ndarray) -> None:
     expected = [np.asarray(leaf) for leaf in jax.tree.leaves(function(*inputs))]
     model = to_onnx(function, inputs)

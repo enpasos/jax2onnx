@@ -279,15 +279,18 @@ class JnpStackPlugin(PrimitiveLeafPlugin):
             if getattr(cls._PRIM, storage_slot, None) is None:
                 setattr(cls._PRIM, storage_slot, orig)
 
-            def _patched(arrays: object, axis: int = 0) -> jax.Array:
+            def _patched(arrays: Sequence[Any] | jax.Array, axis: int = 0) -> jax.Array:
                 # As in JAX, a single array (tracers included) stacks its rows
                 # along the leading axis.
                 if isinstance(arrays, (np.ndarray, jax.Array)):
                     return jnp.moveaxis(arrays, 0, axis)
-                flat, _ = tree_util.tree_flatten(arrays)
-                if not flat:
-                    raise ValueError("jnp.stack expects a non-empty sequence")
-                return cls._PRIM.bind(*flat, axis=int(axis))
+                if not arrays or not tree_util.all_leaves(arrays):
+                    raise NotImplementedError(
+                        "JAX names the argument that is no array."
+                    )
+                dtype = jnp.result_type(*arrays)
+                converted = [jnp.asarray(array, dtype) for array in arrays]
+                return cls._PRIM.bind(*converted, axis=int(axis))
 
             return _patched
 

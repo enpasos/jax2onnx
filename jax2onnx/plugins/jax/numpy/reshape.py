@@ -21,7 +21,7 @@ from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.ir_utils import const_value_to_numpy
-from jax2onnx.plugins.jax.lax._index_utils import _const_i64
+from jax2onnx.plugins.jax.lax._index_utils import _const_i64, _lower_i64_vector
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins.plugin_system import (
@@ -494,9 +494,10 @@ class JnpReshapePlugin(PrimitiveLeafPlugin):
 
             axis_idx = _find_axis_for_dim(dim, input_shape)
             if axis_idx is None:
-                raise TypeError(
-                    "reshape with symbolic dimensions requires mapping to input axes"
-                )
+                # The size is calculated, or it is the size of another array.
+                size = _lower_i64_vector(ctx, [dim], "reshape_dim")
+                shape_components.append(size)
+                continue
             shape_components.append(gather_axis(axis_idx))
 
         if shape_tensor_rank == 0:

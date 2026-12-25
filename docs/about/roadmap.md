@@ -70,6 +70,7 @@ case.
 | `x / jnp.linalg.norm(x, axis=1)` of a square matrix | 0.12.1 |
 | Two reshapes in a row, if the size of the batch is unknown | 0.10.1 |
 | Half of an unknown size, rounded up as in `-(-x.shape[0] // 2)` | 0.9.0 |
+| The square of an unknown size next to its double, as in `(x.shape[0] + 1) ** 2` | 0.12.0 |
 | A size of `-1` in `inputs`, together with operations that use the size, such as `x.mean(0)` | 0.9.0 |
 | `jnp.floor_divide` of floats | 0.12.2 |
 | Integers: `1 % y`, powers and products that overflow, or `jnp.clip` with fractional bounds | 0.9.0 |
@@ -352,6 +353,21 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 * **Divided sizes are rounded as in Python.** Half of an odd unknown size, rounded up as in
   `x[:-(-x.shape[0] // 2)]`, was rounded down, without an error. This affected all
   releases since 0.9.0. `jnp.resize` works with unknown sizes.
+* **The square and the double of an unknown size differ.** For `n = x.shape[0]`, the model
+  calculated `(n + 1) ** 2` as `2 * n ** 2 + 1`, without an error, because the export took
+  `n ** 2` and `2 * n` for the same size. This affected the releases 0.12.0 to 0.21.0.
+* **More calculated sizes export.** This includes `jnp.reshape(y, x.shape)` after a reshape
+  that joined two axes of unknown size, as in attention between the pixels of an image, and
+  `jnp.full`, `jnp.linspace` and `jax.nn.one_hot` with an unknown size.
+* **Attention can be causal for sequences of unknown length.** With a known length, the
+  model stores the mask once and not once per head. For 2048 tokens and 32 heads, each layer
+  needs 4 MB instead of 128 MB.
+* **`lax.fori_loop` accepts calculated bounds.** `lax.fori_loop(0, n, ...)` failed if `n` was
+  an input of the model. The `scale` of `jax.nn.dot_product_attention` can be calculated too.
+* **Shapes can name the sizes that a model accepts.** With `inputs=[("B", "4*H", "4*W", 3)]`,
+  models failed to export if they use the size of such an axis. If JAX cannot trace a model
+  for every size, the error now explains how to name the accepted ones. See
+  [Models that accept only some sizes](../user_guide/known_limitations.md#models-that-accept-only-some-sizes).
 * **`jnp.arange(x.shape[0])` has the size of `x`.** With a symbolic batch size, it could not
   be added to a column of `x`.
 * **Statistics of a batch export.** `jax.lax.psum`, `pmean`, `pmax` and `pmin` work over an
@@ -446,6 +462,8 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   folder, it added its weights to the old ones, so `model.onnx.data` grew with every export.
   An export now replaces both files, and it needs less memory because it no longer copies
   the weights. This affected the releases 0.10.2 to 0.21.0.
+* **`jnp.stack` accepts arrays of different types.** As in JAX, it converts them to a common
+  type. It also refuses `None`, which it left out.
 * **`jax.device_put` accepts several arrays.** The solvers `cg`, `gmres` and `bicgstab` of
   `jax.scipy.sparse.linalg` use it and could not be exported.
 * **An output can be an input.** With `input_names` and `output_names`, a function that

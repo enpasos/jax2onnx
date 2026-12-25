@@ -196,7 +196,9 @@ Patch rules:
 - For a call that the plugin cannot lower, the wrapper calls the original
   implementation or raises `NotImplementedError`. The converter then traces the
   original function, whose simpler operations may have an ONNX equivalent. The same
-  happens if a call passes an argument that the wrapper does not declare.
+  happens if a call passes an argument that the wrapper does not declare, and if the
+  wrapper needs a number that is not known during tracing, as in
+  `int(upper)` for a calculated bound of `lax.fori_loop`.
 - Results that JAX types weakly, such as `jnp.full((2,), 2.0)`, need no extra code.
   The patch wrapper compares such calls with the original function and restores the
   weak type. If the dtype differs, it traces the original function instead.

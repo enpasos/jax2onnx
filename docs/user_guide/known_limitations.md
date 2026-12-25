@@ -42,6 +42,45 @@ instead of NaN. ONNX Runtime before 1.31 can also fail for an empty batch. The
 [table of kernel gaps](../about/dependencies.md#onnx-runtime-kernel-gaps) lists
 the operators.
 
+### Models that accept only some sizes
+
+JAX refuses to trace a program if it cannot decide whether a shape fits for every size.
+Examples are a model that flattens an image after `nnx.max_pool`, and a transformer with
+learned positions for 512 tokens. The error is an `InconclusiveDimensionOperation`, or it
+names shapes such as `floordiv(H, 2)` and `min(512, T)`.
+
+Name the sizes that the model accepts. `"2*H"` stands for a multiple of 2, and `"T + 7"`
+for a size of at least 8. For a largest size, `jax.export.symbolic_shape` takes
+constraints:
+
+```python
+import jax
+import jax.numpy as jnp
+from flax import nnx
+
+from jax2onnx import to_onnx
+
+positions = jnp.zeros((512, 8))
+
+
+def flatten(image: jax.Array) -> jax.Array:
+    small = nnx.max_pool(image, (2, 2), strides=(2, 2))
+    return small.reshape(small.shape[0], -1, small.shape[-1])
+
+
+def embed(tokens: jax.Array) -> jax.Array:
+    return tokens + positions[: tokens.shape[1]]
+
+
+model = to_onnx(flatten, [("B", "2*H", "2*W", 3)])
+
+shape = jax.export.symbolic_shape("B, T, 8", constraints=["T <= 512"])
+model = to_onnx(embed, [jax.ShapeDtypeStruct(shape, jnp.float32)])
+```
+
+The model does not check these sizes. For another size, it can stop with an error or
+return an array of another shape. Two axes with the same name have the same size.
+
 ### Resizing an axis of unknown size
 
 `jax.image.resize` accepts symbolic dimensions in the input and in the target

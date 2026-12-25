@@ -8,6 +8,7 @@ from functools import partial
 
 import equinox as eqx
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 from flax import nnx
@@ -107,3 +108,44 @@ def test_an_opset_is_positive():
 def test_an_opset_can_be_a_numpy_integer():
     model = to_onnx(lambda x: x, [("B", 3)], opset=np.int64(21))
     assert model.opset_import[0].version == 21
+
+
+def _flatten_after_pooling(image):
+    small = nnx.max_pool(image, (2, 2), strides=(2, 2))
+    return small.reshape(small.shape[0], -1, small.shape[-1])
+
+
+def _add_positions(tokens):
+    return tokens + jnp.ones((16, 4))[: tokens.shape[1]]
+
+
+@pytest.mark.parametrize(
+    ("function", "shape", "accepted"),
+    [
+        (_flatten_after_pooling, ("B", "H", "W", 3), ("B", "2*H", "2*W", 3)),
+        (lambda x: jnp.split(x, 4), ("H", 3), ("4*H", 3)),
+        (lambda x: x[::2] + x[1::2], ("H",), ("2*H",)),
+        (lambda x: x[1:] if x.shape[0] > 7 else x, ("T",), ("T + 7",)),
+        (_add_positions, ("B", "T", 4), "T <= 16"),
+    ],
+)
+def test_an_error_explains_how_to_name_the_sizes_that_a_model_accepts(
+    function, shape, accepted
+):
+    with pytest.raises(Exception) as error:
+        to_onnx(function, [shape])
+    assert any('"4*H" stands for' in note for note in error.value.__notes__)
+
+    if isinstance(accepted, str):
+        sizes = jax.export.symbolic_shape("B, T, 4", constraints=[accepted])
+        accepted = jax.ShapeDtypeStruct(sizes, np.float32)
+    to_onnx(function, [accepted])
+
+
+def test_an_error_about_known_sizes_has_no_hint_about_unknown_ones():
+    def fail(x):
+        raise ValueError(f"max(1, 2) is more than {x.shape[0]}")
+
+    with pytest.raises(ValueError, match="more than 1") as error:
+        to_onnx(fail, [(1,)])
+    assert not any("4*H" in note for note in getattr(error.value, "__notes__", []))

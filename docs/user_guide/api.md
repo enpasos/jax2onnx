@@ -22,7 +22,9 @@ model_path = to_onnx(
 ```
 
 Use string dimensions such as `"B"` when you want symbolic dynamic axes. `None` and
-`-1` do not stand for an unknown size here and are refused.
+`-1` do not stand for an unknown size here and are refused. If a model accepts only some
+sizes, for example multiples of 4, see
+[Models that accept only some sizes](known_limitations.md#models-that-accept-only-some-sizes).
 
 For direct file export, set `return_mode="file"` and provide `output_path`. Weights of at
 least 1 MiB go to a second file beside the model, such as `model.onnx.data`. Keep both
