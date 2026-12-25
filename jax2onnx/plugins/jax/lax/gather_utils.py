@@ -42,6 +42,28 @@ def sizes_as_array(values: Sequence[Any], dtype: Any) -> Any:
     return jnp.stack([jnp.asarray(value, dtype=dtype) for value in values])
 
 
+def positions_on_axis(dtype: Any, shape: Sequence[Any], axis: int) -> Any:
+    """An array in which each entry is its position on ``axis``."""
+    if all(isinstance(size, int) for size in shape):
+        return np.indices(shape)[axis].astype(dtype)
+    return lax.broadcasted_iota(dtype, shape, axis)
+
+
+def offsets_in_window(
+    dtype: Any, lengths: Sequence[Any], columns: Sequence[int], count: int
+) -> Any:
+    """How far each position in a window is from the start of the window.
+
+    The last axis of the result has ``count`` entries. ``columns`` tells which of them
+    belong to the axes of the window. The others are zero.
+    """
+    is_static = all(isinstance(length, int) for length in lengths)
+    entries = [(np if is_static else jnp).zeros(lengths, dtype)] * count
+    for axis, column in enumerate(columns):
+        entries[column] = positions_on_axis(dtype, lengths, axis)
+    return (np if is_static else jnp).stack(entries, axis=-1)
+
+
 def signed_positions(positions: Any) -> Any:
     """``positions`` in a type that also holds negative numbers."""
     if positions.dtype in (np.int32, np.int64):
@@ -279,17 +301,17 @@ def _read_windows(
                     np.transpose if isinstance(starts, np.ndarray) else lax.transpose
                 )
                 starts = transpose(starts, [*order, len(batch)])
-            lengths = [sizes[axis] for axis in inner]
-            if not all(isinstance(length, int) for length in lengths):
-                raise NotImplementedError("A window with a symbolic size")
             if inner:
-                offsets = np.zeros((*lengths, len(read)), starts.dtype)
-                for axis, grid in zip(inner, np.indices(lengths), strict=True):
-                    offsets[..., read.index(axis)] = grid
+                offsets = offsets_in_window(
+                    starts.dtype,
+                    [sizes[axis] for axis in inner],
+                    [read.index(axis) for axis in inner],
+                    len(read),
+                )
                 starts = starts.reshape(
                     *starts.shape[:-1], *(1 for _ in inner), len(read)
                 )
-                if offsets.any():
+                if not isinstance(offsets, np.ndarray) or offsets.any():
                     starts = starts + offsets
             positions = [
                 *in_indices,

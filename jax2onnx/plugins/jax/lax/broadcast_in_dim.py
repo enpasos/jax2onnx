@@ -25,6 +25,7 @@ from jax2onnx.plugins._complex_utils import (
 )
 from jax2onnx.plugins.jax.lax._index_utils import (
     _builder_op,
+    _const_i64,
     _lower_i64_vector,
 )
 from jax2onnx.ir_utils import (
@@ -449,9 +450,9 @@ def _constant_singleton_views() -> tuple[Any, ...]:
 )
 class BroadcastInDimPlugin(PrimitiveLeafPlugin):
     """
-    Use Unsqueeze for stored constants that only gain singleton axes at opset 13+.
-    Other broadcasts use constant folding, a Reshape that adds singleton axes, an
-    Expand, or a Reshape followed by an Expand.
+    Use Unsqueeze for stored constants that only gain singleton axes at opset 13+, and
+    for arrays with several axes of unknown size. Other broadcasts use constant folding,
+    a Reshape that adds singleton axes, an Expand, or a Reshape followed by an Expand.
     """
 
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
@@ -520,23 +521,34 @@ class BroadcastInDimPlugin(PrimitiveLeafPlugin):
             )
         only_adds_axes = False
         if op_shape and len(shape) != len(op_shape):
-            # Reshape can only insert singleton axes. Expand supplies their sizes.
+            # This step only adds axes of size 1. Expand supplies their sizes.
             dims = [1] * len(shape)
             for axis, dim in zip(bdims, op_shape, strict=True):
                 dims[axis] = dim
-            reshape = _lower_i64_vector(ctx, dims, "bcast_reshape_shape")
             # An Expand to the same sizes would only separate a dequantized
             # operand from the operator that could run on its codes.
             only_adds_axes = tuple(dims) == shape
+            attributes = None
+            if ctx.opset >= 13 and sum(not isinstance(dim, int) for dim in dims) > 1:
+                # Reshape would need a calculated shape. In it, the size 0 of an
+                # empty axis stands for another size.
+                op_type = "Unsqueeze"
+                added = [axis for axis in range(len(shape)) if axis not in bdims]
+                layout = _const_i64(ctx, added, "bcast_axes")
+            else:
+                op_type = "Reshape"
+                layout = _lower_i64_vector(ctx, dims, "bcast_reshape_shape")
+                if 0 in op_shape:
+                    # Otherwise, a size of 0 would copy the size of the input.
+                    attributes = {"allowzero": 1}
             reshaped = _builder_op(
                 ctx,
-                "Reshape",
-                [x_val, reshape],
+                op_type,
+                [x_val, layout],
                 name_hint="bcast_reshape_out",
                 dtype=x_val.dtype,
                 shape=dims,
-                # Without allowzero, a size of 0 would copy the size of the input.
-                attributes={"allowzero": 1} if 0 in op_shape else None,
+                attributes=attributes,
                 output=output if only_adds_axes else None,
             )
             x_val = reshaped
