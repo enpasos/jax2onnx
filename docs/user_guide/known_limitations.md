@@ -334,18 +334,25 @@ opset 25, and ONNX Runtime 1.24.1 does not load opset-26 models.
 
 ### Bit Reinterpretation below Opset 26
 
-Below opset 26, `lax.bitcast_convert_type` from a 16-, 32- or 64-bit integer
-to `float16`, `bfloat16`, `float32` or `float64` of the same width exports
-without `BitCast`. The sign, exponent and mantissa are extracted with
-`BitShift` and `BitwiseAnd` (opset 18), and the value is assembled as
-`(lead + mantissa * 2**-M) * 2**(exponent - bias)`, with the leading bit and
-the power of two read from tables indexed by the exponent. Every finite value,
-subnormal, signed zero and infinity is bit-exact; a NaN stays a NaN but loses
-its payload and sign. `float16` and `bfloat16` are assembled in `float32` and
-cast, which is exact. Float-to-integer reinterpretation and width changes still
-need opset 26 and raise `NotImplementedError` below it. Because `BitwiseAnd`
-entered ONNX in opset 18, the integer-to-float export also raises
-`NotImplementedError` below opset 18.
+Below opset 26, `lax.bitcast_convert_type` between a 16-, 32- or 64-bit integer
+and `float16`, `bfloat16`, `float32` or `float64` of the same width exports
+without `BitCast`. JAX uses it in functions such as `jnp.signbit`.
+
+- **Integer to float.** The sign, exponent and mantissa are extracted with
+  `BitShift` and `BitwiseAnd`, and the value is assembled as
+  `(lead + mantissa * 2**-M) * 2**(exponent - bias)`, with the leading bit and
+  the power of two read from tables indexed by the exponent. `float16` and
+  `bfloat16` are assembled in `float32` and cast, which is exact.
+  `BitwiseAnd` entered ONNX in opset 18; below it the export raises
+  `NotImplementedError`.
+- **Float to integer.** The exponent and the distance to the next number are read
+  from tables, and the bits are computed from them in `float64`, where every step
+  is exact.
+
+Every finite value, subnormal, signed zero and infinity is bit-exact in both
+directions. A NaN stays a NaN but loses its payload and sign, so `jnp.signbit`
+of a NaN is false below opset 26. Reinterpretation between types of different
+width needs opset 26 and raises `NotImplementedError` below it.
 
 ## Numerical Differences
 

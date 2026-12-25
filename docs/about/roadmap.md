@@ -276,6 +276,26 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   this, so a runtime that follows the text returned the opposite result. The model now
   compares a uniform number with the probability, as JAX does.
 
+#### Loops and symbolic sizes
+
+* **Loops keep every known size.** The export replaced the length of `lax.scan` by an
+  unknown one. A loop that runs no step then returned an array with the wrong shape, as in
+  `lax.scan(f, x[0], x[1:])` with a single element. The first size of other values was
+  guessed from the surrounding loop. It now comes from JAX alone.
+* **Sorting works along an axis of symbolic size.** This includes `jnp.sort`,
+  `jnp.argsort`, `jnp.median` and `jnp.quantile` over a batch whose size is not known at
+  export. `jnp.sort` also takes `axis=None`.
+* **`jnp.arange(x.shape[0])` has the size of `x`.** With a symbolic batch size, it could not
+  be added to a column of `x`.
+* **Statistics of a batch export.** `jax.lax.psum`, `pmean`, `pmax` and `pmin` work over an
+  axis that `jax.vmap(..., axis_name="batch")` names.
+* **Models calculate fewer sizes.** With a symbolic batch size, `x.reshape(x.shape[0], 2, 2)`
+  and `x[:, None]` take one node instead of four. Elementwise operators broadcast their
+  inputs without a copy.
+* **Only the selected branch is exported** if the predicate of `lax.cond` or the index of
+  `lax.switch` is known at export.
+* **`jnp.eye` of booleans and small integers loads.**
+
 #### Reading and writing parts of arrays
 
 * **`lax.dynamic_slice` keeps the window inside the array.** A start outside the array

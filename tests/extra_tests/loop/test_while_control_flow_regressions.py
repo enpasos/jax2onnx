@@ -112,7 +112,7 @@ def test_unvmap_any_is_empty_input_safe(opset: int) -> None:
         (
             eqx.internal.unvmap_all,
             np.asarray([[True, True], [True, False]], dtype=np.bool_),
-            "ReduceMin",
+            "ReduceProd",
         ),
         (
             eqx.internal.unvmap_max,

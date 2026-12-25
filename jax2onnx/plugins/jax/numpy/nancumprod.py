@@ -99,7 +99,7 @@ def _abstract_eval_via_orig(
                     dtype=np.float32,
                 )
             ],
-            "expected_output_shapes": [("JAX2ONNX_DYNAMIC_DIM_SENTINEL",)],
+            "expected_output_shapes": [(6,)],
             "expected_output_dtypes": [np.float32],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
@@ -117,7 +117,7 @@ def _abstract_eval_via_orig(
                     dtype=np.int32,
                 )
             ],
-            "expected_output_shapes": [("JAX2ONNX_DYNAMIC_DIM_SENTINEL", 3)],
+            "expected_output_shapes": [(2, 3)],
             "expected_output_dtypes": [np.float32],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(

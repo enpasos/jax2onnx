@@ -396,6 +396,29 @@ def _resolve_definitely_equal_shape() -> Callable[[Any, Any], bool]:
 definitely_equal_shape: Callable[[Any, Any], bool] = _resolve_definitely_equal_shape()
 
 
+def named_axis_size(name: object) -> Any:
+    """Return the size of a named ``vmap`` axis, which may be symbolic.
+
+    The public ``jax.lax.axis_size`` converts the size to a Python integer and
+    therefore fails for a symbolic batch.
+    """
+    from jax._src import core as jax_core_src
+
+    return jax_core_src.get_axis_env().axis_size(name)
+
+
+def resize_implementation() -> Callable[..., jax.Array] | None:
+    """The function behind ``jax.image.resize``, without its checks of the method.
+
+    It takes ``(image, shape, method, antialias, precision)``.
+    """
+    try:
+        from jax._src.image import scale
+    except ImportError:
+        return None
+    return getattr(scale, "_resize", None)
+
+
 __all__ = [
     "AbstractToken",
     "AbstractValue",
@@ -429,12 +452,14 @@ __all__ = [
     "jax_core_ext",
     "jaxpr_as_fun",
     "lax_special_function",
+    "named_axis_size",
     "new_jaxpr_eqn",
     "polynomial_decomposition",
     "preserve_precision_globals",
     "prng_impl",
     "promised_indices_can_be_invalid",
     "random_sampler",
+    "resize_implementation",
     "scan_arity",
     "trace_decomposition",
 ]

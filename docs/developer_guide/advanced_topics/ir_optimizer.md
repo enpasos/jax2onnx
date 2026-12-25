@@ -64,18 +64,20 @@ Current order:
 9. `move_dequantize_below_layout_ops`
 10. `dequantize_unfusable_operands_apart`
 11. `carry_sub_byte_loop_state_as_bytes`
-12. `common_subexpression_elimination`
-13. `lift_constants_to_initializers`
-14. `fold_conv_transpose_constant_bias`
-15. `rewrite_mul_sigmoid_as_swish`
-16. `rewrite_mul_rsqrt_as_div`
-17. `inline_dropout_training_mode_constants`
-18. `complete_value_metadata`
-19. `remove_redundant_casts_again`
-20. `remove_dead_nodes`
-21. `remove_orphan_transposes`
-22. `prune_unused_graph_inputs`
-23. `separate_nested_value_names`
+12. `store_known_shapes`
+13. `common_subexpression_elimination`
+14. `lift_constants_to_initializers`
+15. `fold_conv_transpose_constant_bias`
+16. `rewrite_mul_sigmoid_as_swish`
+17. `rewrite_mul_rsqrt_as_div`
+18. `inline_dropout_training_mode_constants`
+19. `complete_value_metadata`
+20. `broadcast_in_operators`
+21. `remove_redundant_casts_again`
+22. `remove_dead_nodes`
+23. `remove_orphan_transposes`
+24. `prune_unused_graph_inputs`
+25. `separate_nested_value_names`
 
 `prune_unused_graph_inputs` runs on the main graph only: the inputs of an ONNX
 Function are its signature. The model passes (`name_fix`, CSE, constant lifting
@@ -202,6 +204,7 @@ belongs to the [canonical plugin example](../plugin_system.md#primitive-plugins)
 | `remove_identity_reshapes` | graph + functions | Drop `Reshape`, `Squeeze` and `Unsqueeze` nodes that lead back to a shape the elements had before. |
 | `dequantize_in_loop_bodies` | graph + functions + nested graphs | Dequantize inside a `Loop` body what was dequantized before the loop and what the body hands on unchanged: the body receives the codes of a weight, and it repeats `QuantizeLinear` → `DequantizeLinear` for an activation. Constant scales and zero points that a body receives as loop inputs become constants of the body, so loops nested in it are covered. |
 | `move_dequantize_below_layout_ops` | graph + functions + nested graphs | Apply layout operators before a `QuantizeLinear` → `DequantizeLinear` pair, or on the codes of a weight, so that `DequantizeLinear` feeds its consumer directly. |
+| `store_known_shapes` | model + nested graphs | Replace the calculated target of a `Reshape` or `Expand` by a constant, such as `[0, 196, 768]`. `Reshape` copies a size for 0 and calculates one for -1; `Expand` keeps a size for 1. |
 | `common_subexpression_elimination` | model | Merge equivalent computations with `onnx_ir.passes.common.CommonSubexpressionEliminationPass`, preserving [signed zero attributes and independent Dropout calls](../../about/dependencies.md#why-jax2onnx-requires-onnx-ir-120). |
 | `lift_constants_to_initializers` | model | Lift eligible `Constant` nodes to graph initializers. |
 | `fold_conv_transpose_constant_bias` | graph + functions | Attach a direct immutable channel bias as an absent ConvTranspose bias input. |
@@ -209,6 +212,7 @@ belongs to the [canonical plugin example](../plugin_system.md#primitive-plugins)
 | `rewrite_mul_rsqrt_as_div` | graph + functions | Rewrite multiplication by reciprocal square root into direct division where the producer chain is exact. |
 | `inline_dropout_training_mode_constants` | graph + functions | Omit a Dropout `training_mode` computed as `Not(True)`; ONNX treats the missing input as False. Dynamic flags and direct constants stay unchanged. |
 | `complete_value_metadata` | graph + functions + nested graphs | Give the results of common operators the type and the shape that a lowering left out. Known types and shapes come from JAX and are never replaced. |
+| `broadcast_in_operators` | graph + functions + nested graphs | Pass an array to an elementwise operator as it is before an `Expand`, if the operator broadcasts it to the same shape. |
 | `remove_redundant_casts_again` | graph + functions | Repeat the cast cleanup, because the types that `complete_value_metadata` adds can show that more casts do nothing. |
 | `remove_dead_nodes` | model | Remove nodes that are unreachable from graph outputs, and initializers that nothing reads, in `Loop`, `Scan` and `If` bodies too. |
 | `remove_orphan_transposes` | graph + functions | Remove layout transposes whose outputs no longer feed live consumers. |
@@ -406,6 +410,38 @@ value of the chain.
 Consumers of the last result read the earlier value, and the last node is dropped.
 Dead-node removal takes the nodes in between if nothing else reads them. An index
 array that JAX extends by an axis, for example, reaches `Gather` as it was.
+
+---
+
+## Known Shapes
+
+**Pattern**
+`Shape → Gather → Concat → Reshape`, or the same before `Expand`: a target that the
+model calculates from the sizes of its inputs.
+
+**Condition**
+- `Reshape`: every symbolic size of the result is the size of the same input axis, or
+  the result has exactly one symbolic size.
+- `Expand`: every symbolic size of the result is already a size of the input.
+
+**Effect**
+A constant replaces the target. It uses 0 or -1 for the symbolic sizes of a `Reshape`,
+and 1 for those of an `Expand`. A target never combines 0 and -1, because ONNX Runtime
+could then not reshape an empty batch.
+
+---
+
+## Broadcasting in Operators
+
+**Pattern**
+`Expand → elementwise operator`, for example `Expand → Where`.
+
+**Condition**
+The shapes are known, and the operator returns the same shape if it gets the array
+from before the `Expand`.
+
+**Effect**
+The operator reads that array. The `Expand` is unused and copies nothing.
 
 ---
 

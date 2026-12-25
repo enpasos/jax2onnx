@@ -16,7 +16,6 @@ from jax2onnx.plugins._complex_utils import (
     pack_real_imag_pair,
     split_packed_real_imag,
 )
-from jax2onnx.plugins._loop_extent_meta import propagate_axis0_override
 from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx.plugins.jax.lax.cos import emit_real_cos
 from jax2onnx.plugins.jax.lax.mul import emit_packed_complex_mul
@@ -82,7 +81,6 @@ def _emit_complex_exp(
         result_shape=source_shape,
         output_name=output_name,
     )
-    propagate_axis0_override(value, result)
     return result
 
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from collections.abc import Iterable as IterableABC, Sequence as SequenceABC
-from typing import Tuple, Union, cast
+from typing import Any, Tuple, Union, cast
 
 import numpy as np
 import onnx_ir as ir
@@ -20,6 +20,17 @@ def _stamp_type_and_shape(v: ir.Value, dims: SequenceABC[DimInput]) -> None:
     dtype = v.dtype
     if dtype is not None:
         v.type = ir.TensorType(dtype)
+
+
+def stamp_shape_of_var(value: ir.Value, var: Any) -> None:
+    """Declare the shape of ``var``. A complex result has one more axis for its parts."""
+    shape = tuple(var.aval.shape)
+    if np.issubdtype(var.aval.dtype, np.complexfloating) and value.dtype in (
+        ir.DataType.FLOAT,
+        ir.DataType.DOUBLE,
+    ):
+        shape += (2,)
+    _stamp_type_and_shape(value, shape)
 
 
 def _prod(xs: IterableABC[int]) -> int:

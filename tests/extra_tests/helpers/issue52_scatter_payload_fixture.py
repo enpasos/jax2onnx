@@ -14,8 +14,6 @@ from typing import (
     Any,
     Callable,
     Dict,
-    List,
-    Optional,
     Tuple,
 )
 from collections.abc import Mapping
@@ -27,13 +25,8 @@ import jax.extend.core as jax_core_ext
 from jax2onnx._compat import jax as jax_compat
 import jax.numpy as jnp
 import numpy as np
-import onnx
 from jax import core
-from onnx import AttributeProto
-import onnx_ir as ir
 
-from jax2onnx import to_onnx
-from jax2onnx.converter.typing_support import AxisOverrideInfo, AxisOverrideMap
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "payloads"
 PAYLOAD_PATH = DATA_DIR / "issue52_feedforward_payload.npz"
@@ -415,109 +408,7 @@ def _feed_forward_fn(
     return ff
 
 
-def _axis0_override(
-    value: Any, *, op_type: Optional[str]
-) -> Optional[AxisOverrideInfo]:
-    meta = getattr(value, "meta", None)
-    if meta is None:
-        return None
-    maybe = meta.get("loop_axis0_override")
-    if isinstance(maybe, (int, np.integer)):
-        return AxisOverrideInfo(extent=int(maybe), op_type=op_type)
-    return None
-
-
-def _collect_axis0_overrides(graph: Any, overrides: AxisOverrideMap) -> None:
-    for node in graph.all_nodes():
-        for out in getattr(node, "outputs", ()):
-            producer = out.producer() if hasattr(out, "producer") else None
-            op_type = getattr(producer, "op_type", None)
-            override = _axis0_override(out, op_type=op_type)
-            if isinstance(override, AxisOverrideInfo) and override.extent > 1:
-                overrides.setdefault(out.name, override)
-        attrs = getattr(node, "attributes", {})
-        if not isinstance(attrs, dict):
-            continue
-        for attr in attrs.values():
-            attr_type = getattr(attr, "type", None)
-            if attr_type == "GRAPH":
-                subgraph = attr.as_graph()
-                if subgraph is not None:
-                    _collect_axis0_overrides(subgraph, overrides)
-            elif attr_type == "GRAPHS":
-                for subgraph in attr.as_graphs():
-                    _collect_axis0_overrides(subgraph, overrides)
-
-
-def _restamp_onnx_axis0(
-    graph: onnx.GraphProto,
-    overrides: AxisOverrideMap,
-) -> None:
-    allowed_ops = {"Expand", "Mul", "Div", "Add", "Sub", "ScatterND"}
-
-    def _apply(value_info: onnx.ValueInfoProto) -> None:
-        info = overrides.get(value_info.name)
-        if info is None or not info.allows_restamp(allowed_ops):
-            return
-        tensor_type = value_info.type.tensor_type
-        if tensor_type is None or not tensor_type.shape.dim:
-            return
-        dim0 = tensor_type.shape.dim[0]
-        if dim0.HasField("dim_value") and dim0.dim_value not in (
-            0,
-            info.extent,
-            1,
-        ):
-            return
-        dim0.ClearField("dim_param")
-        dim0.dim_value = info.extent
-
-    for collection in (graph.value_info, graph.output, graph.input):
-        for value_info in collection:
-            _apply(value_info)
-
-    for node in graph.node:
-        for attr in node.attribute:
-            if attr.type == AttributeProto.GRAPH:
-                _restamp_onnx_axis0(attr.g, overrides)
-            elif attr.type == AttributeProto.GRAPHS:
-                for subgraph in attr.graphs:
-                    _restamp_onnx_axis0(subgraph, overrides)
-
-
-def export_models(
-    trace_axis0: bool = False,
-) -> Tuple[Any, Any, Any, Any, Any]:
-    with jax.enable_x64():
-        closed, prim0, t_arr, dt_arr = _load_payload()
-        ff = _feed_forward_fn(closed)
-        inputs: List[Any] = [prim0, t_arr, dt_arr]
-        ir_model = to_onnx(
-            ff,
-            inputs=inputs,
-            model_name="feed_forward_step",
-            return_mode="ir",
-        )
-
-        if trace_axis0:
-            # The original sandbox prints a detailed trace; tests only care about the side
-            # effects of restamping, so we skip verbose logging here.
-            pass
-
-        overrides: AxisOverrideMap = {}
-        _collect_axis0_overrides(ir_model.graph, overrides)
-
-        model_proto = ir.to_proto(ir_model)
-        _restamp_onnx_axis0(model_proto.graph, overrides)
-        return model_proto, ir_model, prim0, t_arr, dt_arr
-
-
-__all__ = [
-    "_feed_forward_fn",
-    "_load_payload",
-    "_primitive_registry",
-    "export_models",
-]
+__all__ = ["_feed_forward_fn", "_load_payload"]
 
 
 def _sanitize_params(params: Any) -> Any:
@@ -530,6 +421,7 @@ def _sanitize_params(params: Any) -> Any:
     # Payloads can contain control-flow params from older JAX releases.
     # JAX 0.10 removed these keywords from scan's abstract eval path.
     sanitized.pop("copy_semantics", None)
-    sanitized.pop("linear", None)
-    sanitized.pop("_split_transpose", None)
+    if jax.__version_info__ >= (0, 10):
+        sanitized.pop("linear", None)
+        sanitized.pop("_split_transpose", None)
     return sanitized

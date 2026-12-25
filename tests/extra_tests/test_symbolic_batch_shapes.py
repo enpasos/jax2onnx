@@ -57,6 +57,71 @@ def test_symbolic_batch_primitive(
     _check_batches(fn, np.arange(-15, 15, dtype=dtype).reshape(3, 10))
 
 
+@pytest.mark.parametrize(
+    "fn",
+    [
+        lambda x: jnp.sort(x, axis=0),
+        lambda x: jnp.sort(x, axis=0, descending=True),
+        lambda x: jnp.argsort(x, axis=0),
+        lambda x: jax.lax.sort_key_val(x, 2 * x, dimension=0)[1],
+        lambda x: jnp.searchsorted(jnp.sort(x[:, 0]), x[:, 1]),
+        lambda x: jnp.digitize(x[:, 1], jnp.sort(x[:, 0])),
+        lambda x: jnp.digitize(x[:, 1], -jnp.sort(-x[:, 0])),
+    ],
+    ids=[
+        "sort",
+        "sort-descending",
+        "argsort",
+        "sort-pairs",
+        "searchsorted",
+        "digitize",
+        "digitize-decreasing",
+    ],
+)
+def test_order_along_a_symbolic_axis(fn: Callable[[jax.Array], jax.Array]) -> None:
+    # Values that repeat show whether the order of equal entries is kept.
+    values = np.random.default_rng(0).integers(0, 4, (3, 5))
+    _check_batches(fn, values.astype(np.float32))
+
+
+@pytest.mark.parametrize("fn", [jnp.cumprod, jnp.cumsum], ids=["prod", "sum"])
+def test_cumulative_over_all_axes(fn: Callable[[jax.Array], jax.Array]) -> None:
+    name = fn.__name__
+    model = to_onnx(lambda x: getattr(jnp, name)(x), [("B", 4)])
+    session = ort.InferenceSession(model.SerializeToString())
+    for size in (1, 3):
+        x = np.linspace(0.5, 1.5, 4 * size, dtype=np.float32).reshape(size, 4)
+        (actual,) = session.run(None, {session.get_inputs()[0].name: x})
+        np.testing.assert_allclose(actual, fn(jnp.asarray(x)), rtol=1e-6, strict=True)
+
+
+@pytest.mark.parametrize("batch", [1, 2, 7])
+def test_median_along_a_symbolic_axis(batch: int) -> None:
+    def fn(x: jax.Array) -> tuple[jax.Array, jax.Array]:
+        return jnp.median(x, axis=0), jnp.quantile(x, 0.3, axis=0)
+
+    session = ort.InferenceSession(to_onnx(fn, [("B", 4)]).SerializeToString())
+    x = np.random.default_rng(1).normal(size=(batch, 4)).astype(np.float32)
+    actual = session.run(None, {session.get_inputs()[0].name: x})
+    for got, want in zip(actual, fn(jnp.asarray(x)), strict=True):
+        np.testing.assert_allclose(got, want, rtol=1e-6, strict=True)
+
+
+@pytest.mark.parametrize(
+    "fn",
+    [
+        lambda x: jnp.pad(x, ((0, 0), (0, 1)), mode="edge"),
+        lambda x: jnp.repeat(x[:, :1], 0, axis=1),
+        lambda x: -jnp.broadcast_to(x[:, :1], (x.shape[0], 0)),
+    ],
+    ids=["pad-edge", "repeat", "broadcast"],
+)
+def test_empty_axis_beside_a_symbolic_one(
+    fn: Callable[[jax.Array], jax.Array],
+) -> None:
+    _check_batches(fn, np.arange(15, dtype=np.float32).reshape(3, 5))
+
+
 @pytest.mark.parametrize("use_scan", [True, False], ids=["map", "nested-vmap"])
 def test_scatter_keeps_batch_independent_of_frame_count(use_scan: bool) -> None:
     def one_example(frames: jax.Array, indices: jax.Array) -> jax.Array:
