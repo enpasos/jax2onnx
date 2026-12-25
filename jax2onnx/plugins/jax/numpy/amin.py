@@ -17,7 +17,6 @@ from numpy.typing import ArrayLike
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax.lax._reduce_utils import lower_reduction
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.plugins.jax.numpy._reduction_utils import (
@@ -180,4 +179,3 @@ def _amin_impl(
 
 
 register_reduction_batch_rule(JnpAminPlugin._PRIM, jax.lax.reduce_min_p)
-register_jvp_via_jax_jvp(JnpAminPlugin._PRIM, _amin_impl)

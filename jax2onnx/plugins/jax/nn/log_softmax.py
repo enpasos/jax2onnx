@@ -17,7 +17,6 @@ from jax2onnx._compat.jax import (
 from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -258,6 +257,3 @@ def _log_softmax_batch_rule(
 
 
 batching.primitive_batchers[LogSoftmaxPlugin._PRIM] = _log_softmax_batch_rule
-
-
-register_jvp_via_jax_jvp(LogSoftmaxPlugin._PRIM, _log_softmax_impl)

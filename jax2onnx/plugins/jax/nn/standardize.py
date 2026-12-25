@@ -19,7 +19,6 @@ from jax2onnx._compat.jax import (
 from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax.nn._builder_utils import floating_like
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
@@ -285,6 +284,3 @@ def _standardize_batch_rule(
 
 
 batching.primitive_batchers[StandardizePlugin._PRIM] = _standardize_batch_rule
-
-
-register_jvp_via_jax_jvp(StandardizePlugin._PRIM, _standardize_impl)

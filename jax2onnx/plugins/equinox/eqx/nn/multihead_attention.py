@@ -1659,7 +1659,14 @@ class MultiheadAttentionPlugin(PrimitiveLeafPlugin):
 
 @MultiheadAttentionPlugin._PRIM.def_impl
 def _multihead_attention_impl(*args: Any, **params: Any) -> jax.Array:
-    return _mha_forward(*args, **params)
+    def attention(query: jax.Array, key: jax.Array, value: jax.Array) -> jax.Array:
+        return _mha_forward(query, key, value, *args[3:], **params)
+
+    # The batching rule binds sequences with batch axes in front.
+    mapped: Callable[..., jax.Array] = attention
+    for _ in range(args[0].ndim - 2):
+        mapped = jax.vmap(mapped)
+    return mapped(*args[:3])
 
 
 def _mha_batch_rule(

@@ -23,7 +23,6 @@ from jax2onnx.plugins._complex_utils import (
 )
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.converter.typing_support import LoweringContextProtocol
@@ -175,9 +174,6 @@ class JnpConjPlugin(PrimitiveLeafPlugin):
 def _conj_impl(x: ArrayLike) -> ArrayLike:
     orig = get_orig_impl(JnpConjPlugin._PRIM, JnpConjPlugin._FUNC_NAME)
     return orig(x)
-
-
-register_jvp_via_jax_jvp(JnpConjPlugin._PRIM, _conj_impl)
 
 
 JnpConjPlugin._PRIM.def_abstract_eval(

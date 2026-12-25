@@ -59,7 +59,7 @@ During conversion, `_activate_plugin_worlds()` does this:
 2. apply registered function patches through `apply_monkey_patches()`;
 3. enter every `PrimitiveLeafPlugin.plugin_binding()` context;
 4. bind leaf-plugin abstract eval where needed;
-5. backfill allowlisted transpose rules for custom primitives;
+5. derive the missing derivative and batching rules of custom primitives;
 6. trace with `jax.make_jaxpr`;
 7. restore all patches when tracing exits.
 
@@ -208,9 +208,17 @@ Patch rules:
 ## Abstract Eval, Batching, and Autodiff
 
 Custom primitives must be usable by JAX before the converter can lower them.
-At minimum, a primitive that is emitted during tracing needs abstract eval.
-If the primitive can appear under `vmap`, it also needs a batching rule.
-If tests or examples cover gradients, JVP/transpose support must be registered.
+A primitive that is emitted during tracing needs abstract eval and an
+implementation (`def_impl`) that calls the original function.
+
+JAX transforms a patched function in one of two ways:
+
+- `jax.grad(f)` or `jax.vmap(f)` calls the patched function directly. Without a
+  rule of its own, the patch declines the call, and JAX transforms the original
+  function.
+- `jax.jit`, `lax.scan`, `lax.cond` and `jax.checkpoint` record the primitive
+  first. JAX then transforms the recorded primitive. `derive_missing_rules` in
+  `jax2onnx/plugins/jax/_autodiff_utils.py` derives the rule from `def_impl`.
 
 Guidelines:
 
@@ -218,7 +226,14 @@ Guidelines:
   or dtype can be inferred from abstract values.
 - Do not call the patched public function from `abstract_eval`; that can recurse
   back into the same primitive.
-- Register batching rules explicitly for custom primitives used under `vmap`.
+- `def_impl` must compute exactly what the original function computes, for every
+  operand that the patch or the batching rule binds.
+- Do not write derivative rules. JAX knows the derivative of the original function.
+  `tests/extra_tests/test_derivative_guard.py` differentiates a recorded testcase
+  of each component and compares the export with JAX.
+- Register a batching rule only if it keeps the ONNX operator, for example `Gemm`.
+  Raise `NotImplementedError` in the cases that it does not cover. The derived rule
+  takes them.
 - A batching rule must keep the mapped axis apart from the axes of each sample.
   Rebind the primitive unchanged only when it is elementwise and its operands
   share one shape. Otherwise move the mapped axis to the front and shift axis
@@ -226,11 +241,8 @@ Guidelines:
   `jax.vmap` of the original implementation; then report batch axis 0.
   `tests/extra_tests/test_vmap_consistency_guard.py` wraps every primitive
   testcase in `jax.vmap` and compares the export with JAX.
-- Use helpers from `jax2onnx/plugins/jax/_autodiff_utils.py` for JVP and
-  transpose rules instead of writing directly into JAX AD registries.
-- Conversion-time AD backfill is allowlisted. Use
-  `JAX2ONNX_AD_DEBUG=1` when debugging registration decisions, and
-  `JAX2ONNX_DISABLE_AD_BACKFILL=1` to disable backfill.
+- A primitive whose implementation cannot be differentiated registers its rule with
+  `register_jvp_rule`, as `lax.fori_loop` does.
 
 ## Lowering Contract
 

@@ -19,7 +19,6 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._utils import cast_value_to_dtype
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax._batching_utils import broadcast_batcher_compat
 from jax2onnx.plugins.jax.lax.div import DivPlugin as LaxDivPlugin
 from jax2onnx.plugins.jax.numpy._common import (
@@ -148,9 +147,6 @@ class JnpDividePlugin(PrimitiveLeafPlugin):
 def _divide_impl(*args: object, **kwargs: object) -> object:
     orig = get_orig_impl(JnpDividePlugin._PRIM, JnpDividePlugin._FUNC_NAME)
     return orig(*args, **kwargs)
-
-
-register_jvp_via_jax_jvp(JnpDividePlugin._PRIM, _divide_impl)
 
 
 def _divide_batch_rule(

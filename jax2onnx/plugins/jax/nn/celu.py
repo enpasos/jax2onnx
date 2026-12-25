@@ -11,7 +11,6 @@ from jax2onnx._compat.jax import (
     JaxprEqn,
     Primitive,
     ShapedArray,
-    ad,
 )
 import numpy as np
 from numpy.typing import ArrayLike
@@ -19,7 +18,6 @@ from numpy.typing import ArrayLike
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_rule
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -186,30 +184,3 @@ def _celu_impl(x: ArrayLike, alpha: float = 1.0) -> ArrayLike:
 
 
 register_unary_elementwise_batch_rule(CeluPlugin._PRIM)
-
-
-def _celu_jvp_rule(
-    primals: tuple[ArrayLike, ...], tangents: tuple[ArrayLike, ...], **params: object
-) -> tuple[ArrayLike, ArrayLike]:
-    alpha_param = params.get("alpha", 1.0)
-    alpha = float(alpha_param) if isinstance(alpha_param, (int, float)) else 1.0
-
-    (x,) = primals
-    (x_dot,) = tangents
-    x_dot = ad.instantiate_zeros(x_dot)
-
-    zero = jnp.asarray(0.0, dtype=x.dtype)
-    one = jnp.asarray(1.0, dtype=x.dtype)
-    alpha_x = jnp.asarray(alpha, dtype=x.dtype)
-
-    x_div_alpha = jax.lax.div(x, alpha_x)
-    neg_branch = jax.lax.mul(alpha_x, jax.lax.sub(jax.lax.exp(x_div_alpha), one))
-    primal_out = jax.lax.select(jax.lax.gt(x, zero), x, neg_branch)
-
-    one_like_x = jax.lax.broadcast_in_dim(one, x.shape, ())
-    deriv = jax.lax.select(jax.lax.gt(x, zero), one_like_x, jax.lax.exp(x_div_alpha))
-    tangent_out = jax.lax.mul(x_dot, deriv)
-    return primal_out, tangent_out
-
-
-register_jvp_rule(CeluPlugin._PRIM, _celu_jvp_rule)

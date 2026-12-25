@@ -18,7 +18,6 @@ from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.ir_utils import numpy_dtype_to_ir
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._precision_utils import emit_float16_arithmetic_with_rounding
@@ -141,9 +140,6 @@ class JnpOuterPlugin(PrimitiveLeafPlugin):
 def _outer_impl(a: ArrayLike, b: ArrayLike) -> jax.Array:
     orig = get_orig_impl(JnpOuterPlugin._PRIM, JnpOuterPlugin._FUNC_NAME)
     return orig(a, b)
-
-
-register_jvp_via_jax_jvp(JnpOuterPlugin._PRIM, _outer_impl)
 
 
 JnpOuterPlugin._PRIM.def_abstract_eval(JnpOuterPlugin.abstract_eval)

@@ -5,7 +5,13 @@ from typing import Any, Callable, ClassVar, Final, Optional, cast
 import numpy as np
 import numpy.typing as npt
 import logging
-from jax2onnx._compat.jax import AbstractValue, JaxprEqn, Primitive, ShapedArray
+from jax2onnx._compat.jax import (
+    AbstractValue,
+    JaxprEqn,
+    Primitive,
+    ShapedArray,
+    Tracer,
+)
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -467,5 +473,7 @@ class DropoutPlugin(PrimitiveLeafPlugin):
 
 @DropoutPlugin._PRIM.def_impl
 def _impl(x: Any, deterministic: Any, *, rate: float, call_time: bool = False) -> Any:
-    del deterministic, rate, call_time
+    del call_time
+    if rate != 0 and (isinstance(deterministic, Tracer) or not bool(deterministic)):
+        raise NotImplementedError("Only the exported model draws the Dropout mask")
     return x

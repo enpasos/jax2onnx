@@ -21,9 +21,6 @@ from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.ir_utils import const_value_to_numpy
-from jax2onnx.plugins.jax._autodiff_utils import (
-    register_allowlisted_original_rule_forwarding,
-)
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.converter.typing_support import LoweringContextProtocol
@@ -46,6 +43,8 @@ BatchDim: TypeAlias = int | None
 def _iter_newshape(newshape: Sequence[int | object] | int | object) -> Iterable[object]:
     if isinstance(newshape, Sequence):
         return newshape
+    if isinstance(newshape, np.ndarray):
+        return tuple(np.atleast_1d(newshape).tolist())
     return (newshape,)
 
 
@@ -717,13 +716,6 @@ def _reshape_batch(
 
 
 batching.primitive_batchers[JnpReshapePlugin._PRIM] = _reshape_batch
-
-
-register_allowlisted_original_rule_forwarding(
-    orig_prim=jax.lax.reshape_p,
-    new_prim=JnpReshapePlugin._PRIM,
-    forward_batching=False,
-)
 
 
 JnpReshapePlugin._PRIM.def_abstract_eval(JnpReshapePlugin.abstract_eval)

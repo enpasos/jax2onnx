@@ -27,8 +27,11 @@ from jax2onnx.plugins.jax.lax._control_flow_utils import (
     relax_value_to_rank_only,
 )
 from jax2onnx.plugins.jax.lax._index_utils import _scalar_i64
-from jax2onnx._compat.jax import ClosedJaxpr, Jaxpr, Primitive, ad, jaxpr_as_fun
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_rule
+from jax2onnx._compat.jax import ClosedJaxpr, Jaxpr, Primitive, jaxpr_as_fun
+from jax2onnx.plugins.jax._autodiff_utils import (
+    differentiate,
+    register_jvp_rule,
+)
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     construct_and_call,
@@ -515,61 +518,17 @@ def _fori_loop_as_scan(
     return list(final_state)
 
 
-def _is_inexact(value: Any) -> bool:
-    return bool(jax.dtypes.issubdtype(jax.typeof(value).dtype, np.inexact))
-
-
 def _fori_loop_jvp_rule(
     primals: Sequence[Any], tangents: Sequence[Any], **params: Any
 ) -> tuple[list[Any], list[Any]]:
-    """Differentiate a ``lax.fori_loop`` primitive through its scan form.
-
-    Only floating operands with a nonzero tangent are differentiated. Integer
-    and boolean operands, such as masks, index arrays and counters, stay
-    primal, and integer or boolean results get symbolic zero tangents. A
-    materialized ``float0`` tangent would stage an equation that has no ONNX
-    type.
-    """
-
-    active = [
-        _is_inexact(primal) and not isinstance(tangent, ad.Zero)
-        for primal, tangent in zip(primals, tangents)
-    ]
-    # The results are the loop state, so they share the state operands' dtypes.
-    inexact_results = [
-        _is_inexact(primal) for primal in primals[params["num_consts"] :]
-    ]
-
-    def run(*active_args: Any) -> tuple[list[Any], list[Any]]:
-        active_iter = iter(active_args)
-        args = [next(active_iter) if a else p for p, a in zip(primals, active)]
-        results = _fori_loop_as_scan(*args, **params)
-        differentiable = [r for r, f in zip(results, inexact_results) if f]
-        others = [r for r, f in zip(results, inexact_results) if not f]
-        return differentiable, others
-
-    differentiable, result_tangents, others = jax.jvp(
-        run,
-        [p for p, a in zip(primals, active) if a],
-        [t for t, a in zip(tangents, active) if a],
-        has_aux=True,
+    """Differentiate a ``lax.fori_loop`` primitive through its scan form."""
+    return differentiate(
+        lambda *args: _fori_loop_as_scan(*args, **params), primals, tangents
     )
-    differentiable_iter = iter(zip(differentiable, result_tangents))
-    others_iter = iter(others)
-    results: list[Any] = []
-    out_tangents: list[Any] = []
-    for is_inexact in inexact_results:
-        if is_inexact:
-            result, tangent = next(differentiable_iter)
-        else:
-            result = next(others_iter)
-            tangent = ad.Zero(jax.typeof(result).to_tangent_aval())
-        results.append(result)
-        out_tangents.append(tangent)
-    return results, out_tangents
 
 
 # Forward and reverse mode both go through the scan form above, so no
 # transpose rule is needed; a fori_loop that is not differentiated still
 # lowers to its own fixed-trip Loop.
-register_jvp_rule(ForiLoopPlugin._PRIM, _fori_loop_jvp_rule, register_transpose=False)
+ForiLoopPlugin._PRIM.def_impl(_fori_loop_as_scan)
+register_jvp_rule(ForiLoopPlugin._PRIM, _fori_loop_jvp_rule)

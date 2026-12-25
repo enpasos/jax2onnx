@@ -12,6 +12,8 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins._utils import cast_value_to_dtype
+from jax2onnx.plugins.jax.lax._index_utils import _builder_op
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -167,6 +169,32 @@ _INTEGER_TYPES: Final[frozenset[ir.DataType]] = frozenset(
             "run_only_f32_variant": True,
         },
         {
+            "testcase": "bitcast_f32_to_i32_below_opset_26",
+            "callable": lambda x: jax.lax.bitcast_convert_type(x, new_dtype=jnp.int32),
+            "input_values": [
+                np.array(
+                    [0, -0.0, 1, -2, 3.1415927, 1e-45, -1e-40, 3.4028235e38, np.inf]
+                    + [-np.inf, np.nan, 0.99999994, 2.0**-126, 16777215.0],
+                    dtype=np.float32,
+                )
+            ],
+            "expected_output_dtypes": [np.int32],
+            "post_check_onnx_graph": EG(["Log", "Gather"], must_absent=["BitCast"]),
+            "opset_version": 21,
+            "run_only_f32_variant": True,
+        },
+        {
+            "testcase": "bitcast_f16_to_u16_below_opset_26",
+            "callable": lambda x: jax.lax.bitcast_convert_type(x, new_dtype=jnp.uint16),
+            "input_values": [
+                np.array([0, -0.0, 1, -2, 6e-8, 65504, -np.inf, 0.1], dtype=np.float16)
+            ],
+            "expected_output_dtypes": [np.uint16],
+            "post_check_onnx_graph": EG(["Log", "Gather"], must_absent=["BitCast"]),
+            "opset_version": 18,
+            "run_only_f32_variant": True,
+        },
+        {
             "testcase": "bitcast_same_dtype_is_identity",
             "callable": lambda x: jax.lax.bitcast_convert_type(
                 x, new_dtype=jnp.float32
@@ -223,6 +251,12 @@ class BitcastConvertTypePlugin(PrimitiveLeafPlugin):
                 result = _decode_float_bits(
                     ctx, operand_val, target_dtype, desired_name
                 )
+            elif opset < _BITCAST_MIN_OPSET and _can_decode(
+                target_dtype, operand_dtype
+            ):
+                result = _encode_float_bits(
+                    ctx, operand_val, target_dtype, tuple(operand_var.aval.shape)
+                )
             elif opset < _BITCAST_MIN_OPSET:
                 raise NotImplementedError(
                     "lax.bitcast_convert_type lowers to ONNX BitCast, which "
@@ -245,7 +279,7 @@ class BitcastConvertTypePlugin(PrimitiveLeafPlugin):
         ctx.bind_value_for_var(out_var, result)
 
 
-def _can_decode(operand_dtype: Any, target_dtype: ir.DataType) -> bool:
+def _can_decode(operand_dtype: Any, target_dtype: Any) -> bool:
     if operand_dtype not in _INTEGER_TYPES or target_dtype not in _FLOAT_FORMATS:
         return False
     return bool(operand_dtype.bitwidth == target_dtype.bitwidth)
@@ -403,3 +437,96 @@ def _decode_float_bits(
         ),
     )
     return result
+
+
+def _encode_float_bits(
+    ctx: LoweringContextProtocol,
+    value: ir.Value,
+    target_dtype: ir.DataType,
+    shape: tuple[Any, ...],
+) -> ir.Value:
+    """Compute the bits of a float as an integer, for opsets without BitCast.
+
+    With ``ulp`` as the distance between two floats around ``value``, its bits
+    are ``exponent * 2**M + abs(value) / ulp``. All steps are exact in float64.
+    A NaN gives the bits of the default NaN, without its payload or sign.
+    """
+    if value.dtype is None:
+        raise TypeError("bitcast_convert_type needs an operand of a known type")
+    exp_bits, man_bits, bias, _ = _FLOAT_FORMATS[value.dtype]
+    exp_min = 1 - bias
+    exponents: np.ndarray = np.arange(exp_min, bias + 1)
+    double, int64, boolean = ir.DataType.DOUBLE, ir.DataType.INT64, ir.DataType.BOOL
+
+    def const(array: Any) -> ir.Value:
+        return ctx.bind_const_for_var(object(), np.asarray(array))
+
+    def op(
+        name: str, *inputs: ir.Value, dtype: ir.DataType, **attributes: Any
+    ) -> ir.Value:
+        return _builder_op(
+            ctx,
+            name,
+            inputs,
+            name_hint=f"bitcast_{name.lower()}",
+            dtype=dtype,
+            shape=shape,
+            attributes=attributes,
+        )
+
+    x = cast_value_to_dtype(ctx, value, double, name_hint="bitcast_wide")
+    zero, one = const(0.0), const(1.0)
+    magnitude = op("Abs", x, dtype=double)
+    is_zero = op("Equal", magnitude, zero, dtype=boolean)
+    is_nan = op("IsNaN", x, dtype=boolean)
+    is_infinite = op("IsInf", x, dtype=boolean)
+    is_special = op(
+        "Or", is_zero, op("Or", is_nan, is_infinite, dtype=boolean), dtype=boolean
+    )
+    regular = op("Where", is_special, one, magnitude, dtype=double)
+
+    # The logarithm can round to a neighboring exponent. Subnormal numbers
+    # share the lowest one.
+    guess = op(
+        "Mul", op("Log", regular, dtype=double), const(1 / np.log(2)), dtype=double
+    )
+    index = op(
+        "Cast",
+        op(
+            "Sub", op("Floor", guess, dtype=double), const(float(exp_min)), dtype=double
+        ),
+        dtype=int64,
+        to=int(int64.value),
+    )
+    limits = const(np.int64(0)), const(np.int64(len(exponents) - 1))
+    index = op("Clip", index, *limits, dtype=int64)
+    power = op("Gather", const(np.ldexp(1.0, exponents)), index, dtype=double, axis=0)
+    ratio = op("Div", regular, power, dtype=double)
+    for name, limit, step in (("GreaterOrEqual", 2.0, 1), ("Less", 1.0, -1)):
+        wrong = op(name, ratio, const(limit), dtype=boolean)
+        correction = op("Where", wrong, const(np.int64(step)), limits[0], dtype=int64)
+        index = op("Add", index, correction, dtype=int64)
+    index = op("Clip", index, *limits, dtype=int64)
+    ulps = const(np.ldexp(1.0, exponents - man_bits))
+    ulp = op("Gather", ulps, index, dtype=double, axis=0)
+    steps = op(
+        "Cast", op("Div", regular, ulp, dtype=double), dtype=int64, to=int(int64.value)
+    )
+    exponent_field = op("Mul", index, const(np.int64(1 << man_bits)), dtype=int64)
+    bits = op("Add", exponent_field, steps, dtype=int64)
+
+    infinity = ((1 << exp_bits) - 1) << man_bits
+    for condition, pattern in (
+        (is_zero, 0),
+        (is_infinite, infinity),
+        (is_nan, infinity | 1 << (man_bits - 1)),
+    ):
+        bits = op("Where", condition, const(np.int64(pattern)), bits, dtype=int64)
+    # The reciprocal tells the two zeros apart.
+    signed = op("Where", is_zero, op("Div", one, x, dtype=double), x, dtype=double)
+    negative = op("Less", signed, zero, dtype=boolean)
+    sign_bit = const(np.int64(-1 << (value.dtype.bitwidth - 1)))
+    sign = op("Where", negative, sign_bit, limits[0], dtype=int64)
+    bits = op("Add", bits, sign, dtype=int64)
+    # Integer casts keep the low bits, so this also gives unsigned patterns.
+    return cast_value_to_dtype(ctx, bits, target_dtype, name_hint="bitcast_bits")

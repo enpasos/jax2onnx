@@ -15,10 +15,14 @@ from jax2onnx.plugins._loop_extent_meta import propagate_axis0_override
 
 
 def require_default_accuracy(eqn: JaxprEqn) -> None:
-    """Reject an explicit accuracy request that this lowering cannot preserve."""
+    """Reject a tolerance that the exporter cannot guarantee.
+
+    ``AccuracyMode`` selects one of the implementations a backend offers.
+    ONNX has one operator for each function, so every mode maps to it.
+    """
 
     accuracy = eqn.params.get("accuracy")
-    if accuracy is None or accuracy is jax.lax.AccuracyMode.DEFAULT:
+    if accuracy is None or isinstance(accuracy, jax.lax.AccuracyMode):
         return
     raise NotImplementedError(
         f"{eqn.primitive.name} accuracy={accuracy!r}: the exporter does not currently "

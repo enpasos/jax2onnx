@@ -9,7 +9,6 @@ from jax2onnx._compat.jax import (
     JaxprEqn,
     ShapedArray,
     Var,
-    ad,
     batching,
 )
 import jax.numpy as jnp
@@ -22,7 +21,6 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_rule
 from jax2onnx.plugins.jax.numpy._common import (
     abstract_eval_via_jax,
     get_orig_impl,
@@ -507,29 +505,6 @@ def _where_impl(
         )
     orig = get_orig_impl(JnpWherePlugin._PRIM, JnpWherePlugin._FUNC_NAME)
     return orig(condition, x, y)
-
-
-def _where_jvp_rule(
-    primals: tuple[jax.Array, ...],
-    tangents: tuple[jax.Array, ...],
-    **_: object,
-) -> tuple[jax.Array, jax.Array]:
-    condition, x, y = primals
-    _condition_dot, x_dot, y_dot = tangents
-    x_dot = ad.instantiate_zeros(x_dot)
-    y_dot = ad.instantiate_zeros(y_dot)
-
-    try:
-        orig = get_orig_impl(JnpWherePlugin._PRIM, JnpWherePlugin._FUNC_NAME)
-    except RuntimeError:
-        orig = jnp.where
-
-    primal_out = orig(condition, x, y)
-    tangent_out = orig(condition, x_dot, y_dot)
-    return primal_out, tangent_out
-
-
-register_jvp_rule(JnpWherePlugin._PRIM, _where_jvp_rule)
 
 
 JnpWherePlugin._PRIM.def_abstract_eval(JnpWherePlugin.abstract_eval)

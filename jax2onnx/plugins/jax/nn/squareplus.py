@@ -20,7 +20,6 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins.jax.numpy._common import abstract_eval_via_jax
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax._batching_utils import broadcast_batcher_compat
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -205,9 +204,6 @@ class SquareplusPlugin(PrimitiveLeafPlugin):
 @SquareplusPlugin._PRIM.def_impl
 def _squareplus_impl(x: ArrayLike, b: ArrayLike) -> ArrayLike:
     return _JAX_SQUAREPLUS_ORIG(x, b=b)
-
-
-register_jvp_via_jax_jvp(SquareplusPlugin._PRIM, _squareplus_impl)
 
 
 def _squareplus_batch_rule(

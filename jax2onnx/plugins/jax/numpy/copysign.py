@@ -20,7 +20,6 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax._batching_utils import broadcast_batcher_compat
 from jax2onnx.plugins.jax.numpy._common import (
     abstract_eval_via_jax,
@@ -224,9 +223,6 @@ class JnpCopysignPlugin(PrimitiveLeafPlugin):
 def _copysign_impl(*args: object, **kwargs: object) -> object:
     orig = get_orig_impl(JnpCopysignPlugin._PRIM, JnpCopysignPlugin._FUNC_NAME)
     return orig(*args, **kwargs)
-
-
-register_jvp_via_jax_jvp(JnpCopysignPlugin._PRIM, _copysign_impl)
 
 
 def _copysign_batch_rule(

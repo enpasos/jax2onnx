@@ -5,35 +5,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
-from jax2onnx.plugins.jax._autodiff_utils import (
-    get_linear_transpose_fallback_allowlist,
-)
 from jax2onnx.user_interface import to_onnx
-
-
-_EXPECTED_LINEAR_TRANSPOSE_ALLOWLIST: frozenset[str] = frozenset(
-    {
-        "jax.numpy.add",
-        "jax.numpy.concatenate",
-        "jax.numpy.moveaxis",
-        "jax.numpy.reshape",
-        "jax.numpy.select",
-        "jax.numpy.split",
-        "jax.numpy.squeeze",
-        "jax.numpy.stack",
-        "jax.numpy.take",
-        "jax.numpy.tile",
-        "jax.numpy.transpose",
-        "jax.numpy.where",
-    }
-)
-
-
-def test_linear_transpose_allowlist_matches_conversion_regression_matrix() -> None:
-    assert (
-        get_linear_transpose_fallback_allowlist()
-        == _EXPECTED_LINEAR_TRANSPOSE_ALLOWLIST
-    )
 
 
 @jax.jit

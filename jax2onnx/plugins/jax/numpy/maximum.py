@@ -17,7 +17,6 @@ from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._utils import cast_value_to_dtype
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax._batching_utils import broadcast_batcher_compat
 from jax2onnx.plugins.jax.numpy._common import (
     abstract_eval_via_jax,
@@ -101,9 +100,6 @@ class JnpMaximumPlugin(PrimitiveLeafPlugin):
 def _maximum_impl(*args: object, **kwargs: object) -> object:
     orig = get_orig_impl(JnpMaximumPlugin._PRIM, JnpMaximumPlugin._FUNC_NAME)
     return orig(*args, **kwargs)
-
-
-register_jvp_via_jax_jvp(JnpMaximumPlugin._PRIM, _maximum_impl)
 
 
 def _maximum_batch_rule(

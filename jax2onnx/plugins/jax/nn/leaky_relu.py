@@ -12,14 +12,12 @@ from jax2onnx._compat.jax import (
     JaxprEqn,
     Primitive,
     ShapedArray,
-    ad,
 )
 from numpy.typing import ArrayLike
 
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_rule
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -189,32 +187,3 @@ def _leaky_relu_impl(x: ArrayLike, negative_slope: float = 0.01) -> ArrayLike:
 
 
 register_unary_elementwise_batch_rule(LeakyReluPlugin._PRIM)
-
-
-def _leaky_relu_jvp_rule(
-    primals: tuple[ArrayLike, ...], tangents: tuple[ArrayLike, ...], **params: object
-) -> tuple[ArrayLike, ArrayLike]:
-    slope_param = params.get("negative_slope", 0.01)
-    negative_slope = (
-        float(slope_param) if isinstance(slope_param, (int, float)) else 0.01
-    )
-
-    (x,) = primals
-    (x_dot,) = tangents
-    x_dot = ad.instantiate_zeros(x_dot)
-
-    zero = jnp.asarray(0.0, dtype=x.dtype)
-    one = jnp.asarray(1.0, dtype=x.dtype)
-    slope = jnp.asarray(negative_slope, dtype=x.dtype)
-
-    neg_branch = jax.lax.mul(slope, x)
-    primal_out = jax.lax.select(jax.lax.gt(x, zero), x, neg_branch)
-
-    one_like_x = jax.lax.broadcast_in_dim(one, x.shape, ())
-    slope_like_x = jax.lax.broadcast_in_dim(slope, x.shape, ())
-    deriv = jax.lax.select(jax.lax.gt(x, zero), one_like_x, slope_like_x)
-    tangent_out = jax.lax.mul(x_dot, deriv)
-    return primal_out, tangent_out
-
-
-register_jvp_rule(LeakyReluPlugin._PRIM, _leaky_relu_jvp_rule)

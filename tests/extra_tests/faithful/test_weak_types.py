@@ -129,7 +129,7 @@ def test_functions_of_the_user_run_once() -> None:
     assert len(calls) == expected
 
 
-@pytest.mark.parametrize("function", [jnp.unstack, jnp.frexp, jnp.divmod])
+@pytest.mark.parametrize("function", [jnp.unstack, jnp.frexp, jnp.modf, jnp.divmod])
 def test_several_results_keep_their_container(function: Callable[..., Any]) -> None:
     name = function.__name__
     extra = (2.0,) if name == "divmod" else ()

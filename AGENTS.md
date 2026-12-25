@@ -196,6 +196,9 @@ checks actually completed, failures, and any untested stacks or integrations.
   evaluated with its `def_impl` when its operands are concrete. `def_impl` must
   accept the operands and parameters exactly as the patch binds them
   (`bind(*arrays, axis=...)` for `jnp.stack`).
+- `def_impl` also defines the derivative and the missing batching rules of a
+  primitive that `jax.jit`, `lax.scan` or `lax.cond` has recorded. Do not write
+  derivative rules by hand; see the [plugin guide](docs/developer_guide/plugin_system.md).
 - For dtype/kernel failures, consult the dependency gap table and known
   limitations, including BF16 runtime I/O. For examples that skip numeric
   validation, check the serialized model with
