@@ -194,7 +194,12 @@ def _with_original_dtypes(
     leaves, structure = jax.tree.flatten(result)
     if not leaves or not all(isinstance(leaf, jax.Array) for leaf in leaves):
         return result
-    expected = original_results(lambda: original(*args, **kwargs))
+    try:
+        expected = original_results(lambda: original(*args, **kwargs))
+    except Exception as error:
+        # The patch accepts more calls, for example a mask that selects entries.
+        logger.debug("No dtypes from %r: %s", original, error)
+        return result
     if jax.tree.structure(expected) != structure:
         return result
     matched = []

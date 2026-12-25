@@ -35,7 +35,7 @@ from jax2onnx.plugins.plugin_system import (
             "callable": lambda x: jnp.asarray(jnp.shape(x), dtype=jnp.int32),
             "input_shapes": [("B", 12, "T", "T")],
             "post_check_onnx_graph": EG(
-                ["Shape:1 -> Gather -> Cast -> Expand:1 -> Concat:4"],
+                ["Shape:4 -> Gather:1 -> Reshape -> Cast -> Expand:1 -> Concat:4"],
                 symbols={"B": None, "T": None},
                 no_unused_inputs=True,
             ),

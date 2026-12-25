@@ -219,3 +219,9 @@ def test_operators_keep_their_methods() -> None:
     x = np.arange(6, dtype=np.float32).reshape(2, 3)
     assert_matches_jax(lambda x: jnp.add.reduce(x, axis=1), x)
     assert_matches_jax(lambda x: jnp.multiply.outer(x[0], x[1]), x)
+
+
+def test_masks_that_jax_accepts_only_outside_a_trace() -> None:
+    mask = np.asarray([True, False, True])
+    x = np.arange(6, dtype=np.float32).reshape(3, 2)
+    assert_matches_jax(lambda x: jnp.compress(mask, x, axis=0), x)
