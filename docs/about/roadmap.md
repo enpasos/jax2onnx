@@ -473,6 +473,10 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   of `(1,)`. The values were correct, but `onnx.checker` rejected the model
   with `full_check=True`. [@yutomi7a](https://github.com/yutomi7a) found and
   fixed this ([#351](https://github.com/enpasos/jax2onnx/issues/351)).
+* **Errors name your function.** If JAX could not trace a function, for example because of
+  `if x.sum() > 0:`, the message named an internal function of jax2onnx and `args[0]`. It
+  now names your function with its file and line, and the argument. An `opset` that is no
+  integer, such as `"21"`, gets a clear error too.
 
 #### Faster start
 
