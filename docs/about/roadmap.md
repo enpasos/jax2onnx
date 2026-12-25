@@ -68,7 +68,7 @@ inspect how it works and upgrade without surprises.
 * **`jnp.linalg.cholesky` returns only NaN for a matrix that is not positive
   definite,** as JAX does. Some entries were numbers before.
 * **`inv`, `solve`, `det`, `slogdet`, `cholesky` and `solve_triangular` accept
-  complex matrices,** and `det` also integers. `jax.scipy.linalg.expm` exports.
+  complex matrices.** `jax.scipy.linalg.expm` exports.
 * **`lax.linalg.tridiagonal_solve`, `hessenberg` and `tridiagonal` accept batches and
   every size.** `tridiagonal_solve` exchanges rows, so a zero on the diagonal no longer
   gives NaN.
@@ -314,7 +314,7 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   [@yutomi7a](https://github.com/yutomi7a) reported the missing `fft` of real
   input ([#352](https://github.com/enpasos/jax2onnx/issues/352)).
 * **Fourier transforms work from opset 17.** Below opset 20, the model did not load.
-* **Reversing an axis takes one node.** `jnp.flip` and `x[::-1]` needed eight.
+* **Reversing an axis takes one node.** `jnp.flip` and `x[::-1]` needed seven.
 * **Models with 2-bit and microscaling types pass the ONNX 1.24 checker.** They
   now declare the [IR version](dependencies.md#ir-version-of-exported-models)
   that introduced `INT2`, `UINT2`, `FLOAT4E2M1` or `FLOAT8E8M0`. Other models
