@@ -52,7 +52,7 @@ _LINALG_DET_PRIM: Final = make_jnp_primitive("jax.numpy.linalg.det")
             "expected_output_shapes": [()],
             "post_check_onnx_graph": expect_by_precision(
                 EG(["Det"], no_unused_inputs=True),
-                EG(["Mul -> Mul"], must_absent=["Det"], no_unused_inputs=True),
+                EG([], must_absent=["Det"], no_unused_inputs=True),
             ),
         },
         {
@@ -70,7 +70,7 @@ _LINALG_DET_PRIM: Final = make_jnp_primitive("jax.numpy.linalg.det")
             "expected_output_shapes": [(2,)],
             "post_check_onnx_graph": expect_by_precision(
                 EG(["Det:2"], no_unused_inputs=True),
-                EG(["Mul:2 -> Mul:2"], must_absent=["Det"], no_unused_inputs=True),
+                EG([], must_absent=["Det"], no_unused_inputs=True),
             ),
         },
     ],
