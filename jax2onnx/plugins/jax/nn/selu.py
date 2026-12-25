@@ -11,14 +11,12 @@ from jax2onnx._compat.jax import (
     JaxprEqn,
     Primitive,
     ShapedArray,
-    ad,
 )
 from numpy.typing import ArrayLike
 
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_rule
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -165,32 +163,3 @@ def _selu_impl(x: ArrayLike) -> ArrayLike:
 
 
 register_unary_elementwise_batch_rule(SeluPlugin._PRIM)
-
-
-def _selu_jvp_rule(
-    primals: tuple[ArrayLike, ...], tangents: tuple[ArrayLike, ...], **_: object
-) -> tuple[ArrayLike, ArrayLike]:
-    (x,) = primals
-    (x_dot,) = tangents
-    x_dot = ad.instantiate_zeros(x_dot)
-
-    zero = jnp.asarray(0.0, dtype=x.dtype)
-    one = jnp.asarray(1.0, dtype=x.dtype)
-    alpha = jnp.asarray(1.6732631921768188, dtype=x.dtype)
-    gamma = jnp.asarray(1.0507010221481323, dtype=x.dtype)
-
-    exp_x = jax.lax.exp(x)
-    neg = jax.lax.mul(alpha, jax.lax.sub(exp_x, one))
-    primal_inner = jax.lax.select(jax.lax.gt(x, zero), x, neg)
-    primal_out = jax.lax.mul(gamma, primal_inner)
-
-    one_like_x = jax.lax.broadcast_in_dim(one, x.shape, ())
-    deriv_inner = jax.lax.select(
-        jax.lax.gt(x, zero), one_like_x, jax.lax.mul(alpha, exp_x)
-    )
-    deriv = jax.lax.mul(gamma, deriv_inner)
-    tangent_out = jax.lax.mul(x_dot, deriv)
-    return primal_out, tangent_out
-
-
-register_jvp_rule(SeluPlugin._PRIM, _selu_jvp_rule)

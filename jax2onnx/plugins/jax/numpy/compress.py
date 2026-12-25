@@ -18,7 +18,6 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -279,9 +278,6 @@ def _compress_impl(
         size=size,
         fill_value=0,
     )
-
-
-register_jvp_via_jax_jvp(JnpCompressPlugin._PRIM, _compress_impl)
 
 
 JnpCompressPlugin._PRIM.def_abstract_eval(JnpCompressPlugin.abstract_eval)

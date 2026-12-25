@@ -19,9 +19,6 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
-from jax2onnx.plugins.jax._autodiff_utils import (
-    register_allowlisted_original_rule_forwarding,
-)
 from jax2onnx.plugins._utils import normalize_builder_outputs
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.jax.numpy._common import make_jnp_primitive
@@ -421,10 +418,3 @@ def _split_batch_rule(
 
 
 batching.primitive_batchers[JnpSplitPlugin._PRIM] = _split_batch_rule
-
-
-register_allowlisted_original_rule_forwarding(
-    orig_prim=jax.lax.split_p,
-    new_prim=JnpSplitPlugin._PRIM,
-    forward_batching=False,
-)

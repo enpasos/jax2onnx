@@ -11,7 +11,6 @@ from jax2onnx._compat.jax import (
     AbstractValue,
     JaxprEqn,
     ShapedArray,
-    ad,
 )
 import jax.numpy as jnp
 import numpy as np
@@ -21,7 +20,6 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.ir_utils import const_value_to_numpy
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins.jax.lax._opset_utils import builder_reduce_with_axes
 from jax2onnx.plugins.jax.lax._reduce_utils import lower_reduction
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
@@ -320,7 +318,6 @@ def _sum_impl(
     )
 
 
-register_jvp_via_jax_jvp(JnpSumPlugin._PRIM, _sum_impl)
 register_reduction_batch_rule(JnpSumPlugin._PRIM, jax.lax.reduce_sum_p)
 
 
@@ -346,38 +343,3 @@ def _normalize_axes_for_rank(
     if axes is None:
         return tuple(range(rank))
     return tuple((int(ax) + rank) % rank for ax in axes)
-
-
-def _sum_transpose_rule(
-    ct: jax.Array | ad.Zero,
-    x: Any,
-    *,
-    axes: tuple[int, ...] | None = None,
-    axes_is_tuple: bool = False,
-    dtype: np.dtype[Any] | type | None = None,
-    keepdims: bool = False,
-    promote_integers: bool = True,
-) -> tuple[jax.Array | ad.Zero | None,]:
-    del axes_is_tuple, dtype, promote_integers
-    if not isinstance(x, ad.UndefinedPrimal):
-        return (None,)
-    if isinstance(ct, ad.Zero):
-        return (ad.Zero(x.aval),)
-
-    rank = len(x.aval.shape)
-    axes_norm = _normalize_axes_for_rank(axes, rank)
-    ct_val = ct
-    if not keepdims:
-        ct_val = jax.lax.expand_dims(ct_val, axes_norm)
-    tangent = jax.lax.broadcast_in_dim(
-        ct_val,
-        shape=x.aval.shape,
-        broadcast_dimensions=tuple(range(rank)),
-    )
-    input_dtype = getattr(x.aval, "dtype", None)
-    if input_dtype is not None and getattr(tangent, "dtype", None) != input_dtype:
-        tangent = jax.lax.convert_element_type(tangent, input_dtype)
-    return (tangent,)
-
-
-ad.primitive_transposes[JnpSumPlugin._PRIM] = _sum_transpose_rule

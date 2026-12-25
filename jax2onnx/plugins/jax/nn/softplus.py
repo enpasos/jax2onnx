@@ -11,14 +11,12 @@ from jax2onnx._compat.jax import (
     JaxprEqn,
     Primitive,
     ShapedArray,
-    ad,
 )
 from numpy.typing import ArrayLike
 
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_rule
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -151,22 +149,3 @@ def _softplus_impl(x: ArrayLike) -> ArrayLike:
 
 
 register_unary_elementwise_batch_rule(SoftplusPlugin._PRIM)
-
-
-def _softplus_jvp_rule(
-    primals: tuple[ArrayLike, ...], tangents: tuple[ArrayLike, ...], **_: object
-) -> tuple[ArrayLike, ArrayLike]:
-    (x,) = primals
-    (x_dot,) = tangents
-    x_dot = ad.instantiate_zeros(x_dot)
-
-    one = jnp.asarray(1.0, dtype=x.dtype)
-    primal_out = jax.lax.log(jax.lax.add(one, jax.lax.exp(x)))
-
-    neg_x = jax.lax.neg(x)
-    sigmoid_x = jax.lax.div(one, jax.lax.add(one, jax.lax.exp(neg_x)))
-    tangent_out = jax.lax.mul(x_dot, sigmoid_x)
-    return primal_out, tangent_out
-
-
-register_jvp_rule(SoftplusPlugin._PRIM, _softplus_jvp_rule)

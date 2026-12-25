@@ -299,6 +299,21 @@ def _lower_registered_equation(
         )
 
 
+def _needed_equations(jaxpr: Jaxpr) -> list[JaxprEqn]:
+    """The equations that have an effect or contribute to a result.
+
+    Derivatives of JAX contain equations that nothing reads. Some of them have
+    the type ``float0``, which does not exist in ONNX.
+    """
+    needed: list[JaxprEqn] = []
+    used: set[Var] = {var for var in jaxpr.outvars if isinstance(var, Var)}
+    for eqn in reversed(jaxpr.eqns):
+        if eqn.effects or not eqn.outvars or not used.isdisjoint(eqn.outvars):
+            needed.append(eqn)
+            used.update(var for var in eqn.invars if isinstance(var, Var))
+    return needed[::-1]
+
+
 def lower_jaxpr_with_plugins(
     *,
     ctx: ConverterContext,
@@ -311,7 +326,7 @@ def lower_jaxpr_with_plugins(
     """Lower equations through prepared ``(ctx, eqn) -> None`` plugins."""
     lowerings = prepared_lowerings(registry, converter)
     with primitive_recording_scope(ctx), ctx._const_folder.producer_scope(jaxpr):
-        for eqn_index, eqn in enumerate(jaxpr.eqns):
+        for eqn_index, eqn in enumerate(_needed_equations(jaxpr)):
             primitive_name = eqn.primitive.name
             plugin = get_registered_lowering_plugin(
                 lowerings,

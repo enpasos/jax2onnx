@@ -36,11 +36,11 @@ from jax2onnx.ir_utils import (
 from jax2onnx.plugins import plugin_system as ps2
 from jax2onnx.plugins.plugin_system import (
     PLUGIN_REGISTRY,
-    PrimitiveLeafPlugin,
     apply_monkey_patches,
     import_conversion_plugins,
+    leaf_plugin_classes,
 )
-from jax2onnx.plugins.jax._autodiff_utils import backfill_missing_transpose_rules
+from jax2onnx.plugins.jax._autodiff_utils import derive_missing_rules
 from jax2onnx.plugins._ir_shapes import _as_ir_dim_label
 from jax2onnx.plugins.jax.random._physicalize import physicalize_closed_jaxpr
 
@@ -469,13 +469,12 @@ def _activate_plugin_worlds() -> Iterator[None]:
         stack.enter_context(apply_monkey_patches())
         # New-style leaf bindings
         leaf_prims: list[jcore_ext.Primitive] = []
-        for plugin_instance in PLUGIN_REGISTRY.values():
-            if isinstance(plugin_instance, PrimitiveLeafPlugin):
-                stack.enter_context(plugin_instance.__class__.plugin_binding())
-                prim = getattr(plugin_instance.__class__, "_PRIM", None)
-                if isinstance(prim, jcore_ext.Primitive):
-                    leaf_prims.append(prim)
-        backfill_missing_transpose_rules(leaf_prims)
+        for plugin_class in leaf_plugin_classes():
+            stack.enter_context(plugin_class.plugin_binding())
+            prim = getattr(plugin_class, "_PRIM", None)
+            if isinstance(prim, jcore_ext.Primitive):
+                leaf_prims.append(prim)
+        derive_missing_rules(leaf_prims)
         yield
 
 

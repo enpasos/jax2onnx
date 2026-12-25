@@ -214,6 +214,32 @@ def dim_constant(value: int) -> Any:
     return value
 
 
+def batching_rule(primitive: Primitive) -> Callable[..., Any] | None:
+    """The rule of ``primitive``, called with the axis, the operands and their axes.
+
+    Older JAX versions keep the rules without the axis in a dictionary of their own.
+    """
+
+    rule: Callable[..., Any] | None = batching.fancy_primitive_batchers.get(primitive)
+    if rule is not None or not isinstance(batching.primitive_batchers, dict):
+        return rule
+    plain: Callable[..., Any] | None = batching.primitive_batchers.get(primitive)
+    if plain is None:
+        return None
+
+    # Primitives can have parameters with names such as ``axes``.
+    def rule_with_axis(_axis: Any, operands: Any, axes: Any, /, **params: Any) -> Any:
+        if any(axis is not NOT_MAPPED for axis in axes):
+            return plain(operands, axes, **params)
+        # JAX does not call a plain rule if no operand is mapped.
+        results = primitive.bind(*operands, **params)
+        if primitive.multiple_results:
+            return results, [NOT_MAPPED] * len(results)
+        return results, NOT_MAPPED
+
+    return rule_with_axis
+
+
 def ensure_batching_not_mapped_attr() -> Any:
     """Expose the legacy ``batching.not_mapped`` name when JAX uses ``None``."""
 
@@ -334,6 +360,7 @@ __all__ = [
     "ad",
     "as_weakly_typed",
     "batching",
+    "batching_rule",
     "bind_eqn_primitive",
     "call_hi_primitive_jaxpr",
     "canonicalize_precision",

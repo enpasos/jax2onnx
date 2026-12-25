@@ -44,7 +44,7 @@ from jax2onnx.plugins._compile_time import (
 from jax2onnx.plugins._optional_libraries import OPTIONAL_LIBRARIES, is_usable
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec, apply_patches
 from jax2onnx.plugins._function_keys import snapshot_static_value, static_value_key
-from jax2onnx.plugins.jax._autodiff_utils import backfill_missing_transpose_rules
+from jax2onnx.plugins.jax._autodiff_utils import derive_missing_rules
 from jax2onnx._compat.jax import (
     NOT_MAPPED,
     ClosedJaxpr,
@@ -565,6 +565,21 @@ def _extract_ir_ctx(converter: Any) -> Any | None:
     return None
 
 
+def leaf_plugin_classes() -> list[type[PrimitiveLeafPlugin]]:
+    """The classes of the leaf plugins, each of them once.
+
+    A plugin can handle several primitives. Applying its patches twice would make
+    the first patch the original function of the second one.
+    """
+    return list(
+        dict.fromkeys(
+            type(plugin)
+            for plugin in PLUGIN_REGISTRY.values()
+            if isinstance(plugin, PrimitiveLeafPlugin)
+        )
+    )
+
+
 @contextmanager
 def _activate_full_plugin_worlds_for_body() -> Iterator[None]:
     """
@@ -579,21 +594,12 @@ def _activate_full_plugin_worlds_for_body() -> Iterator[None]:
         stack.enter_context(apply_monkey_patches())
         # Leaf plugins' binding_specs (e.g., nnx/jnp/lax rewrites)
         leaf_prims: list[Primitive] = []
-        for plugin in PLUGIN_REGISTRY.values():
-            try:
-                if not isinstance(plugin, PrimitiveLeafPlugin):
-                    continue
-                cls = plugin.__class__
-                stack.enter_context(cls.plugin_binding())
-                prim = getattr(cls, "_PRIM", None)
-                if isinstance(prim, Primitive):
-                    leaf_prims.append(prim)
-            except Exception:
-                # Best-effort; a non-leaf or misconfigured plugin should not crash nested tracing
-                logger.debug(
-                    "Skipping leaf binding for %r", plugin.__class__, exc_info=True
-                )
-        backfill_missing_transpose_rules(leaf_prims)
+        for cls in leaf_plugin_classes():
+            stack.enter_context(cls.plugin_binding())
+            prim = getattr(cls, "_PRIM", None)
+            if isinstance(prim, Primitive):
+                leaf_prims.append(prim)
+        derive_missing_rules(leaf_prims)
         yield
 
 

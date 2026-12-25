@@ -22,7 +22,6 @@ import onnx_ir as ir
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.jax.numpy._common import (
@@ -351,9 +350,6 @@ class JnpClipPlugin(PrimitiveLeafPlugin):
 def _clip_impl(x: ArrayLike, a_min: ArrayLike, a_max: ArrayLike) -> jax.Array:
     orig = get_orig_impl(JnpClipPlugin._PRIM, JnpClipPlugin._FUNC_NAME)
     return orig(x, a_min, a_max)
-
-
-register_jvp_via_jax_jvp(JnpClipPlugin._PRIM, _clip_impl)
 
 
 JnpClipPlugin._PRIM.def_abstract_eval(JnpClipPlugin.abstract_eval)
