@@ -375,7 +375,7 @@ def lower_batched_matmul(
             ],
             "expected_output_dtypes": [np.float32],
             "post_check_onnx_graph": EG(
-                [{"path": "Einsum", "counts": {"Einsum": 4}}],
+                [{"path": "Gemm", "counts": {"Gemm": 4}}],
                 no_unused_inputs=True,
             ),
         },

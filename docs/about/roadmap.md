@@ -153,6 +153,30 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 * **`lax.bitcast_convert_type` from floats to integers works at every opset.** It
   needed opset 26. `jnp.modf` and the derivative of `lax.erf` use it.
 
+#### Reading and writing parts of arrays
+
+* **`lax.dynamic_slice` keeps the window inside the array.** A start outside the array
+  gave wrong values. JAX moves the window to the nearest valid position, and the
+  model now does the same.
+* **`lax.gather` and `x.at[...]` accept every layout.** `lax.dynamic_slice` under
+  `jax.vmap` gave a model that ONNX Runtime cannot run. `jnp.searchsorted` failed if
+  `jax.vmap` maps over the table, and so did `jnp.interp` in a jitted function.
+* **Updates need fewer operators.** `x.at[:, ::2, 1].min(3.0)` took 89 nodes and now
+  takes 4. If the positions are known, the model stores them as a constant.
+* **`jnp.interp` handles every table of NumPy.** A position that occurs twice at the
+  end of the table, as in a step function, returned NaN, and so did tables with
+  infinite positions or values.
+* **`lax.reduce` accepts any start value and function.** It required the neutral
+  element of the reduction as a literal.
+
+#### Complex numbers
+
+* **Most operations accept complex arrays.** Before, functions such as `jnp.sqrt`,
+  `jnp.sum`, `jnp.where` or `jnp.stack` gave models that ONNX Runtime rejects. See
+  [Complex numbers](../user_guide/known_limitations.md#complex-numbers).
+* **`jnp.conj` of a real array with two columns returns the array.** The export
+  took the columns for real and imaginary parts and negated the second one.
+
 #### Other fixes
 
 * **Installation with JAX 0.12.2.** Flax up to 0.12.12 cannot be imported with

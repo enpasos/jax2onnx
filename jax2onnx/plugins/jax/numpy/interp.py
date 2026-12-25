@@ -148,10 +148,9 @@ def _abstract_eval_via_orig(
             "expected_output_dtypes": [with_requested_dtype()],
             "post_check_onnx_graph": EG(
                 [
-                    "LessOrEqual:6x3 -> Cast:6x3 -> ReduceSum:6",
                     "Gather:6",
                     "Div:6 -> Mul:6 -> Add:6",
-                    "Where:6",
+                    "GreaterOrEqual:6 -> Where:6",
                 ],
                 no_unused_inputs=True,
             ),
