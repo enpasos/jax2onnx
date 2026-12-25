@@ -141,6 +141,18 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   longer accepts `reverse` and `exclusive`, which JAX does not have.
   `jax.lax.cumsum` accepts `reverse`.
 
+#### Derivatives inside the model
+
+* **`jax.grad` reaches into `jax.jit`, `lax.scan`, `lax.cond` and `jax.checkpoint`.**
+  Before, layers such as `nnx.Linear` and functions such as `jnp.reshape(x, (n, -1))`
+  failed there with "Differentiation rule not implemented", and `jax.vmap` failed with
+  "Batching rule not implemented". The derivatives now come from JAX instead of
+  hand-written rules.
+* **Derivatives of branches, pooling and `lax.reduce_window` export.** This also
+  covers `lax.pad` with padding between the entries.
+* **`lax.bitcast_convert_type` from floats to integers works at every opset.** It
+  needed opset 26. `jnp.modf` and the derivative of `lax.erf` use it.
+
 #### Other fixes
 
 * **Installation with JAX 0.12.2.** Flax up to 0.12.12 cannot be imported with
