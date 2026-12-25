@@ -302,6 +302,11 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 
 #### Other fixes
 
+* **An export no longer disturbs other threads.** While one thread exported a model, a
+  training step in another thread failed with `MLIR translation rule for primitive … not
+  found`. Two exports at the same time could damage JAX for the rest of the process. The
+  first error also occurred later if a module imported a function of JAX during the export,
+  as in `from jax.numpy import sort`. This affected all releases since 0.9.0.
 * **Intermediate results keep their axis order.** If a convolutional network also
   returned its features, as in `y = nnx.relu(conv1(x)); return y, conv2(y)`, the model
   returned `y` in the layout `NCHW` instead of `NHWC`, without an error. An optimization

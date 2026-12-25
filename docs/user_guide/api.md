@@ -49,6 +49,9 @@ single self-contained `.onnx` file instead of spilling large initializers into a
 `.onnx.data` sidecar. That is the easiest artifact shape to serve to
 `onnxruntime-web/wasm`.
 
+You can export in any thread, for example beside a training loop. Other threads use
+JAX as usual in the meantime. If two threads export, the second one waits for the first.
+
 ## Parameters To Reach For First
 
 - `inputs`: Positional input specs, either concrete arrays, `ShapeDtypeStruct` values, or shape tuples like `("B", 128)`.

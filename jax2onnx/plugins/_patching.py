@@ -15,7 +15,7 @@ import jax
 import numpy as np
 
 from jax2onnx._compat.jax import as_weakly_typed
-from jax2onnx.plugins._compile_time import computes_now, original_results
+from jax2onnx.plugins._compile_time import is_outside_export, original_results
 from jax2onnx.plugins._optional_libraries import is_usable
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -245,7 +245,7 @@ def _wrap_patch(
     @functools.wraps(original)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         nonlocal translator
-        if computes_now((args, kwargs)):
+        if is_outside_export((args, kwargs)):
             return original(*args, **kwargs)
         if translator is None:
             translator = _CallTranslator(original, patched)
