@@ -278,6 +278,25 @@ def _wrap_patch(
     return wrapper
 
 
+def stored_attribute(target: Any, name: str) -> Any:
+    """Return what ``target`` itself stores under ``name``, to restore it later.
+
+    A class can inherit an attribute, or store a descriptor such as a static
+    method. ``getattr`` returns neither of the two facts.
+    """
+    try:
+        return vars(target).get(name, _MISSING)
+    except TypeError:  # An object without a dictionary.
+        return getattr(target, name, _MISSING)
+
+
+def restore_attribute(target: Any, name: str, stored: Any) -> None:
+    if stored is _MISSING:
+        delattr(target, name)
+    else:
+        setattr(target, name, stored)
+
+
 @contextmanager
 def apply_patches(specs: list[PatchSpec]) -> Iterator[None]:
     applied: list[Tuple[Any, str, Any]] = []
@@ -286,11 +305,12 @@ def apply_patches(specs: list[PatchSpec]) -> Iterator[None]:
             if isinstance(s.target, str) and not is_usable(s.target.partition(".")[0]):
                 continue
             tgt = _resolve(s.target)
-            orig = getattr(tgt, s.attr, _MISSING)
+            stored = stored_attribute(tgt, s.attr)
             if isinstance(s, AssignSpec):
                 setattr(tgt, s.attr, s.value)
             else:  # MonkeyPatchSpec
-                new_val = s.make_value(None if orig is _MISSING else orig)
+                orig = getattr(tgt, s.attr, None)
+                new_val = s.make_value(orig)
                 if (
                     new_val is not orig
                     and callable(orig)
@@ -300,16 +320,9 @@ def apply_patches(specs: list[PatchSpec]) -> Iterator[None]:
                         orig, new_val, check_dtypes=not inspect.isclass(tgt)
                     )
                 setattr(tgt, s.attr, new_val)
-            applied.append((tgt, s.attr, orig))
+            applied.append((tgt, s.attr, stored))
         yield
     finally:
         # unwind in reverse order
-        for tgt, attr, orig in reversed(applied):
-            if orig is _MISSING:
-                try:
-                    delattr(tgt, attr)
-                except Exception:
-                    # if delete_if_missing False, leave as-is
-                    pass
-            else:
-                setattr(tgt, attr, orig)
+        for tgt, attr, stored in reversed(applied):
+            restore_attribute(tgt, attr, stored)

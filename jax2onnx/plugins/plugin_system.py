@@ -42,7 +42,13 @@ from jax2onnx.plugins._compile_time import (
     original_functions_at_compile_time,
 )
 from jax2onnx.plugins._optional_libraries import OPTIONAL_LIBRARIES, is_usable
-from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec, apply_patches
+from jax2onnx.plugins._patching import (
+    AssignSpec,
+    MonkeyPatchSpec,
+    apply_patches,
+    restore_attribute,
+    stored_attribute,
+)
 from jax2onnx.plugins._function_keys import snapshot_static_value, static_value_key
 from jax2onnx.plugins.jax._autodiff_utils import derive_missing_rules
 from jax2onnx._compat.jax import (
@@ -1519,10 +1525,10 @@ def apply_monkey_patches() -> Iterator[None]:
                     key = (tgt, attr)
                     st = _PATCH_STATE.get(key)
                     if st is None:
-                        orig = getattr(tgt, attr)
-                        new = patch_fn(orig)
+                        stored = stored_attribute(tgt, attr)
+                        new = patch_fn(getattr(tgt, attr))
                         setattr(tgt, attr, new)
-                        _PATCH_STATE[key] = {"orig": orig, "count": 1}
+                        _PATCH_STATE[key] = {"stored": stored, "count": 1}
                     else:
                         st["count"] += 1
                     touched.append(key)
@@ -1536,7 +1542,7 @@ def apply_monkey_patches() -> Iterator[None]:
                 if st["count"] == 0:
                     tgt, attr = key
                     try:
-                        setattr(tgt, attr, st["orig"])
+                        restore_attribute(tgt, attr, st["stored"])
                     finally:
                         _PATCH_STATE.pop(key, None)
 
