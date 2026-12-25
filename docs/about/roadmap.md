@@ -121,6 +121,11 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   `x * jnp.full((2,), 2.0)`, `jnp.floor_divide(x, 0.5)` and `jnp.fmod(x, 0.5)` were
   computed and returned in float32. `jnp.bitwise_and(x, 1)` turned int8 into int32.
   With x64 enabled, float32 became float64.
+* **`jnp.floor_divide` of floats no longer returns the next integer.**
+  `jnp.floor_divide(1.0, 0.1)` gave 10, while JAX and Python give 9 because the float
+  0.1 is a little larger than 1/10. `x // y` and `jnp.divmod` were correct.
+* **`jnp.copysign` reads the sign of a negative zero, and `jnp.isfinite` accepts
+  integers.** The model for integers did not load.
 * **`jnp.clip` of integers accepts fractional bounds.** `jnp.clip(x, 0.5, 2.5)`
   rounded the bounds down and returned integers. JAX returns floats between 0.5 and 2.5.
 * **Activations of integers load.** `jax.nn.gelu`, `elu`, `selu` and others of an
@@ -148,6 +153,10 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 
 #### Kernels and optimizations of ONNX Runtime
 
+* **Sums of masked log-probabilities stay finite.** `jax.nn.logsumexp(x, axis=1)` and
+  `logmeanexp` returned `-inf` in float32 for a row that starts with `-inf` if all its
+  other entries are below -104. They exported as `ReduceLogSumExp`, which ONNX Runtime
+  computes wrongly in that case. The export now uses the formula of JAX.
 * **`1 % y` of integers returns the result of JAX.** ONNX Runtime turns
   `(1 / y) * z` into `z / y`, which is another number for integers. In a default
   session, `1 % y`, `jnp.fmod(1, y)`, `jnp.divmod(1, y)` and `(1 // y) * z` returned
@@ -184,6 +193,9 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 * **Special functions load in float64.** ONNX Runtime has no float64 kernels for `Erf`,
   `Tan`, `Acos` and similar operators. This also affected `jax.random.normal` with
   `prng_mode="threefry"`.
+* **`jax.nn.squareplus` keeps small results.** `squareplus(-100.0)` was exact to four
+  digits only, and `squareplus(-inf)` was NaN. JAX corrected its own formula in
+  version 0.12.
 * **`jnp.nextafter`, `jnp.spacing` and `jnp.frexp` are exact.** Close to a power of two
   they could return another number, for example a mantissa of 1.0 instead of 0.5.
   `jnp.nextafter` also failed for arguments of different shapes.

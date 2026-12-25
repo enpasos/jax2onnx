@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Callable, ClassVar, Final, TypeAlias
+from typing import Callable, ClassVar, Final
 
 import jax
 from jax2onnx._compat.jax import (
@@ -13,14 +13,14 @@ from jax2onnx._compat.jax import (
     batching,
 )
 import jax.numpy as jnp
+import numpy as np
 from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.ir_utils import numpy_dtype_to_ir
-from jax2onnx.plugins.jax.lax._opset_utils import builder_reduce_with_axes
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins._utils import cast_value_to_dtype
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
+from jax2onnx.plugins.jax.lax._formulas import logsumexp
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -30,7 +30,6 @@ from jax2onnx.plugins.plugin_system import (
 _LOGSUMEXP_PRIM: Final[Primitive] = Primitive("jax.nn.logsumexp")
 _LOGSUMEXP_PRIM.multiple_results = False
 _JAX_LOGSUMEXP_ORIG: Final = jax.nn.logsumexp
-BatchDim: TypeAlias = int | None
 
 
 @register_native_primitive(
@@ -38,9 +37,15 @@ BatchDim: TypeAlias = int | None
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.nn.logsumexp.html",
     onnx=[
         {
-            "component": "ReduceLogSumExp",
-            "doc": "https://onnx.ai/onnx/operators/onnx__ReduceLogSumExp.html",
-        }
+            "component": "ReduceMax",
+            "doc": "https://onnx.ai/onnx/operators/onnx__ReduceMax.html",
+        },
+        {"component": "Exp", "doc": "https://onnx.ai/onnx/operators/onnx__Exp.html"},
+        {
+            "component": "ReduceSum",
+            "doc": "https://onnx.ai/onnx/operators/onnx__ReduceSum.html",
+        },
+        {"component": "Log", "doc": "https://onnx.ai/onnx/operators/onnx__Log.html"},
     ],
     since="0.12.1",
     context="primitives.nn",
@@ -51,12 +56,8 @@ BatchDim: TypeAlias = int | None
             "callable": lambda x: jax.nn.logsumexp(x, axis=1),
             "input_shapes": [(2, 3)],
             "post_check_onnx_graph": EG(
-                [
-                    {
-                        "path": "ReduceLogSumExp:2",
-                        "inputs": {1: {"const": 1.0}},
-                    }
-                ],
+                ["ReduceMax:2 -> Max:2 -> Min:2", "Sub:2x3 -> Exp:2x3"],
+                must_absent=["ReduceLogSumExp"],
                 no_unused_inputs=True,
             ),
         },
@@ -66,7 +67,7 @@ BatchDim: TypeAlias = int | None
             "input_shapes": [(2, 3, 4)],
             "expected_output_shapes": [(2, 1, 1)],
             "post_check_onnx_graph": EG(
-                ["ReduceLogSumExp:2x1x1"],
+                ["Sub:2x3x4 -> Exp:2x3x4 -> ReduceLogSum:2 -> Add:2"],
                 no_unused_inputs=True,
             ),
         },
@@ -76,10 +77,27 @@ BatchDim: TypeAlias = int | None
             "input_shapes": [("B", 5)],
             "expected_output_shapes": [("B",)],
             "post_check_onnx_graph": EG(
-                ["ReduceLogSumExp:B"],
+                ["Sub:Bx5 -> Exp:Bx5 -> ReduceLogSum:B -> Add:B"],
                 symbols={"B": None},
                 no_unused_inputs=True,
             ),
+        },
+        {
+            # log(0) marks an impossible entry. The kernel of ReduceLogSumExp
+            # returns -inf for the first row.
+            "testcase": "logsumexp_of_masked_log_probabilities",
+            "callable": lambda x: jax.nn.logsumexp(x, axis=1),
+            "input_values": [
+                np.array(
+                    [
+                        [-np.inf, -200.0, -201.0],
+                        [-1000.0, -np.inf, -np.inf],
+                        [-np.inf, -np.inf, -np.inf],
+                        [1000.0, 1001.0, -np.inf],
+                    ],
+                    dtype=np.float32,
+                )
+            ],
         },
         {
             "testcase": "logsumexp_grad_issue_batch_diff_rules",
@@ -128,55 +146,13 @@ class LogSumExpPlugin(PrimitiveLeafPlugin):
         return ShapedArray(out.shape, out.dtype)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
-        x_var = eqn.invars[0]
-        out_var = eqn.outvars[0]
-
-        axes = eqn.params.get("axes")
-        keepdims = bool(eqn.params.get("keepdims", False))
-
-        x_shape = tuple(getattr(getattr(x_var, "aval", None), "shape", ()))
-        rank = len(x_shape)
-        axes_norm: tuple[int, ...] | None
-        if axes is None:
-            axes_norm = None
-        else:
-            normalized: list[int] = []
-            for ax in axes:
-                axis_i = int(ax)
-                if axis_i < 0:
-                    axis_i += rank
-                normalized.append(axis_i)
-            axes_norm = tuple(normalized)
-
-        x_val = cast_value_to_dtype(
+        dtype = eqn.outvars[0].aval.dtype
+        lower_decomposition(
             ctx,
-            ctx.require_value_for_var(x_var),
-            numpy_dtype_to_ir(out_var.aval.dtype),
-            name_hint="logsumexp_in",
+            eqn,
+            lambda x, **params: logsumexp(x.astype(dtype), **params),
+            **eqn.params,
         )
-        out_spec = ctx.get_value_for_var(
-            out_var, name_hint=ctx.fresh_name("logsumexp_out")
-        )
-
-        desired_name = getattr(out_spec, "name", None) or ctx.fresh_name("logsumexp")
-        producer = getattr(out_spec, "producer", lambda: None)
-        if callable(producer) and producer() is not None:
-            desired_name = ctx.fresh_name("logsumexp")
-
-        result = builder_reduce_with_axes(
-            ctx,
-            x_val,
-            op_type="ReduceLogSumExp",
-            axes=axes_norm,
-            keepdims=1 if keepdims else 0,
-            name_hint="logsumexp",
-            output_name=desired_name,
-        )
-        if getattr(out_spec, "type", None) is not None:
-            result.type = out_spec.type
-        if getattr(out_spec, "shape", None) is not None:
-            result.shape = out_spec.shape
-        ctx.bind_value_for_var(out_var, result)
 
     @classmethod
     def ensure_abstract_eval_bound(cls) -> None:
@@ -299,30 +275,17 @@ def _logsumexp_impl(
 
 def _logsumexp_batch_rule(
     batched_args: tuple[jax.Array, ...],
-    batch_dims: tuple[BatchDim, ...],
+    batch_dims: tuple[int, ...],
     *,
     axes: tuple[int, ...] | None,
     keepdims: bool,
-) -> tuple[jax.Array, BatchDim]:
-    (operand,), (bdim,) = batched_args, batch_dims
-    if bdim is None:
-        out = LogSumExpPlugin._PRIM.bind(operand, axes=axes, keepdims=keepdims)
-        return out, None
-
-    axis_size = operand.shape[bdim]
-    operand = batching.bdim_at_front(operand, bdim, axis_size)
-    axis_arg = LogSumExpPlugin._axis_arg(axes)
-    out = jax.vmap(
-        lambda x: _JAX_LOGSUMEXP_ORIG(
-            x,
-            axis=axis_arg,
-            b=None,
-            keepdims=keepdims,
-            return_sign=False,
-            where=None,
-        )
-    )(operand)
-    return out, 0
+) -> tuple[jax.Array, int]:
+    (x,), (batch_axis,) = batched_args, batch_dims
+    x = batching.bdim_at_front(x, batch_axis, x.shape[batch_axis])
+    # The axes count from the front, see the patched function.
+    shifted = range(1, x.ndim) if axes is None else (axis + 1 for axis in axes)
+    result = LogSumExpPlugin._PRIM.bind(x, axes=tuple(shifted), keepdims=keepdims)
+    return result, 0
 
 
 batching.primitive_batchers[LogSumExpPlugin._PRIM] = _logsumexp_batch_rule

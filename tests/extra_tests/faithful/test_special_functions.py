@@ -59,7 +59,11 @@ _FUNCTIONS: dict[str, tuple[Callable[..., Any], list[list[float]], float]] = {
     "acos": (lambda x: jnp.acos(x), [[-1.0, -0.99, *_UNIT, 1.5]], 50),
     "asin": (lambda x: jnp.asin(x), [[-1.0, -0.99, *_UNIT, 1.5]], 50),
     "atan": (lambda x: jnp.atan(x), [_REAL], 50),
-    "acosh": (lambda x: jnp.acosh(x), [[0.5, 1.0, 1.0001, 1.5, 30.0, 1e6]], 5000),
+    "acosh": (
+        lambda x: jnp.acosh(x),
+        [[-1e30, -1.0, 0.5, 1.0, 1.0001, 1.5, 30.0, 1e6]],
+        5000,
+    ),
     "asinh": (lambda x: jnp.asinh(x), [_REAL], 50),
     "atanh": (
         lambda x: jnp.atanh(x),

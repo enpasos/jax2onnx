@@ -21,6 +21,8 @@ from jax2onnx.plugins.jax.numpy._common import abstract_eval_via_jax
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax._batching_utils import broadcast_batcher_compat
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
+from jax2onnx.plugins.jax.lax._formulas import squareplus
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -42,6 +44,11 @@ _JAX_SQUAREPLUS_ORIG: Final = jax.nn.squareplus
             "component": "Sqrt",
             "doc": "https://onnx.ai/onnx/operators/onnx__Sqrt.html",
         },
+        {"component": "Div", "doc": "https://onnx.ai/onnx/operators/onnx__Div.html"},
+        {
+            "component": "Where",
+            "doc": "https://onnx.ai/onnx/operators/onnx__Where.html",
+        },
     ],
     since="0.12.1",
     context="primitives.nn",
@@ -52,9 +59,18 @@ _JAX_SQUAREPLUS_ORIG: Final = jax.nn.squareplus
             "callable": lambda x: jax.nn.squareplus(x),
             "input_shapes": [(2, 5)],
             "post_check_onnx_graph": EG(
-                ["Mul:2x5 -> Add:2x5 -> Sqrt:2x5 -> Add:2x5 -> Mul:2x5"],
+                [
+                    "Mul:2x5 -> Add:2x5 -> Sqrt:2x5 -> Add:2x5 -> Div:2x5"
+                    " -> Where:2x5 -> Mul:2x5"
+                ],
                 no_unused_inputs=True,
             ),
+        },
+        {
+            # x + sqrt(x * x + b) would lose most digits here.
+            "testcase": "jaxnn_squareplus_of_negative_numbers",
+            "callable": lambda x: jax.nn.squareplus(x),
+            "input_values": [np.array([-100, -10, -0.0], np.float32)],
         },
         {
             "testcase": "jaxnn_squareplus_broadcast_b",
@@ -66,7 +82,10 @@ _JAX_SQUAREPLUS_ORIG: Final = jax.nn.squareplus
                 np.asarray([[0.5, 1.0, 2.0, 4.0, 8.0]], dtype=np.float32),
             ],
             "post_check_onnx_graph": EG(
-                ["Mul:2x5 -> Add:2x5 -> Sqrt:2x5 -> Add:2x5 -> Mul:2x5"],
+                [
+                    "Mul:2x5 -> Add:2x5 -> Sqrt:2x5 -> Add:2x5 -> Div:2x5"
+                    " -> Where:2x5 -> Mul:2x5"
+                ],
                 no_unused_inputs=True,
             ),
         },
@@ -88,84 +107,7 @@ class SquareplusPlugin(PrimitiveLeafPlugin):
         )
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
-        x_var, b_var = eqn.invars
-        out_var = eqn.outvars[0]
-
-        x_val = ctx.get_value_for_var(x_var, name_hint=ctx.fresh_name("squareplus_x"))
-        b_val = ctx.get_value_for_var(b_var, name_hint=ctx.fresh_name("squareplus_b"))
-        out_spec = ctx.get_value_for_var(
-            out_var,
-            name_hint=ctx.fresh_name("squareplus_out"),
-        )
-
-        desired_name = getattr(out_spec, "name", None) or ctx.fresh_name(
-            "squareplus_out"
-        )
-        producer = getattr(out_spec, "producer", None)
-        if callable(producer) and producer() is not None:
-            desired_name = ctx.fresh_name("squareplus_out")
-
-        x_dtype: np.dtype[Any] = np.dtype(
-            getattr(getattr(x_var, "aval", None), "dtype", np.float32)
-        )
-        half_const = ctx.builder.add_initializer_from_array(
-            name=ctx.fresh_name("squareplus_half"),
-            array=np.asarray(0.5, dtype=x_dtype),
-        )
-
-        out_type = getattr(out_spec, "type", None) or getattr(x_val, "type", None)
-        out_shape = getattr(out_spec, "shape", None) or getattr(x_val, "shape", None)
-        x_shape = getattr(x_val, "shape", None)
-
-        x_sq = ctx.builder.Mul(
-            x_val,
-            x_val,
-            _outputs=[ctx.fresh_name("squareplus_x_sq")],
-        )
-        if out_type is not None:
-            x_sq.type = out_type
-        if x_shape is not None:
-            x_sq.shape = x_shape
-
-        inside = ctx.builder.Add(
-            x_sq,
-            b_val,
-            _outputs=[ctx.fresh_name("squareplus_inside")],
-        )
-        if out_type is not None:
-            inside.type = out_type
-        if out_shape is not None:
-            inside.shape = out_shape
-
-        sqrt_inside = ctx.builder.Sqrt(
-            inside,
-            _outputs=[ctx.fresh_name("squareplus_sqrt")],
-        )
-        if out_type is not None:
-            sqrt_inside.type = out_type
-        if out_shape is not None:
-            sqrt_inside.shape = out_shape
-
-        summed = ctx.builder.Add(
-            x_val,
-            sqrt_inside,
-            _outputs=[ctx.fresh_name("squareplus_sum")],
-        )
-        if out_type is not None:
-            summed.type = out_type
-        if out_shape is not None:
-            summed.shape = out_shape
-
-        result = ctx.builder.Mul(
-            summed,
-            half_const,
-            _outputs=[desired_name],
-        )
-        if out_type is not None:
-            result.type = out_type
-        if out_shape is not None:
-            result.shape = out_shape
-        ctx.bind_value_for_var(out_var, result)
+        lower_decomposition(ctx, eqn, squareplus)
 
     @classmethod
     def ensure_abstract_eval_bound(cls) -> None:
