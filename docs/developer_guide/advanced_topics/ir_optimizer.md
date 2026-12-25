@@ -92,6 +92,7 @@ shared functions in `converter/optimizer_graph_utils.py` for discovery:
 producer = producer_in_graph(graph, value)
 consumers = consumers_in_graph(graph, value)
 belongs_here = node_in_graph(graph, node)
+observed = is_read_outside(graph, value)
 ```
 
 These functions use `Value.producer()`, `Value.consumers()`, and `Node.graph`.
@@ -99,6 +100,11 @@ They match object identity within the supplied graph. A captured outer value
 can have consumers in a child graph while its producer belongs to the parent.
 Consumer discovery therefore checks each consumer's ownership rather than
 assuming that `value.graph` equals the consumer graph.
+
+`consumers_in_graph` does not list all readers of a value. The caller reads the
+outputs of the graph, and the body of an `If`, `Loop` or `Scan` can read any value
+around it. A pass that changes the shape, the axis order or the type of a value must
+ask `is_read_outside(graph, value)` first and leave the value alone if it returns true.
 
 Keep `list(graph)` snapshots when a pass removes or inserts nodes during
 iteration. Pass the live graph to discovery functions: a snapshot records an
@@ -265,7 +271,8 @@ Anything that crosses non-elementwise operators such as `AveragePool`, `Conv`, o
 
 - Follow the consumer chain by value identity within the current `ir.Graph`.
 - Skip helper nodes on side branches (`Const`, `Shape`, etc.) that do not consume the current tensor.
-- Require **single consumer** at each hop (no branching rewires).
+- Require **single consumer** at each hop (no branching rewires), and no value that
+  is a graph output or that a nested graph reads: folding changes its axis order.
 - Read permutations from the `perm` attribute when available.
 - When `perm` is missing, treat the pair as cancellable only if the input and output shapes match and the middle segment is strictly elementwise.
 

@@ -28,6 +28,7 @@ from jax2onnx.ir_utils import (
 )
 from .optimizer_graph_utils import (
     consumers_in_graph,
+    is_read_outside,
     _has_input_name_or_obj as _optimizer_has_input_name_or_obj,
     _node_inputs,
     _node_output,
@@ -768,7 +769,7 @@ def _collect_transpose_elementwise_chain(
             elif source_transpose is not producer:
                 return None
             continue
-        if not _is_elementwise_node(producer):
+        if not _is_elementwise_node(producer) or is_read_outside(graph, val):
             return None
         if producer not in allowed_nodes:
             allowed_nodes.add(producer)
@@ -810,7 +811,7 @@ def _collect_transpose_elementwise_forest(
         if producer.op_type == "Transpose":
             transpose_nodes.add(producer)
             continue
-        if not _is_elementwise_node(producer):
+        if not _is_elementwise_node(producer) or is_read_outside(graph, val):
             return None
         if producer not in elementwise_nodes:
             elementwise_nodes.add(producer)
@@ -931,7 +932,7 @@ def remove_redundant_transpose_reduce_ir(graph: ir.Graph) -> None:
             reducer_out_val = _node_output(reducer)
             reducer_consumers = consumers_in_graph(graph, reducer_out_val)
             # We expect exactly one consumer: 'node' (T2)
-            if len(reducer_consumers) != 1:
+            if len(reducer_consumers) != 1 or is_read_outside(graph, node_input):
                 if DEBUG:
                     _dbg(
                         "  Skip: reducer has multiple consumers",
@@ -1047,7 +1048,7 @@ def _collect_add_transpose_forest(
                 return None
 
         out = _node_output(node)
-        if out is None:
+        if out is None or is_read_outside(graph, out):
             return None
         consumers = consumers_in_graph(graph, out)
         for consumer in consumers:
@@ -1135,9 +1136,7 @@ def remove_redundant_transpose_add_forests_ir(graph: ir.Graph) -> None:
                 if t_out is None:
                     removable_inputs.append(in_transpose)
                     continue
-                if consumers_in_graph(graph, t_out):
-                    continue
-                if t_out.is_graph_output():
+                if t_out.uses() or t_out.is_graph_output():
                     continue
                 removable_inputs.append(in_transpose)
             if removable_inputs:
@@ -1228,7 +1227,7 @@ def remove_redundant_transpose_pairs_ir(graph: ir.Graph) -> None:
                         break
 
                 out = _node_output(cur)
-                if out is None:
+                if out is None or is_read_outside(graph, out):
                     ok = False
                     break
                 consumers = consumers_in_graph(graph, out)
@@ -1401,7 +1400,7 @@ def remove_redundant_transpose_pairs_ir(graph: ir.Graph) -> None:
                 t_out = _node_output(t_node)
                 if t_out is None:
                     continue
-                if not consumers_in_graph(graph, t_out):
+                if not t_out.uses() and not t_out.is_graph_output():
                     graph.remove(t_node, safe=True)
 
             changed = True
@@ -1428,7 +1427,7 @@ def remove_redundant_transpose_pairs_ir(graph: ir.Graph) -> None:
             if perm1 is None or not _is_inverse_perm(perm1, perm2):
                 continue
             t1_out = _node_output(T1)
-            if t1_out is None:
+            if t1_out is None or is_read_outside(graph, t1_out):
                 continue
             ok = True
             for consumer in consumers_in_graph(graph, t1_out):
@@ -1488,7 +1487,8 @@ def remove_redundant_transpose_pairs_ir(graph: ir.Graph) -> None:
                 continue
 
             # Case 1: Single consumer - use existing chain-following logic
-            if len(consumers) == 1:
+            assert T1_out is not None
+            if len(consumers) == 1 and not is_read_outside(graph, T1_out):
                 chain_nodes: List[ir.Node] = [T1]
                 allowed_nodes: List[ir.Node] = []
                 cur = consumers[0]
@@ -1502,7 +1502,11 @@ def remove_redundant_transpose_pairs_ir(graph: ir.Graph) -> None:
                         allowed_nodes.append(m)
                         cur_val = _node_output(m)
                         next_nodes = consumers_in_graph(graph, cur_val)
-                        if len(next_nodes) != 1:
+                        if (
+                            cur_val is None
+                            or len(next_nodes) != 1
+                            or is_read_outside(graph, cur_val)
+                        ):
                             break
                         cur = next_nodes[0]
                         continue
@@ -1553,7 +1557,7 @@ def remove_redundant_transpose_pairs_ir(graph: ir.Graph) -> None:
                 changed = True
                 break
 
-            # Case 2: Multiple consumers - check for direct Transpose consumers
+            # Case 2: Several readers - check for direct Transpose consumers
             # that cancel with T1 (no intermediate ops allowed in this case)
             else:
                 t1_in = _first_input(T1)
@@ -1655,7 +1659,7 @@ def remove_redundant_reshape_pairs_ir(graph: ir.Graph) -> None:
             chain_nodes: Set[ir.Node] = set(allowed_fwd)
 
             # Safety gate: only fold isolated chains whose intermediate shapes
-            # are not observable through graph outputs.
+            # are not observable through graph outputs or nested graphs.
             # If any intermediate elementwise output also feeds non-chain
             # consumers (notably Shape/Slice/Concat shape-reconstruction paths),
             # removing the pair can change rank assumptions downstream.
@@ -1663,7 +1667,7 @@ def remove_redundant_reshape_pairs_ir(graph: ir.Graph) -> None:
 
             t1_out = _node_output(T1)
             if t1_out is not None:
-                if t1_out.is_graph_output():
+                if is_read_outside(graph, t1_out):
                     i += 1
                     continue
                 for consumer in consumers_in_graph(graph, t1_out):
@@ -1677,7 +1681,7 @@ def remove_redundant_reshape_pairs_ir(graph: ir.Graph) -> None:
                     out = _node_output(node)
                     if out is None:
                         continue
-                    if out.is_graph_output():
+                    if is_read_outside(graph, out):
                         safe_chain = False
                         break
                     for consumer in consumers_in_graph(graph, out):
@@ -1976,7 +1980,8 @@ def rewrite_mul_sigmoid_as_swish_ir(graph: ir.Graph) -> None:
                 "Swish",
                 inputs=[x_val],
                 outputs=[new_out],
-                name=(sigmoid_node.name or "Sigmoid").replace("Sigmoid", "Swish"),
+                # The Sigmoid can stay and serve several products.
+                name=(node.name or "Mul").replace("Mul", "Swish"),
                 metadata_props=dict(node.metadata_props),
             )
             graph.insert_before(node, swish_node)
@@ -1984,9 +1989,11 @@ def rewrite_mul_sigmoid_as_swish_ir(graph: ir.Graph) -> None:
                 out_val, new_out, replace_graph_outputs=True
             )
             graph.remove(node, safe=True)
-            if not _value_is_graph_output(
-                graph, sigmoid_out
-            ) and not consumers_in_graph(graph, sigmoid_out):
+            if (
+                sigmoid_out is not None
+                and not sigmoid_out.uses()
+                and not sigmoid_out.is_graph_output()
+            ):
                 graph.remove(sigmoid_node, safe=True)
             changed = True
             break

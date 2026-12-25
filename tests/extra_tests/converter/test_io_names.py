@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import logging
 
+import numpy as np
+import onnx
 import onnx_ir as ir
+import onnxruntime as ort
 import pytest
 import jax.numpy as jnp
 
@@ -131,6 +134,56 @@ def test_custom_output_names_support_tmp_prefix_targets():
 
     assert [value.name for value in ir_model.graph.outputs] == target_names
     assert sorted(ir_model.graph.initializers.keys()) == sorted(target_names)
+
+
+def _run(model, **inputs):
+    session = ort.InferenceSession(
+        model.SerializeToString(), providers=["CPUExecutionProvider"]
+    )
+    return session.run(None, inputs)
+
+
+@pytest.mark.parametrize("input_names", [["x"], None])
+def test_an_output_that_is_an_input_has_its_own_name(input_names):
+    model = to_onnx(
+        lambda x: (x, x + 1),
+        inputs=[(2,)],
+        input_names=input_names,
+        output_names=["same", "next"],
+    )
+    onnx.checker.check_model(model, full_check=True)
+
+    (name,) = [value.name for value in model.graph.input]
+    assert name == ("in_0" if input_names is None else "x")
+    assert [value.name for value in model.graph.output] == ["same", "next"]
+    x = np.asarray([1, 2], np.float32)
+    same, following = _run(model, **{name: x})
+    np.testing.assert_array_equal(same, x)
+    np.testing.assert_array_equal(following, x + 1)
+
+
+def test_an_input_and_an_output_can_share_a_name():
+    model = to_onnx(_identity, inputs=[(2,)], input_names=["x"], output_names=["x"])
+
+    assert [value.name for value in model.graph.input] == ["x"]
+    assert [value.name for value in model.graph.output] == ["x"]
+    assert not model.graph.node
+
+
+def test_equal_outputs_have_their_own_names():
+    def twice(x):
+        back = jnp.transpose(jnp.transpose(x))
+        return back, back, jnp.zeros(2), jnp.zeros(2)
+
+    model = to_onnx(twice, inputs=[(2, 3)], output_names=["a", "b", "c", "d"])
+    onnx.checker.check_model(model, full_check=True)
+
+    assert [value.name for value in model.graph.output] == ["a", "b", "c", "d"]
+    x = np.arange(6, dtype=np.float32).reshape(2, 3)
+    for actual, expected in zip(
+        _run(model, in_0=x), (x, x, np.zeros(2), np.zeros(2)), strict=True
+    ):
+        np.testing.assert_array_equal(actual, expected)
 
 
 def test_default_names_unchanged_when_no_custom_names():

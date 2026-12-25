@@ -14,22 +14,28 @@ import onnx_ir as ir
 from .work_types import STANDARD_DOMAINS, FreshNames, attribute_graphs, model_graphs
 
 
+def copy_output(graph: ir.Graph, index: int, names: FreshNames) -> ir.Value:
+    """Let ``graph`` return a copy of the value that is its output ``index``."""
+    value: ir.Value = graph.outputs[index]
+    copy: ir.Value = ir.Value(
+        name=names.fresh(f"{value.name or 'output'}_copy"),
+        shape=None if value.shape is None else ir.Shape(value.shape.dims),
+        type=value.type,
+    )
+    node: ir.Node = ir.Node(
+        "", "Identity", [value], outputs=[copy], name=names.fresh("Identity")
+    )
+    graph.append(node)
+    graph.outputs[index] = copy
+    return copy
+
+
 def _separate_outputs(branch: ir.Graph, names: FreshNames) -> None:
     seen: set[ir.Value] = set()
-    for index, value in enumerate(branch.outputs):
-        if value not in seen:
-            seen.add(value)
-            continue
-        copy: ir.Value = ir.Value(
-            name=names.fresh(f"{value.name or 'output'}_copy"),
-            shape=None if value.shape is None else ir.Shape(value.shape.dims),
-            type=value.type,
-        )
-        node: ir.Node = ir.Node(
-            "", "Identity", [value], outputs=[copy], name=names.fresh("Identity")
-        )
-        branch.append(node)
-        branch.outputs[index] = copy
+    for index, value in enumerate(list(branch.outputs)):
+        if value in seen:
+            copy_output(branch, index, names)
+        seen.add(value)
 
 
 def separate_branch_outputs(model: ir.Model) -> None:
