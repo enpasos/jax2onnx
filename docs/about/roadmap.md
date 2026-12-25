@@ -302,10 +302,21 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 
 #### Other fixes
 
+* **Intermediate results keep their axis order.** If a convolutional network also
+  returned its features, as in `y = nnx.relu(conv1(x)); return y, conv2(y)`, the model
+  returned `y` in the layout `NCHW` instead of `NHWC`, without an error. An optimization
+  removed the `Transpose` nodes between the convolutions and did not notice that `y` is
+  an output. The same happened if a branch of `lax.cond` read a transposed or reshaped
+  value. This affected all releases since 0.9.0.
 * **Two reshapes in a row keep the second shape.** For an array of the shape `("B", 4)`,
   `x.ravel().reshape(4, -1)` returned an array of the shape `(B, 4)`, without an error. An
   optimization took the shapes `(B, 4)` and `(4, B)` for the same because one size of each is
   unknown. This affected the releases 0.10.1 to 0.21.0, but no arrays of known size.
+* **An output can be an input.** With `input_names` and `output_names`, a function that
+  returns an input unchanged or an array twice failed to export, for example
+  `lambda x: (x, x + 1)`. With `output_names` alone, the input got the name of the output.
+* **Products with a shared sigmoid load at opset 24.** `x * nnx.sigmoid(x)` next to
+  `nnx.sigmoid(x) * x` gave two `Swish` nodes with the same name.
 * **Installation with JAX 0.12.2.** Flax up to 0.12.12 cannot be imported with
   JAX 0.12.2, which made every export fail. jax2onnx now requires an older
   JAX. Where Flax still cannot be imported, a warning names the cause and the

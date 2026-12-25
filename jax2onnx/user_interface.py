@@ -80,6 +80,7 @@ import onnx_ir as ir
 from jax import core
 
 from jax2onnx._compat.jax import preserve_precision_globals
+from jax2onnx.converter.branch_outputs import copy_output
 from jax2onnx.converter.conversion_api import (
     InputSpec,
     ShapeDimSpec,
@@ -89,6 +90,7 @@ from jax2onnx.converter.conversion_api import (
 from jax2onnx.converter.four_bit_weights import orient_four_bit_weights
 from jax2onnx.converter.ir_postprocess import postprocess_ir_model
 from jax2onnx.converter.state_inputs import StateInput, prepare_state_inputs
+from jax2onnx.converter.work_types import FreshNames
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins.plugin_system import onnx_function as onnx_function_impl
 from jax2onnx.plugins.jax.random._prng_mode import (
@@ -332,18 +334,6 @@ def _top_graph_value_map(graph: ir.Graph) -> Dict[str, ir.Value]:
     return ir.convenience.create_value_mapping(graph, include_subgraphs=False)
 
 
-def _unique_values(values: Sequence[ir.Value]) -> List[ir.Value]:
-    unique: List[ir.Value] = []
-    seen: set[int] = set()
-    for value in values:
-        vid = id(value)
-        if vid in seen:
-            continue
-        seen.add(vid)
-        unique.append(value)
-    return unique
-
-
 def _resolve_positional_inputs(
     graph: ir.Graph, positional_input_count: int
 ) -> List[ir.Value]:
@@ -383,7 +373,7 @@ def _apply_custom_io_names_on_ir(
         return
 
     graph = model.graph
-    rename_pairs: List[tuple[ir.Value, str]] = []
+    names: Dict[ir.Value, str] = {}
 
     if input_names is not None:
         positional_inputs = _resolve_positional_inputs(graph, positional_input_count)
@@ -391,45 +381,33 @@ def _apply_custom_io_names_on_ir(
             raise ValueError(
                 f"input_names length ({len(input_names)}) does not match positional graph inputs ({len(positional_inputs)})."
             )
-        rename_pairs.extend(zip(positional_inputs, input_names))
+        names.update(zip(positional_inputs, input_names))
 
     if output_names is not None:
-        graph_outputs = list(graph.outputs)
-        if len(graph_outputs) != len(output_names):
+        if len(graph.outputs) != len(output_names):
             raise ValueError(
-                f"output_names length ({len(output_names)}) does not match graph outputs ({len(graph_outputs)})."
+                f"output_names length ({len(output_names)}) does not match graph outputs ({len(graph.outputs)})."
             )
-        rename_pairs.extend(zip(graph_outputs, output_names))
+        fresh = FreshNames(model)
+        for index, (value, name) in enumerate(zip(list(graph.outputs), output_names)):
+            current = value.name if value.is_graph_input() else name
+            if names.get(value, current) != name:
+                # An input can be an output, and a value can be an output twice.
+                value = copy_output(graph, index, fresh)
+            names[value] = name
 
-    if not rename_pairs:
+    if not names:
         return
 
-    target_by_value: Dict[int, str] = {}
-    for value, target in rename_pairs:
-        vid = id(value)
-        existing = target_by_value.get(vid)
-        if existing is None:
-            target_by_value[vid] = target
-            continue
-        if existing != target:
-            raise ValueError(
-                f"Conflicting custom names for one value: '{existing}' vs '{target}'."
-            )
-
-    targets = list(target_by_value.values())
+    targets = list(names.values())
     if len(set(targets)) != len(targets):
         raise ValueError("Custom input/output names must be globally unique.")
 
-    renamed_ids = set(target_by_value.keys())
-    occupied_by_other: set[str] = set()
-    for value in _top_graph_value_map(graph).values():
-        name = getattr(value, "name", None)
-        if not name:
-            continue
-        if id(value) in renamed_ids:
-            continue
-        occupied_by_other.add(name)
-
+    occupied_by_other: set[str] = {
+        value.name
+        for value in _top_graph_value_map(graph).values()
+        if value.name and value not in names
+    }
     collisions = sorted(name for name in targets if name in occupied_by_other)
     if collisions:
         joined = ", ".join(collisions)
@@ -437,11 +415,8 @@ def _apply_custom_io_names_on_ir(
             f"Custom names collide with existing graph value names: {joined}."
         )
 
-    rename_values = _unique_values(
-        [value for value, _ in rename_pairs if getattr(value, "name", None) is not None]
-    )
-    target_names = [target_by_value[id(value)] for value in rename_values]
-    ir.convenience.rename_values(rename_values, target_names)
+    renamed = [value for value in names if value.name is not None]
+    ir.convenience.rename_values(renamed, [names[value] for value in renamed])
 
 
 if TYPE_CHECKING:

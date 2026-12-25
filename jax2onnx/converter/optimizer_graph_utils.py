@@ -42,6 +42,17 @@ def consumers_in_graph(graph: ir.Graph, value: ir.Value | None) -> list[ir.Node]
     return [consumer for consumer in value.consumers() if consumer.graph is graph]
 
 
+def is_read_outside(graph: ir.Graph, value: ir.Value) -> bool:
+    """Return whether something besides the nodes of this scope reads a value.
+
+    The caller reads the outputs of the graph, and nested graphs capture values.
+    A rewrite must not change the shape or the axis order of such a value.
+    """
+    return value.is_graph_output() or any(
+        consumer.graph is not graph for consumer in value.consumers()
+    )
+
+
 def _node_outputs(n: ir.Node) -> ValueList:
     return list(n.outputs)
 
