@@ -169,6 +169,10 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   `jnp.maximum`, `jnp.clip`, `jnp.max` and others.
 * **Powers of integers wrap around.** `x ** 7` stopped at the smallest int32 number on
   overflow. For int8, int16 and unsigned numbers, even `x ** 2` gave an invalid model.
+* **Norms of images load.** `jnp.linalg.norm(x, axis=(1, 2), keepdims=True)` of an array
+  with four axes gave a model that ONNX Runtime cannot load. Norms now export as one
+  `ReduceL2` or `ReduceL1`.
+* **`jnp.all` of an empty array is true.** It was false in ONNX Runtime 1.24.
 * **`jnp.mean` of integers loads.** It gave an invalid model. float16 numbers are now
   added in float32, as in JAX, so that a long axis does not overflow.
 
