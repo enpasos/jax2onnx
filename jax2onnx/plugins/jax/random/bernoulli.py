@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Callable, ClassVar, Final
+from typing import Any, Callable, ClassVar, Final
 
 import jax
 import jax.numpy as jnp
@@ -11,16 +11,19 @@ import onnx_ir as ir
 from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.ir_utils import ir_dtype_to_numpy, numpy_dtype_to_ir
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx._compat.jax import (
     AbstractValue,
     JaxprEqn,
     Primitive,
     ShapedArray,
 )
+from jax2onnx.plugins.jax.lax._index_utils import _builder_op
+from jax2onnx.plugins.jax.random._onnx_random import uniform_numbers
 from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
+from jax2onnx.plugins.jax.random._threefry import normalized_shape
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -36,8 +39,8 @@ _BERNOULLI_PRIM.multiple_results = False
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.random.bernoulli.html",
     onnx=[
         {
-            "component": "Bernoulli",
-            "doc": "https://onnx.ai/onnx/operators/onnx__Bernoulli.html",
+            "component": "RandomUniform",
+            "doc": "https://onnx.ai/onnx/operators/onnx__RandomUniform.html",
         }
     ],
     since="0.12.1",
@@ -54,7 +57,7 @@ _BERNOULLI_PRIM.multiple_results = False
             "opset_version": 21,
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
-                ["Bernoulli:2x3"],
+                ["RandomUniform:3x3 -> Slice:2x3 -> Less:2x3"],
                 no_unused_inputs=True,
             ),
         },
@@ -71,14 +74,14 @@ _BERNOULLI_PRIM.multiple_results = False
             "opset_version": 21,
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
-                ["Bernoulli:2x3"],
+                ["RandomUniform:3x3 -> Slice:2x3 -> Less:2x3"],
                 no_unused_inputs=True,
             ),
         },
     ],
 )
 class RandomBernoulliPlugin(PrimitiveLeafPlugin):
-    """Lower ``jax.random.bernoulli`` to ONNX ``Bernoulli``."""
+    """Lower ``jax.random.bernoulli`` to a comparison with random numbers."""
 
     _PRIM: ClassVar[Primitive] = _BERNOULLI_PRIM
     _ABSTRACT_EVAL_BOUND: ClassVar[bool] = False
@@ -88,102 +91,32 @@ class RandomBernoulliPlugin(PrimitiveLeafPlugin):
         key: AbstractValue,
         p: AbstractValue,
         *,
-        shape: tuple[int, ...] | None = None,
+        shape: tuple[Any, ...] | None = None,
     ) -> ShapedArray:
         del key
-        if shape is None:
-            out_shape = tuple(getattr(p, "shape", ()))
-        else:
-            out_shape = tuple(int(d) for d in shape)
-        return ShapedArray(out_shape, np.dtype(np.bool_))
+        return ShapedArray(p.shape if shape is None else shape, np.dtype(np.bool_))
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
-        key_var, p_var = eqn.invars
-        (out_var,) = eqn.outvars
-        shape_param = eqn.params.get("shape", None)
-
-        # Materialize key so upstream RNG-related nodes are kept alive.
-        ctx.get_value_for_var(key_var, name_hint=ctx.fresh_name("bernoulli_key"))
-
-        p_val = ctx.get_value_for_var(p_var, name_hint=ctx.fresh_name("bernoulli_p"))
-        out_spec = ctx.get_value_for_var(
-            out_var, name_hint=ctx.fresh_name("bernoulli_out")
+        (_, p_var), (out_var,) = eqn.invars, eqn.outvars
+        dtype = (
+            ir.DataType.DOUBLE if p_var.aval.dtype == np.float64 else ir.DataType.FLOAT
         )
-
-        p_dtype = getattr(getattr(p_val, "type", None), "dtype", None)
-        p_input = p_val
-        if p_dtype not in {
-            ir.DataType.FLOAT16,
-            ir.DataType.BFLOAT16,
-            ir.DataType.FLOAT,
-            ir.DataType.DOUBLE,
-        }:
-            p_input = ctx.builder.Cast(
-                p_val,
-                _outputs=[ctx.fresh_name("bernoulli_prob_f32")],
-                to=int(numpy_dtype_to_ir(np.dtype(np.float32)).value),
-            )
-            if getattr(p_val, "shape", None) is not None:
-                p_input.shape = p_val.shape
-            p_input.type = ir.TensorType(ir.DataType.FLOAT)
-
-        if shape_param is not None:
-            target_shape = tuple(int(dim) for dim in shape_param)
-            shape_const = ctx.bind_const_for_var(
-                object(), np.asarray(target_shape, dtype=np.int64)
-            )
-            expanded = ctx.builder.Expand(
-                p_input,
-                shape_const,
-                _outputs=[ctx.fresh_name("bernoulli_prob_expand")],
-            )
-            expanded.type = p_input.type
-            expanded.shape = ir.Shape(target_shape)
-            p_input = expanded
-
-        # ORT Bernoulli currently produces inverted booleans relative to JAX.
-        # Feed (1 - p) so external semantics match jax.random.bernoulli.
-        p_dtype_enum = getattr(getattr(p_input, "type", None), "dtype", None)
-        one_dtype = ir_dtype_to_numpy(p_dtype_enum, default=None) or np.dtype(
-            np.float32
+        probability = cast_value_to_dtype(
+            ctx, ctx.get_value_for_var(p_var), dtype, name_hint="bernoulli_p"
         )
-        one_const = ctx.builder.add_initializer_from_scalar(
-            name=ctx.fresh_name("bernoulli_one"),
-            value=np.asarray(1.0, dtype=one_dtype),
+        shape = normalized_shape(out_var.aval.shape)
+        # The text of the ONNX Bernoulli operator gives 1 with probability p, but
+        # its function definition, which ONNX Runtime executes, gives 1 with
+        # probability 1 - p. The comparison JAX uses has one meaning everywhere.
+        numbers = uniform_numbers(ctx, shape, dtype)
+        result = _builder_op(
+            ctx,
+            "Less",
+            [numbers, probability],
+            name_hint="bernoulli_out",
+            dtype=ir.DataType.BOOL,
+            shape=shape,
         )
-        prob_for_onnx = ctx.builder.Sub(
-            one_const,
-            p_input,
-            _outputs=[ctx.fresh_name("bernoulli_prob_onnx")],
-        )
-        prob_for_onnx.type = p_input.type
-        if getattr(p_input, "shape", None) is not None:
-            prob_for_onnx.shape = p_input.shape
-
-        desired_name = getattr(out_spec, "name", None) or ctx.fresh_name(
-            "bernoulli_out"
-        )
-        producer = getattr(out_spec, "producer", None)
-        if callable(producer) and producer() is not None:
-            desired_name = ctx.fresh_name("bernoulli_out")
-
-        result = ctx.builder.Bernoulli(
-            prob_for_onnx,
-            _outputs=[desired_name],
-            dtype=int(ir.DataType.BOOL.value),
-            seed=0.0,
-        )
-
-        if getattr(out_spec, "type", None) is not None:
-            result.type = out_spec.type
-        else:
-            result.type = ir.TensorType(ir.DataType.BOOL)
-
-        if getattr(out_spec, "shape", None) is not None:
-            result.shape = out_spec.shape
-        elif getattr(prob_for_onnx, "shape", None) is not None:
-            result.shape = prob_for_onnx.shape
-
         ctx.bind_value_for_var(out_var, result)
 
     @classmethod
@@ -206,16 +139,13 @@ class RandomBernoulliPlugin(PrimitiveLeafPlugin):
             def _patched(
                 key: ArrayLike,
                 p: ArrayLike = 0.5,
-                shape: tuple[int, ...] | list[int] | None = None,
+                shape: tuple[Any, ...] | list[Any] | None = None,
             ) -> ArrayLike:
                 if threefry_enabled():
                     # Trace JAX's own sampler so the key is honoured.
                     return orig(key, p, shape)
-                if shape is None:
-                    shape_param: tuple[int, ...] | None = None
-                else:
-                    shape_param = tuple(int(dim) for dim in shape)
-                return cls._PRIM.bind(key, jnp.asarray(p), shape=shape_param)
+                sizes = None if shape is None else normalized_shape(shape)
+                return cls._PRIM.bind(key, jnp.asarray(p), shape=sizes)
 
             return _patched
 

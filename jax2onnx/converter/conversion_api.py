@@ -51,6 +51,7 @@ from .ir_versions import raise_ir_version_for_dtypes
 from .ir_optimizations import optimize_graph
 from .runtime_types import use_supported_types
 from .int64_extrema import compare_int64_exactly
+from .random_seeds import seed_nested_random_operators
 from .unsupported_fusions import avoid_unsupported_fusions
 from .state_inputs import StateInputs
 from .function_scope import FunctionRegistry
@@ -454,6 +455,7 @@ def _build_and_finalize_ir_model(
     compare_int64_exactly(ir_model)
     avoid_unsupported_fusions(ir_model)
     separate_branch_outputs(ir_model)
+    seed_nested_random_operators(ir_model)
 
     try:
         _finalize_model_value_shapes(ir_model)

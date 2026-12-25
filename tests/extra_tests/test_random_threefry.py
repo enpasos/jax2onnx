@@ -352,7 +352,7 @@ def test_threefry_low_precision_uniform_below_opset_26(dtype: Any) -> None:
 def test_default_prng_mode_keeps_onnx_random_lowering() -> None:
     model = to_onnx(lambda k: jax.random.normal(_W(k), (3,)), [_KEY_SPEC], opset=21)
     ops = {node.op_type for node in model.graph.node}
-    assert "RandomNormalLike" in ops
+    assert "RandomNormal" in ops
 
 
 def test_unknown_prng_mode_is_rejected() -> None:

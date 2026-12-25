@@ -25,17 +25,8 @@ _ALLOWED_SKIP_CASES: set[tuple[str, str, str]] = {
         "TransformerDecoderWithSequential",
         "tiny_decoder_with_sequential_and_full_dynamic_shapes",
     ),
-    ("primitives.nn", "truncated_normal", "initializer"),
-    (
-        "primitives.nn",
-        "truncated_normal",
-        "random_truncated_normal_positional",
-    ),
-    (
-        "primitives.nn",
-        "truncated_normal",
-        "flax_dense_like_init",
-    ),
+    # The random operators of ONNX do not follow the JAX key.
+    ("primitives.nn", "truncated_normal", "random_truncated_normal_onnx"),
     (
         "primitives.random",
         "random_bits",

@@ -25,6 +25,11 @@ from jax2onnx._compat.jax import prng_impl
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import DimInput, _stamp_type_and_shape
 from jax2onnx.plugins._utils import cast_value_to_dtype
+from jax2onnx.plugins.jax.lax._index_utils import (
+    _builder_op,
+    _const_i64,
+    _lower_i64_vector,
+)
 
 _U32: Final[ir.DataType] = ir.DataType.UINT32
 _ROTATIONS: Final[tuple[tuple[int, int, int, int], ...]] = (
@@ -74,16 +79,11 @@ def _require_opset(ctx: LoweringContextProtocol) -> None:
         )
 
 
-def static_shape(shape: Sequence[Any], what: str) -> tuple[int, ...]:
-    dims: list[int] = []
-    for dim in shape:
-        if not isinstance(dim, (int, np.integer)):
-            raise NotImplementedError(
-                f"{what} with prng_mode='threefry' requires static shapes; "
-                f"got {tuple(shape)}"
-            )
-        dims.append(int(dim))
-    return tuple(dims)
+def normalized_shape(shape: Sequence[Any]) -> Shape:
+    """Return ``shape`` with every static dimension as a Python integer."""
+    return tuple(
+        int(dim) if isinstance(dim, (int, np.integer)) else dim for dim in shape
+    )
 
 
 def _typed(value: ir.Value, dtype: ir.DataType, shape: Shape) -> ir.Value:
@@ -93,8 +93,15 @@ def _typed(value: ir.Value, dtype: ir.DataType, shape: Shape) -> ir.Value:
 
 
 def _broadcast(a: Shape, b: Shape) -> Shape:
-    broadcast: Shape = tuple(np.broadcast_shapes(cast(Any, a), cast(Any, b)))
-    return broadcast
+    rank = max(len(a), len(b))
+    dims: list[DimInput] = []
+    for left, right in zip(
+        (1,) * (rank - len(a)) + a, (1,) * (rank - len(b)) + b, strict=True
+    ):
+        if left != right and left != 1 and right != 1:
+            raise ValueError(f"Cannot broadcast the shapes {a} and {b}.")
+        dims.append(right if left == 1 else left)
+    return tuple(dims)
 
 
 def const_u32(ctx: LoweringContextProtocol, array: Any, name_hint: str) -> ir.Value:
@@ -160,9 +167,12 @@ def expand_trailing(
     return _typed(out, _U32, new_shape), new_shape
 
 
-def counter(ctx: LoweringContextProtocol, shape: tuple[int, ...]) -> ir.Value:
+def counter(ctx: LoweringContextProtocol, shape: Shape) -> ir.Value:
     """Row-major element index of ``shape`` as ``uint32``: the low counter word."""
-    size = math.prod(shape)
+    static = tuple(dim for dim in shape if isinstance(dim, int))
+    if len(static) != len(shape):
+        return _symbolic_counter(ctx, shape)
+    size = math.prod(static)
     if size > 2**32:
         raise NotImplementedError(
             f"jax.random draws are limited to 2**32 elements; got shape {shape}"
@@ -170,7 +180,7 @@ def counter(ctx: LoweringContextProtocol, shape: tuple[int, ...]) -> ir.Value:
     if size <= _COUNTER_TABLE_LIMIT:
         table: np.ndarray[Any, np.dtype[np.uint32]] = np.arange(
             size, dtype=np.uint32
-        ).reshape(shape)
+        ).reshape(static)
         return const_u32(ctx, table, "threefry_count")
 
     def scalar_i64(value: int, name_hint: str) -> ir.Value:
@@ -202,6 +212,43 @@ def counter(ctx: LoweringContextProtocol, shape: tuple[int, ...]) -> ir.Value:
         ctx.builder.Reshape(flat, target, _outputs=[ctx.fresh_name("threefry_count")]),
     )
     return _typed(out, _U32, shape)
+
+
+def _symbolic_counter(ctx: LoweringContextProtocol, shape: Shape) -> ir.Value:
+    """Count the elements of a shape that is only known when the model runs."""
+
+    def scalar(value: int) -> ir.Value:
+        return _const_i64(ctx, np.asarray(value, dtype=np.int64), "threefry_count_arg")
+
+    dims = _lower_i64_vector(ctx, shape, "threefry_count_shape")
+    size = _builder_op(
+        ctx,
+        "ReduceProd",
+        [dims],
+        name_hint="threefry_count_size",
+        dtype=ir.DataType.INT64,
+        shape=(),
+        attributes={"keepdims": 0},
+    )
+    index = _builder_op(
+        ctx,
+        "Range",
+        [scalar(0), size, scalar(1)],
+        name_hint="threefry_count_i64",
+        dtype=ir.DataType.INT64,
+        shape=(None,),
+    )
+    flat = cast_value_to_dtype(ctx, index, _U32, name_hint="threefry_count_flat")
+    return _builder_op(
+        ctx,
+        "Reshape",
+        [flat, dims],
+        name_hint="threefry_count",
+        dtype=_U32,
+        shape=shape,
+        # A batch may be empty; by default Reshape reads 0 as "copy this size".
+        attributes={"allowzero": 1},
+    )
 
 
 def threefry2x32(
