@@ -18,8 +18,12 @@ from typing import (
 )
 from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass, replace
+from functools import partial
+import inspect
 import logging
 import os
+from types import BuiltinFunctionType, FunctionType, MethodType
+
 import jax
 from jax import export as jax_export
 import numpy as np
@@ -638,6 +642,18 @@ def _bind_jaxpr_outputs(
     _LayoutAdapter(ctx).bind_outputs(jpr, outputs_as_nchw=outputs_as_nchw)
 
 
+def _function_for_messages(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Return what JAX can name in its errors: a function, not an object.
+
+    JAX reads the name and the file of a function, also of one that a transformation
+    such as ``jax.jit`` wraps. For another object, that function is its ``__call__``.
+    """
+    functions = (FunctionType, MethodType, BuiltinFunctionType, partial)
+    if isinstance(fn, functions) or inspect.getattr_static(fn, "__wrapped__", None):
+        return fn
+    return cast(Callable[..., Any], getattr(fn, "__call__"))
+
+
 def _trace_to_jaxpr(
     *,
     fn: Callable[..., Any],
@@ -661,6 +677,9 @@ def _trace_to_jaxpr(
 
     def _wrapped(*xs: Any) -> Any:
         return fn(*xs, **frozen_params)
+
+    # JAX then names the function of the user, not this one, in its errors.
+    setattr(_wrapped, "__wrapped__", _function_for_messages(fn))
 
     with _activate_plugin_worlds():
         closed = jax.make_jaxpr(_wrapped)(*sds_list)

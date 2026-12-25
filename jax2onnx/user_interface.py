@@ -118,6 +118,16 @@ OnnxFunctionTarget = Union[Callable[..., Any], type[Any]]
 OnnxFunctionDecorator = Callable[[OnnxFunctionTarget], OnnxFunctionTarget]
 
 
+def _normalize_opset(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+        raise TypeError(
+            f"opset must be an integer, for example 23. Received {value!r}."
+        )
+    if value < 1:
+        raise ValueError(f"opset must be at least 1. Received {value}.")
+    return int(value)
+
+
 def _normalize_return_mode(value: str) -> ReturnMode:
     mode = value.lower().strip()
     if mode not in _VALID_RETURN_MODES:
@@ -656,6 +666,7 @@ def to_onnx(
     normalized_export_mode = _normalize_export_mode(export_mode)
     normalized_normalization_mode = _normalize_normalization_mode(normalization_mode)
     normalized_prng_mode = normalize_prng_mode(prng_mode)
+    target_opset = _normalize_opset(opset)
 
     file_path: Optional[str] = None
     if normalized_mode == "file":
@@ -746,7 +757,7 @@ def to_onnx(
             inputs=export_inputs,
             input_params=param_map,
             model_name=model_name,
-            opset=opset,
+            opset=target_opset,
             record_primitive_calls_file=record_primitive_calls_file,
             protective_clone=(normalized_mode == "ir"),
             inputs_as_nchw=inputs_as_nchw,
