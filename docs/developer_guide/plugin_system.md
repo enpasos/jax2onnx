@@ -350,6 +350,10 @@ become a constant.
 
 ### Primitives Owned by Another Library
 
+A primitive without a plugin is exported through its `def_impl`, if this function consists
+of JAX operations (`plugins/jax/core/_own_implementation.py`). Write a plugin only if the
+model needs other operators.
+
 A library can define its own JAX primitive, including abstract evaluation and
 batching, and leave only the ONNX lowering to jax2onnx. Register such a plugin
 under the primitive's name. It needs no binding specs and no tracing-time patch,
@@ -576,7 +580,7 @@ Before adding or changing a plugin:
 
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
-| `No plugins registered for primitive ...` | Plugin module was not imported, wrong `jaxpr_primitive`, or binding did not emit the intended primitive. | Check plugin import path, registry key, and `binding_specs()`. |
+| `No plugins registered for primitive ...` | Plugin module was not imported, wrong `jaxpr_primitive`, or binding did not emit the intended primitive. The primitive also has no `def_impl` that JAX can trace. | Check plugin import path, registry key, and `binding_specs()`. The cause of the error shows why `def_impl` was not used. |
 | JAX tracing recurses or hangs | `abstract_eval` or a patch wrapper calls the patched public function again. | Call a `lax.*` helper, the stored original implementation, or pure shape logic. |
 | `unbound input` before lowering | A nested body/function input was not mapped, or a literal/const was not bound. | Fix body input wiring or use `require_value_for_var` to expose the missing var. |
 | `did not bind output` | Lowering forgot to bind or return a produced value. | Bind every non-drop outvar or return the exact `ir.Value` sequence. |

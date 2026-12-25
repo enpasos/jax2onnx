@@ -7,13 +7,24 @@ primarily intended to produce ONNX inference artifacts.
 
 ## Unsupported Primitives
 
-`jax2onnx` lowers traced JAXPR primitives through registered plugins.
+`jax2onnx` lowers traced JAXPR primitives through registered plugins. If a primitive has
+no plugin, but JAX computes it with other operations, the model contains those operations.
+Examples are `jax.lax.composite`, functions with `jax.custom_batching.custom_vmap`, and the
+primitives of libraries such as Lineax, Optimistix and Diffrax.
 
-If a traced callable uses a primitive without a registered lowering, conversion
-fails with an explicit error. In many cases, support can be added through the
-plugin system.
+For any other primitive, the conversion fails with an explicit error. In many cases,
+support can be added through the plugin system. See
+[Plugin System](../developer_guide/plugin_system.md) for extension details.
 
-See [Plugin System](../developer_guide/plugin_system.md) for extension details.
+### Calls of Python code
+
+An ONNX model cannot call Python code:
+
+- `jax.debug.print` and `jax.debug.callback` are left out, with a warning. The results do
+  not depend on them.
+- `jax.pure_callback` and `jax.experimental.io_callback` raise `NotImplementedError`.
+- `eqx.error_if` uses such a call to raise its error. To export the model without these
+  checks, set the environment variable `EQX_ON_ERROR=off` before you import Equinox.
 
 ## Dynamic Shapes
 
@@ -492,7 +503,8 @@ them are:
 * `jnp.linalg.eigh`, `svd`, `qr` and `pinv`
 * `jnp.max`, `jnp.min` and `jax.nn.softmax`
 * `jnp.arcsin`, `arccos`, `arctan` and their hyperbolic counterparts
-* `x.at[...].multiply(...)`
+* `x.at[i].multiply(y)` with an array of positions `i`, unless you pass
+  `unique_indices=True`
 
 `jnp.linalg.eigvals` and `jnp.roots` export for matrices up to 2 × 2, or
 polynomials up to degree 2. The order of the values can differ from JAX.

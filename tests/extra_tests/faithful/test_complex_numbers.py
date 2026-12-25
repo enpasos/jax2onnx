@@ -52,6 +52,15 @@ _UNARY: dict[str, Callable[[jax.Array], Any]] = {
     "indices": lambda z: z[jnp.array([0, 2]), jnp.array([1, 3])],
     "take_along_axis": lambda z: jnp.take_along_axis(z, jnp.array([[1], [0], [9]]), 1),
     "set": lambda z: z.at[1].set(1j).at[0, 0].add(1 + 1j),
+    "multiply": lambda z: z.at[1].multiply(2 - 1j).at[:, 1:-1].multiply(1j),
+    "multiply outside": lambda z: z.at[0, 9].multiply(2j).at[-1, -1].multiply(z[0, 0]),
+    "multiply columns": lambda z: z.at[:, jnp.array([2, 0, 7])].multiply(
+        z[:, :3], unique_indices=True
+    ),
+    "multiply in vmap": lambda z: jax.vmap(lambda row, i: row.at[i].multiply(2j))(
+        z, jnp.array([1, 0, 9])
+    ),
+    "divide": lambda z: z.at[2, 1].divide(1 + 1j),
     "dynamic_update_slice": lambda z: lax.dynamic_update_slice(z, z[:1, :2], (1, 1)),
     "matmul": lambda z: z @ z.conj().T,
     "einsum": lambda z: jnp.einsum("ij,ij->i", z, z.conj()),
@@ -109,6 +118,27 @@ def test_fourier_transforms_match_jax(name: str, length: int) -> None:
         assert_matches_jax(transform, values, rtol=1e-13, atol=1e-13)
     single = np.float32 if name.startswith("rfft") else np.complex64
     assert_matches_jax(transform, values.astype(single), rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("average", ["mean", "median"])
+def test_spectral_densities_match_jax(average: str) -> None:
+    x = _array(2, 32).real
+
+    def densities(x: jax.Array) -> list[jax.Array]:
+        options = {"nperseg": 8, "average": average}
+        _, power = jax.scipy.signal.welch(x, **options)
+        _, cross = jax.scipy.signal.csd(x, x[::-1], **options)
+        return [power, cross.real, cross.imag]
+
+    assert_matches_jax(densities, x, rtol=1e-4, atol=1e-6)
+
+
+def test_products_at_positions_that_can_occur_twice_are_refused() -> None:
+    def scaled(z: jax.Array, positions: jax.Array) -> jax.Array:
+        return z.at[positions].multiply(1j)
+
+    with pytest.raises(NotImplementedError, match="unique_indices=True"):
+        to_onnx(scaled, [_array(3, 4), np.array([0, 0], np.int32)])
 
 
 def test_real_arrays_with_two_columns_are_not_pairs() -> None:

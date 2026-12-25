@@ -251,6 +251,14 @@ def _triangularize(x: jax.Array) -> tuple[jax.Array, jax.Array]:
     return a, jnp.moveaxis(taus, 0, -1)
 
 
+def geqrf(x: jax.Array) -> tuple[jax.Array, jax.Array]:
+    """The factors of ``x`` as LAPACK stores them, with ``Q`` as reflections."""
+    _require_size(x)
+    if not min(x.shape[-2:]):
+        return x, jnp.zeros((*x.shape[:-2], 0), x.dtype)
+    return _triangularize(x)
+
+
 def hessenberg(x: jax.Array) -> tuple[jax.Array, jax.Array]:
     """Clear ``x`` below its second diagonal with reflections, like ``gehrd``."""
     _require_size(x)
