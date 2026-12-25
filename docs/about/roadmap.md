@@ -204,6 +204,29 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 * **`lax.bitcast_convert_type` from floats to integers works at every opset.** It
   needed opset 26. `jnp.modf` and the derivative of `lax.erf` use it.
 
+#### Random numbers
+
+* **Samples have the right distribution by default.** The default mode ignores the key.
+  Before, it also returned wrong samples, without an error:
+    * `jax.random.categorical` with the probabilities 2, 8, 20 and 70 % drew the classes
+      with 19, 20, 23 and 37 %.
+    * `randint(key, shape, 0, 2)` returned only zeros, and `choice` almost always one of
+      the first entries. The low bits of all random integers were zero.
+    * Two calls of `normal`, `bernoulli` or `categorical` with different keys returned the
+      same numbers.
+    * `jax.vmap` over many keys returned one sample for all of them.
+* **More distributions follow the key.** With `prng_mode="threefry"`, `gamma`,
+  `loggamma`, `beta`, `dirichlet`, `t` and `poisson` of `jax.random` export, and so do
+  float64 samples of `normal`. The shape of a draw can contain symbolic dimensions.
+* **`jax.random.fold_in` gives a new key in both modes.** By default, it returned the key
+  unchanged, so all keys that a program derives from one key were equal.
+* **`jax.random.truncated_normal` draws numbers.** By default, the model contained zeros
+  instead. `lax.rng_bit_generator` returned zeros, too.
+* **`jax.random.bernoulli` does not depend on the runtime.** ONNX Runtime returns the
+  opposite of what the text of the ONNX operator `Bernoulli` says. The export balanced
+  this, so a runtime that follows the text returned the opposite result. The model now
+  compares a uniform number with the probability, as JAX does.
+
 #### Reading and writing parts of arrays
 
 * **`lax.dynamic_slice` keeps the window inside the array.** A start outside the array

@@ -12,6 +12,8 @@ from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins.jax.random._onnx_random import uniform_numbers
+from jax2onnx.plugins.jax.random._threefry import normalized_shape
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -43,7 +45,7 @@ from jax2onnx.plugins.plugin_system import (
             ],
             "skip_numeric_validation": True,
             "post_check_onnx_graph": EG(
-                ["Sub", "RandomUniform -> Mul -> Add"],
+                ["Sub", "RandomUniform:3x3 -> Slice:2x3 -> Mul:2x3 -> Add:2x3"],
                 no_unused_inputs=True,
             ),
             "run_only_f32_variant": True,
@@ -56,39 +58,14 @@ class RngUniformPlugin(PrimitiveLeafPlugin):
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
         lo_var, hi_var = eqn.invars
         out_var = eqn.outvars[0]
-        params = dict(getattr(eqn, "params", {}) or {})
 
         lo_val = ctx.get_value_for_var(lo_var, name_hint=ctx.fresh_name("rng_lo"))
         hi_val = ctx.get_value_for_var(hi_var, name_hint=ctx.fresh_name("rng_hi"))
         out_spec = ctx.get_value_for_var(out_var, name_hint=ctx.fresh_name("rng_out"))
 
-        out_shape = tuple(
-            int(d)
-            for d in (params.get("shape", getattr(out_var.aval, "shape", ())) or ())
-        )
-        if any(d < 0 for d in out_shape):
-            raise NotImplementedError(
-                "rng_uniform requires static non-negative output shape"
-            )
-
-        out_dtype: np.dtype[Any] = np.dtype(out_var.aval.dtype)
-        out_dtype_enum = numpy_dtype_to_ir(out_dtype)
-        if out_dtype_enum is None:
-            raise TypeError(f"Unsupported rng_uniform output dtype '{out_dtype}'")
-
-        unit_uniform = cast(
-            ir.Value,
-            ctx.builder.RandomUniform(
-                shape=out_shape,
-                dtype=int(out_dtype_enum.value),
-                low=0.0,
-                high=1.0,
-                _outputs=[ctx.fresh_name("rng_unit")],
-            ),
-        )
-        unit_uniform.type = ir.TensorType(out_dtype_enum)
-        _stamp_type_and_shape(unit_uniform, out_shape)
-        _ensure_value_metadata(ctx, unit_uniform)
+        out_shape = normalized_shape(out_var.aval.shape)
+        out_dtype_enum = numpy_dtype_to_ir(np.dtype(out_var.aval.dtype))
+        unit_uniform = uniform_numbers(ctx, out_shape, out_dtype_enum)
 
         span = cast(
             ir.Value,

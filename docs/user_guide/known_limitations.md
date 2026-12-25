@@ -155,12 +155,9 @@ for how that exports below opset 26.
 
 ### Key-faithful random numbers
 
-In the default `prng_mode="onnx"`, ONNX random operators ignore the key and
-can return different samples on successive calls. `fold_in` passes the key
-through unchanged and `truncated_normal` exports as zeros. The `split`
-operation itself uses Threefry in both modes. In this mode, `jax.vmap` over
-`normal`, `bernoulli` or `categorical` raises `NotImplementedError`; use
-`prng_mode="threefry"` for that.
+In the default `prng_mode="onnx"`, the samples have the distribution of JAX, but
+they do not depend on the key. A model returns different samples on successive
+calls, also for the same key. `split`, `fold_in` and `key` use Threefry in both modes.
 
 In both modes, typed keys travel through the model as their `uint32` key
 data. A function can index or unpack the keys from `split`, use typed keys
@@ -172,27 +169,32 @@ With [`prng_mode="threefry"`](api.md#random-numbers), the model computes
 JAX's Threefry-2x32 generator from the key using integer operators. The
 results of `jax.random.bits`, `split`, `fold_in` and `key` match JAX bit for
 bit. Pass a single key as a `uint32` input of shape `(2,)`. The traced
-function can also `vmap` over keys or seeds. Each Threefry evaluation adds
-about 120 nodes. Large draws generate counters with `Range` to avoid storing
-a table in the model.
+function can also `vmap` over keys or seeds, and the shape of a draw may contain
+symbolic dimensions. Each Threefry evaluation adds about 120 nodes. Large draws and
+symbolic shapes generate counters with `Range` to avoid storing a table in the
+model.
 
 * Use `jax_threefry_partitionable=True`, the JAX default.
 * Use keys from JAX's default `threefry2x32` generator. A key from another
   generator, such as `rbg` or `unsafe_rbg`, raises `NotImplementedError`.
 * `BitwiseXor` and `BitwiseOr` need opset 18. Below opset 18 the export raises
   `NotImplementedError` and names the required opset.
-* `jax.random.split` uses the Threefry lowering in every mode, so the three
-  limits above also apply to it in the default mode.
+* `split`, `fold_in` and `key` use Threefry in every mode, so the three limits above
+  also apply to them in the default mode.
 * Samplers that build floats from random bits, such as `uniform`, `normal`,
   `truncated_normal`, `bernoulli` and `categorical`, work from opset 18. They
   give the same samples at every opset: below opset 26 the float is assembled
   from its bits without `BitCast` (see
   [Bit Reinterpretation](#bit-reinterpretation-below-opset-26)). Scaling a uniform sample to a different interval and
   evaluating `erf_inv` for normal samples can introduce rounding differences.
+* Samplers that reject and repeat, such as `gamma`, `beta` and `poisson`, export as
+  ONNX `Loop` nodes.
+* `multivariate_normal(method="eigh")` can return other samples of the same
+  distribution, because the [sign of an eigenvector](#linear-algebra) is arbitrary.
+  The default method, `"cholesky"`, returns the samples of JAX.
 * CPU ONNX Runtime 1.32.0 lacks bfloat16 arithmetic kernels, so it cannot load a
   model that draws bfloat16 samples.
   See also the [kernel gaps for `randint` on older runtimes](../about/dependencies.md#onnx-runtime-kernel-gaps).
-* Shapes passed to the samplers must be static.
 
 ### FP16 State before ONNX Runtime 1.30
 

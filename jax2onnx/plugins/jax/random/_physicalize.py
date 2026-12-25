@@ -17,6 +17,8 @@ data:
   such as ``shard_map``, wrap their key operands locally and unwrap key
   results. Their bodies keep typed keys; a ``shard_map`` body can use mesh
   axes and cannot be re-traced on its own;
+* ``random_gamma`` and ``random_poisson`` are replaced by the operations that
+  JAX samples with;
 * other first-order operations on keys run once per key word and stack the
   results along a trailing axis, two words for ``threefry2x32`` keys and four
   for ``rbg`` keys;
@@ -26,6 +28,7 @@ data:
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any, Callable, Final, Sequence
 
 import jax
@@ -37,6 +40,7 @@ from jax2onnx._compat.jax import (
     Literal,
     bind_eqn_primitive,
     prng_impl,
+    random_sampler,
 )
 from jax2onnx.plugins.plugin_system import ONNX_FUNCTION_PRIMITIVE_PREFIX
 
@@ -151,6 +155,17 @@ def _bind(eqn: Any, args: Sequence[Any], params: dict[str, Any]) -> list[Any]:
     return list(out) if eqn.primitive.multiple_results else [out]
 
 
+def _sampler_body(eqn: Any) -> ClosedJaxpr | None:
+    """The operations of a sampling primitive that JAX expands when it compiles."""
+    sampler = random_sampler(eqn.primitive.name)
+    if sampler is None:
+        return None
+    params = {k: v for k, v in eqn.params.items() if k != "out_sharding"}
+    specs = [jax.ShapeDtypeStruct(v.aval.shape, v.aval.dtype) for v in eqn.invars]
+    body: ClosedJaxpr = jax.make_jaxpr(partial(sampler, **params))(*specs)
+    return body
+
+
 def _physicalize_param(value: Any) -> Any:
     if isinstance(value, ClosedJaxpr):
         return physicalize_closed_jaxpr(value)
@@ -206,6 +221,8 @@ def _eval(jaxpr: Jaxpr, consts: Sequence[Any], args: Sequence[Any]) -> list[Any]
 
         if name in _PASSTHROUGH_PRIMITIVES:
             outs = ins
+        elif (body := _sampler_body(eqn)) is not None:
+            outs = _eval(body.jaxpr, body.consts, ins)
         elif _wraps_keys_locally(name, eqn.params):
             wrapped = [
                 jax.random.wrap_key_data(x, impl=prng_impl(v.aval.dtype)) if k else x

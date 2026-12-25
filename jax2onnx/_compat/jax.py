@@ -231,6 +231,28 @@ def lax_special_function(name: str) -> Callable[..., jax.Array] | None:
     return cast(Callable[..., jax.Array], implementation)
 
 
+def random_sampler(name: str) -> Callable[..., jax.Array] | None:
+    """Return the JAX operations behind a sampling primitive such as ``random_gamma``.
+
+    The result takes the typed keys and the parameters of the primitive. It is
+    None if ``name`` is not a primitive that JAX samples with a Python function.
+    """
+    if name not in ("random_gamma", "random_poisson"):
+        return None
+    from jax._src import random
+
+    # JAX 0.10 turned the module into a package.
+    module = random.core if hasattr(random, "__path__") else random
+    distribution = name.removeprefix("random")
+    implementation = getattr(module, f"{distribution}_impl_local", None) or getattr(
+        module, f"{distribution}_impl"
+    )
+    if name == "random_gamma":
+        # Sample all elements in one loop, as compiled code does.
+        implementation = partial(implementation, use_vmap=True)
+    return cast(Callable[..., jax.Array], implementation)
+
+
 def as_weakly_typed(value: Any) -> Any:
     """Return the array ``value`` with a dtype that yields to other dtypes."""
     primitive = jax_primitives.convert_element_type_p
@@ -412,6 +434,7 @@ __all__ = [
     "preserve_precision_globals",
     "prng_impl",
     "promised_indices_can_be_invalid",
+    "random_sampler",
     "scan_arity",
     "trace_decomposition",
 ]
