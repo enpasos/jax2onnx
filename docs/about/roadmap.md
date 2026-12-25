@@ -173,8 +173,8 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 * **Layers calculate in the type that Flax or Equinox choose.** If the parameters of a
   layer have another type than its input, or if the layer has a `dtype`, some layers
   calculated in the type of the input and returned it. This affected `nnx.Embed`,
-  `nnx.Einsum`, `LayerNorm`, `linen.DenseGeneral`, and `Linear` and `MultiheadAttention` in
-  Equinox.
+  `nnx.Einsum`, `nnx.PReLU`, `LayerNorm`, `linen.DenseGeneral`, and `Linear`,
+  `MultiheadAttention` and `PReLU` in Equinox.
 * **Normalization layers use their axes.** `nnx.RMSNorm` ignored `reduction_axes`. The export
   of `nnx.LayerNorm` and `nnx.BatchNorm` failed if they normalize over other axes than the
   last one.

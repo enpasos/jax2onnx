@@ -434,7 +434,7 @@ class RMSNormPlugin(PrimitiveLeafPlugin):
             if getattr(self, "use_scale", True):
                 scale_field = getattr(self, "scale", None)
                 if scale_field is not None:
-                    scale_param = scale_field.value
+                    scale_param = scale_field.get_value()
             promote_dtype = getattr(self, "promote_dtype", None)
             if promote_dtype is not nnx_dtypes.promote_dtype:
                 # Custom promotion hooks may alter values as well as dtypes.

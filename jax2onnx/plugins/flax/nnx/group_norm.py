@@ -307,9 +307,11 @@ class GroupNormPlugin(GroupNormLowering):
                 raise ValueError("GroupNorm requires a known channel dimension")
 
             scale_param = (
-                self.scale.value if getattr(self, "use_scale", False) else None
+                self.scale.get_value() if getattr(self, "use_scale", False) else None
             )
-            bias_param = self.bias.value if getattr(self, "use_bias", False) else None
+            bias_param = (
+                self.bias.get_value() if getattr(self, "use_bias", False) else None
+            )
             promote_dtype = getattr(self, "promote_dtype", None)
             if promote_dtype is not nnx_dtypes.promote_dtype:
                 # Custom promotion hooks can change values as well as dtypes;

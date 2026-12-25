@@ -144,7 +144,7 @@ class RMSNorm(nnx.Module):
         rms = jnp.mean(t**2, axis=-1, keepdims=True)
         inv = lax.rsqrt(rms + self.eps)
         t = t * inv
-        return (t * self.scale.value.astype(jnp.float32)).astype(original_dtype)
+        return (t * self.scale[...].astype(jnp.float32)).astype(original_dtype)
 
 
 _TEST_CONFIG: Final[GPTOSSConfig] = GPTOSSConfig(hidden_size=64)
@@ -396,7 +396,7 @@ class TokenEmbedding(nnx.Module):
 
     def __call__(self, tokens: jax.Array) -> jax.Array:
         token_ids = tokens.astype(jnp.int32)
-        return self.embedding.value[token_ids]
+        return self.embedding[...][token_ids]
 
 
 @onnx_function
@@ -468,7 +468,7 @@ class AttentionCore(nnx.Module):
             )
         q_mult = cfg.num_attention_heads // cfg.num_key_value_heads
 
-        qkv = _linear(x.astype(jnp.float32), self.qkv_kernel.value, self.qkv_bias.value)
+        qkv = _linear(x.astype(jnp.float32), self.qkv_kernel[...], self.qkv_bias[...])
 
         q_end = cfg.num_attention_heads * cfg.head_dim
         k_end = q_end + cfg.num_key_value_heads * cfg.head_dim
@@ -491,7 +491,7 @@ class AttentionCore(nnx.Module):
             q,
             k,
             v,
-            self.sinks.value.astype(x.dtype),
+            self.sinks[...].astype(x.dtype),
             sm_scale=sm_scale,
             sliding_window=cfg.sliding_window,
             kv_offset=0,
@@ -500,7 +500,7 @@ class AttentionCore(nnx.Module):
             mask=self.mask,
         )
 
-        projected = _linear(attn_out, self.out_kernel.value, self.out_bias.value)
+        projected = _linear(attn_out, self.out_kernel[...], self.out_bias[...])
         if capture_debug is not None:
             capture_debug["attn_projected"] = projected
         return projected
@@ -607,8 +607,8 @@ class MLPBlockCore(nnx.Module):
 
         gate_logits = _linear(
             normed,
-            self.gate_kernel.value.astype(jnp.float32),
-            self.gate_bias.value.astype(jnp.float32),
+            self.gate_kernel[...].astype(jnp.float32),
+            self.gate_bias[...].astype(jnp.float32),
         )
         if capture_debug is not None:
             capture_debug["mlp_gate_logits"] = gate_logits
@@ -631,10 +631,10 @@ class MLPBlockCore(nnx.Module):
                 }
             )
 
-        mlp1_weight = jnp.take(self.mlp1_weight.value, expert_indices, axis=0).astype(
+        mlp1_weight = jnp.take(self.mlp1_weight[...], expert_indices, axis=0).astype(
             jnp.float32
         )
-        mlp1_bias = jnp.take(self.mlp1_bias.value, expert_indices, axis=0).astype(
+        mlp1_bias = jnp.take(self.mlp1_bias[...], expert_indices, axis=0).astype(
             jnp.float32
         )
         prelinear_outputs = jnp.einsum(
@@ -650,10 +650,10 @@ class MLPBlockCore(nnx.Module):
             limit=self.swiglu_limit,
         )
 
-        mlp2_weight = jnp.take(self.mlp2_weight.value, expert_indices, axis=0).astype(
+        mlp2_weight = jnp.take(self.mlp2_weight[...], expert_indices, axis=0).astype(
             jnp.float32
         )
-        mlp2_bias = jnp.take(self.mlp2_bias.value, expert_indices, axis=0).astype(
+        mlp2_bias = jnp.take(self.mlp2_bias[...], expert_indices, axis=0).astype(
             jnp.float32
         )
         expert_outputs = jnp.einsum(
@@ -885,7 +885,7 @@ class Transformer(nnx.Module):
                 capture_hidden_states.append(x)
 
         x = self.norm(x)
-        logits = _linear(x, self.unembedding_kernel.value)
+        logits = _linear(x, self.unembedding_kernel[...])
         return logits
 
 
