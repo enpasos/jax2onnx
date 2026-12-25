@@ -160,60 +160,53 @@ UserInputSpec = Union[
 ]
 
 
+def _checked_size(size: Any) -> Any:
+    """Return a size of an input: an integer, a name or a symbolic size of JAX."""
+    if size is not None and not isinstance(size, (int, np.integer)):
+        return size
+    if size is None or size < 0:
+        error = TypeError if size is None else ValueError
+        raise error(
+            f"An input cannot have the size {size}. Use a name such as 'B' for an "
+            "axis of unknown size."
+        )
+    return int(size)
+
+
 def _normalize_shape_tuple(candidate: Sequence[Any]) -> ShapeTupleSpec:
     dims: list[ShapeDimSpec] = []
-    for dim in candidate:
-        if isinstance(dim, (int, np.integer)):
-            dims.append(int(dim))
-        elif isinstance(dim, str):
-            dims.append(dim)
-        else:
+    for dim in map(_checked_size, candidate):
+        if not isinstance(dim, (int, str)):
             raise TypeError(
                 "Shape tuples may only contain int or str entries; "
                 f"received {type(dim)}."
             )
+        dims.append(dim)
     return tuple(dims)
 
 
 def _normalize_input_specs(raw_inputs: Sequence[UserInputSpec]) -> List[InputSpec]:
     normalized: List[InputSpec] = []
     for item in raw_inputs:
-        if isinstance(item, jax.ShapeDtypeStruct):
-            dims = tuple(
-                int(dim) if isinstance(dim, np.integer) else dim
-                for dim in tuple(item.shape)
-            )
-            normalized.append(
-                jax.ShapeDtypeStruct(dims, item.dtype, weak_type=item.weak_type)
-            )
-            continue
-        if isinstance(item, core.ShapedArray):
-            dims = tuple(
-                int(dim) if isinstance(dim, np.integer) else dim for dim in item.shape
-            )
-            normalized.append(
-                jax.ShapeDtypeStruct(dims, item.dtype, weak_type=item.weak_type)
-            )
-            continue
-        if isinstance(item, _SupportsShapeAndDtype):
-            dims = tuple(
-                int(dim) if isinstance(dim, np.integer) else dim
-                for dim in tuple(item.shape)
-            )
+        if isinstance(
+            item, (jax.ShapeDtypeStruct, core.ShapedArray, _SupportsShapeAndDtype)
+        ):
             normalized.append(
                 jax.ShapeDtypeStruct(
-                    dims, item.dtype, weak_type=bool(getattr(item, "weak_type", False))
+                    tuple(map(_checked_size, item.shape)),
+                    item.dtype,
+                    weak_type=bool(getattr(item, "weak_type", False)),
                 )
             )
-            continue
-        if isinstance(item, (list, tuple)):
+        elif isinstance(item, (list, tuple)):
             normalized.append(_normalize_shape_tuple(item))
-            continue
-        raise TypeError(
-            "Invalid 'inputs' entry. Expected a jax.ShapeDtypeStruct, "
-            "jax.core.ShapedArray, array-like object, or shape tuple/list. "
-            f"Received {type(item)}."
-        )
+        else:
+            raise TypeError(
+                "Invalid 'inputs' entry. Expected a jax.ShapeDtypeStruct, "
+                "jax.core.ShapedArray, array-like object, or shape tuple/list. "
+                f"Received {type(item)}. 'inputs' has one entry for each argument, "
+                "for example [('B', 3)]."
+            )
     return normalized
 
 

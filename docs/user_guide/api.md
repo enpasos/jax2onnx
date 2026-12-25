@@ -21,7 +21,8 @@ model_path = to_onnx(
 )
 ```
 
-Use string dimensions such as `"B"` when you want symbolic dynamic axes.
+Use string dimensions such as `"B"` when you want symbolic dynamic axes. `None` and
+`-1` do not stand for an unknown size here and are refused.
 
 For direct file export, set `return_mode="file"` and provide `output_path`.
 

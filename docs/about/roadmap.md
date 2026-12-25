@@ -70,6 +70,7 @@ case.
 | `x / jnp.linalg.norm(x, axis=1)` of a square matrix | 0.12.1 |
 | Two reshapes in a row, if the size of the batch is unknown | 0.10.1 |
 | Half of an unknown size, rounded up as in `-(-x.shape[0] // 2)` | 0.9.0 |
+| A size of `-1` in `inputs`, together with operations that use the size, such as `x.mean(0)` | 0.9.0 |
 | `jnp.floor_divide` of floats | 0.12.2 |
 | Integers: `1 % y`, powers and products that overflow, or `jnp.clip` with fractional bounds | 0.9.0 |
 | `nnx.RMSNorm` with `reduction_axes` | 0.9.0 |
@@ -407,6 +408,10 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   `x.ravel().reshape(4, -1)` returned an array of the shape `(B, 4)`, without an error. An
   optimization took the shapes `(B, 4)` and `(4, B)` for the same because one size of each is
   unknown. This affected the releases 0.10.1 to 0.21.0, but no arrays of known size.
+* **A size of `-1` is refused.** `to_onnx(f, [(-1, 3)])` took -1 for the real size. The
+  model divided `x.mean(0)` by -1 and returned an empty array for `x[::-1]`, without an
+  error. Use a name such as `"B"` for an axis of unknown size. This affected all releases
+  since 0.9.0.
 * **An output can be an input.** With `input_names` and `output_names`, a function that
   returns an input unchanged or an array twice failed to export, for example
   `lambda x: (x, x + 1)`. With `output_names` alone, the input got the name of the output.
