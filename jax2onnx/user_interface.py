@@ -50,6 +50,7 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 from contextlib import contextmanager
 from typing import (
@@ -100,6 +101,9 @@ from jax2onnx.plugins.jax.random._prng_mode import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# An export replaces functions in the whole process, so another one has to wait.
+_ONE_EXPORT = threading.RLock()
 
 ReturnMode = Literal["proto", "ir", "file"]
 _VALID_RETURN_MODES = {"proto", "ir", "file"}
@@ -732,6 +736,7 @@ def to_onnx(
             export_input_names = [*normalized_input_names, *state_inputs.names]
 
     with (
+        _ONE_EXPORT,
         preserve_precision_globals(),
         _explain_state_value_errors(state_inputs is not None),
         prng_mode_scope(normalized_prng_mode),

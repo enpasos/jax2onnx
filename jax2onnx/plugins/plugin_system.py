@@ -38,7 +38,7 @@ import onnx_ir as ir
 
 from jax2onnx.plugins._compile_time import (
     PLUGIN_JIT_CONTEXT,
-    computes_now,
+    is_outside_export,
     original_functions_at_compile_time,
 )
 from jax2onnx.plugins._optional_libraries import OPTIONAL_LIBRARIES, is_usable
@@ -817,7 +817,7 @@ class FunctionPlugin(PrimitivePlugin):
 
             @functools.wraps(original_call)
             def wrapped(*args: Any, **kwargs: Any) -> Any:
-                if computes_now((args, kwargs)):
+                if is_outside_export((args, kwargs)):
                     return original_call(*args, **kwargs)
                 expects_self = is_class or (params and params[0] == "self")
                 if expects_self:

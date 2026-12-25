@@ -200,6 +200,8 @@ Patch rules:
 - Results that JAX types weakly, such as `jnp.full((2,), 2.0)`, need no extra code.
   The patch wrapper compares such calls with the original function and restores the
   weak type. If the dtype differs, it traces the original function instead.
+- The wrapper runs only in the thread that exports a program. A call from another
+  thread reaches the original function.
 - Do not seed, allocate modules, or capture mutable state inside the patch
   wrapper.
 - `patch_info()` exists for older compatibility paths. Prefer
