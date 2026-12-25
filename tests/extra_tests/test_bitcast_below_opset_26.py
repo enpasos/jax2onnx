@@ -115,13 +115,17 @@ def test_float64_bit_patterns() -> None:
     _assert_same_bits(got, x.view(np.float64), np.uint64)
 
 
-def test_float_to_integer_below_opset_26_still_names_the_limit() -> None:
-    with pytest.raises(NotImplementedError, match="opset 26"):
-        to_onnx(
-            lambda v: jax.lax.bitcast_convert_type(v, jnp.int32),
-            [jax.ShapeDtypeStruct((3,), jnp.float32)],
-            opset=25,
-        )
+@pytest.mark.parametrize("opset", [18, 25])
+@pytest.mark.parametrize("target", [jnp.int32, jnp.uint32])
+def test_float32_to_integer(target: Any, opset: int) -> None:
+    # Every exponent and both signs, with the lowest and highest mantissa bits.
+    exponents = np.arange(256, dtype=np.uint32) << np.uint32(23)
+    mantissas = np.array([0, 1, 0x400000, 0x7FFFFF], dtype=np.uint32)
+    bits = (exponents[:, None] | mantissas).reshape(-1)
+    x = np.concatenate([bits, bits | np.uint32(1 << 31)]).view(np.float32)
+    x = x[~np.isnan(x)]
+    got = _run(lambda v: jax.lax.bitcast_convert_type(v, target), x, opset)
+    np.testing.assert_array_equal(got, x.view(got.dtype), strict=True)
 
 
 def test_width_change_below_opset_26_still_names_the_limit() -> None:
