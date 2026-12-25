@@ -102,3 +102,16 @@ def get_orig_impl(
     if orig is None:
         raise RuntimeError(f"Original implementation for jnp.{func_name} not captured")
     return orig
+
+
+def promote_for_matmul(*operands: Any) -> list[jax.Array]:
+    """Convert the operands of a matrix product to their common type.
+
+    ONNX ``MatMul`` and ``Einsum`` take neither booleans nor integers narrower
+    than 32 bits. JAX's own implementation reaches ``dot_general``, which
+    computes such a product in a wider type.
+    """
+    dtype = jnp.result_type(*operands)
+    if dtype == np.bool_ or (jnp.issubdtype(dtype, jnp.integer) and dtype.itemsize < 4):
+        raise NotImplementedError(f"No ONNX matrix product for {dtype}")
+    return [jnp.asarray(operand, dtype=dtype) for operand in operands]

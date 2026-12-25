@@ -5,23 +5,13 @@ from __future__ import annotations
 import itertools
 import math
 import string
-from typing import Any, Iterator, cast
+from typing import Any, Final, Iterator, cast
 
 import jax
-import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.plugins._complex_utils import (
-    COMPLEX_DTYPES,
-    cast_real_tensor,
-    coerce_dim_values,
-    ensure_packed_real_pair,
-    is_packed_complex_tensor,
-    pack_real_imag_pair,
-    split_packed_real_imag,
-)
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -134,6 +124,38 @@ def lower_batched_matmul(
     _stamp_type_and_shape(result, out_shape)
     _ensure_value_metadata(ctx, result)
     return result
+
+
+# The type of the operands and the type of the sum.
+_ALGORITHMS: Final[
+    dict[jax.lax.DotAlgorithmPreset, tuple[ir.DataType, ir.DataType]]
+] = {
+    jax.lax.DotAlgorithmPreset.F16_F16_F16: (
+        ir.DataType.FLOAT16,
+        ir.DataType.FLOAT16,
+    ),
+    jax.lax.DotAlgorithmPreset.F16_F16_F32: (ir.DataType.FLOAT16, ir.DataType.FLOAT),
+    jax.lax.DotAlgorithmPreset.BF16_BF16_F32: (
+        ir.DataType.BFLOAT16,
+        ir.DataType.FLOAT,
+    ),
+    jax.lax.DotAlgorithmPreset.F32_F32_F32: (ir.DataType.FLOAT, ir.DataType.FLOAT),
+    jax.lax.DotAlgorithmPreset.F64_F64_F64: (ir.DataType.DOUBLE, ir.DataType.DOUBLE),
+}
+
+
+def _requested_algorithm(precision: Any) -> tuple[ir.DataType, ir.DataType] | None:
+    """The types of the operands and of the sum if the program prescribes them."""
+    if (
+        not isinstance(precision, (jax.lax.DotAlgorithm, jax.lax.DotAlgorithmPreset))
+        or precision == jax.lax.DotAlgorithmPreset.DEFAULT
+    ):
+        return None
+    if precision not in _ALGORITHMS:
+        raise NotImplementedError(
+            f"dot_general precision {precision!r} is currently not implemented"
+        )
+    return _ALGORITHMS[precision]
 
 
 @register_native_primitive(
@@ -253,6 +275,17 @@ def lower_batched_matmul(
             "input_shapes": [(2, 2, 3, 4), (2, 2, 4, 5)],
             "post_check_onnx_graph": EG(
                 ["MatMul"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            # Not MatMul, see converter/unsupported_fusions.py.
+            "testcase": "dot_matrix_with_vector",
+            "callable": lambda x, y: (x @ y, y @ x[0], y @ y),
+            "input_shapes": [("B", 4, 4), (4,)],
+            "post_check_onnx_graph": EG(
+                ["Einsum:Bx4", "Einsum:4", "Einsum"],
+                must_absent=["MatMul"],
                 no_unused_inputs=True,
             ),
         },
@@ -415,30 +448,7 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         rhs_batch = tuple(rhs_batch)
 
         input_dtypes = (np.dtype(lhs_var.aval.dtype), np.dtype(rhs_var.aval.dtype))
-        algorithm_dtype = None
-        precision = params.get("precision")
-        if isinstance(precision, (jax.lax.DotAlgorithm, jax.lax.DotAlgorithmPreset)):
-            if precision == jax.lax.DotAlgorithmPreset.F32_F32_F32:
-                algorithm_dtype = ir.DataType.FLOAT
-            elif precision == jax.lax.DotAlgorithmPreset.F64_F64_F64:
-                algorithm_dtype = ir.DataType.DOUBLE
-            elif precision != jax.lax.DotAlgorithmPreset.DEFAULT:
-                raise NotImplementedError(
-                    f"dot_general precision {precision!r} is currently not implemented"
-                )
-            if algorithm_dtype is not None and (
-                any(
-                    dtype not in (np.dtype(np.float32), np.dtype(np.float64))
-                    for dtype in input_dtypes
-                )
-                or np.dtype(out_var.aval.dtype)
-                not in (np.dtype(np.float32), np.dtype(np.float64))
-            ):
-                raise NotImplementedError(
-                    f"dot_general precision {precision!r} for input dtypes "
-                    f"{input_dtypes!r} and output dtype {out_var.aval.dtype!r} "
-                    "is currently not implemented"
-                )
+        algorithm = _requested_algorithm(params.get("precision"))
 
         lhs_val = ctx.get_value_for_var(lhs_var, name_hint=ctx.fresh_name("dot_lhs"))
         rhs_val = ctx.get_value_for_var(rhs_var, name_hint=ctx.fresh_name("dot_rhs"))
@@ -448,22 +458,17 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         rhs_shape = tuple(getattr(rhs_var.aval, "shape", ()))
         out_shape = tuple(getattr(out_var.aval, "shape", ()))
 
-        if self._maybe_lower_complex(
-            ctx,
-            lhs_var,
-            rhs_var,
-            out_var,
-            lhs_val,
-            rhs_val,
-            out_spec,
-            lhs_shape,
-            rhs_shape,
-            out_shape,
-            lhs_contract,
-            rhs_contract,
-            lhs_batch,
-            rhs_batch,
-        ):
+        if any(lhs_shape[axis] == 0 for axis in lhs_contract):
+            zeros = self._empty_contraction(
+                ctx,
+                (lhs_val, lhs_shape, lhs_batch, lhs_contract),
+                (rhs_val, rhs_shape, rhs_batch, rhs_contract),
+                numpy_dtype_to_ir(out_var.aval.dtype),
+            )
+            zeros.name = out_spec.name
+            _stamp_type_and_shape(zeros, out_shape)
+            _ensure_value_metadata(ctx, zeros)
+            ctx.bind_value_for_var(out_var, zeros)
             return
 
         if all(
@@ -486,18 +491,25 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
             return
 
         result_dtype = numpy_dtype_to_ir(out_var.aval.dtype)
-        work_dtype = algorithm_dtype or result_dtype
-        if result_dtype.is_floating_point() and all(
-            jnp.issubdtype(dtype, np.floating) or dtype.name == "bfloat16"
-            for dtype in input_dtypes
-        ):
+        work_dtype = result_dtype
+        if algorithm is not None:
+            operand_dtype, work_dtype = algorithm
+            lhs_val = cast_value_to_dtype(
+                ctx, lhs_val, operand_dtype, name_hint="dot_lhs_rounded"
+            )
+            rhs_val = cast_value_to_dtype(
+                ctx, rhs_val, operand_dtype, name_hint="dot_rhs_rounded"
+            )
+        if result_dtype.is_floating_point():
+            # The operands can differ in type, for example float32 and int32.
             # With homogeneous operands, a narrower preferred result type does
             # not round the inputs before the contraction. An explicit algorithm
             # instead owns its operand and accumulation types.
             if (
-                algorithm_dtype is None
+                algorithm is None
                 and lhs_val.dtype == rhs_val.dtype
                 and lhs_val.dtype is not None
+                and lhs_val.dtype.is_floating_point()
                 and lhs_val.dtype.bitwidth > result_dtype.bitwidth
             ):
                 work_dtype = lhs_val.dtype
@@ -506,6 +518,18 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
             )
             rhs_val = cast_value_to_dtype(
                 ctx, rhs_val, work_dtype, name_hint="dot_rhs_accumulate"
+            )
+        elif not result_dtype.is_floating_point():
+            # MatMul takes integers from 32 bits. The wider product, reduced to
+            # the result type, wraps like JAX's narrow one; for booleans, a
+            # nonzero count of matches means true.
+            if result_dtype == ir.DataType.BOOL or result_dtype.bitwidth < 32:
+                work_dtype = ir.DataType.INT32
+            lhs_val = cast_value_to_dtype(
+                ctx, lhs_val, work_dtype, name_hint="dot_lhs_integer"
+            )
+            rhs_val = cast_value_to_dtype(
+                ctx, rhs_val, work_dtype, name_hint="dot_rhs_integer"
             )
 
         work_spec = out_spec
@@ -533,6 +557,21 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
             rhs_batch,
         )
         if result is None:
+            if work_dtype in (ir.DataType.UINT32, ir.DataType.UINT64):
+                # ONNX Runtime has no unsigned Einsum kernel. Signed 64-bit
+                # arithmetic has the same low bits.
+                work_dtype = ir.DataType.INT64
+                lhs_val = cast_value_to_dtype(
+                    ctx, lhs_val, work_dtype, name_hint="dot_lhs_integer"
+                )
+                rhs_val = cast_value_to_dtype(
+                    ctx, rhs_val, work_dtype, name_hint="dot_rhs_integer"
+                )
+                work_spec = ir.Value(
+                    name=ctx.fresh_name("dot_work"),
+                    type=ir.TensorType(work_dtype),
+                    shape=out_spec.shape,
+                )
             result = self._lower_via_einsum(
                 ctx,
                 lhs_var,
@@ -554,8 +593,34 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         )
         ctx.bind_value_for_var(out_var, result)
 
+    def _empty_contraction(
+        self,
+        ctx: LoweringContextProtocol,
+        lhs: tuple[ir.Value, tuple[Any, ...], tuple[int, ...], tuple[int, ...]],
+        rhs: tuple[ir.Value, tuple[Any, ...], tuple[int, ...], tuple[int, ...]],
+        dtype: ir.DataType,
+    ) -> ir.Value:
+        """The zeros of a contraction over an axis of size zero.
+
+        ``MatMulInteger`` can leave this result uninitialized in ONNX Runtime, and
+        ``Einsum`` can end the process. Each operand comes with its shape, its batch
+        axes and its contracted axes.
+        """
+        sizes: list[tuple[ir.Value, tuple[Any, ...], tuple[int, ...]]] = [
+            (lhs[0], lhs[1], (axis,)) for axis in lhs[2]
+        ]
+        for value, shape, batch, contract in (lhs, rhs):
+            for axis in range(len(shape)):
+                if axis not in batch and axis not in contract:
+                    sizes.append((value, shape, (axis,)))
+        shape_tensor, _ = self._shape_tensor(ctx, sizes, "dot_zero_shape")
+        zero = ir.AttrTensor("value", ir.tensor([0], dtype=dtype))
+        result = ctx.builder.op("ConstantOfShape", [shape_tensor], {"value": zero})
+        result.type = ir.TensorType(dtype)
+        return result
+
     @staticmethod
-    def _integer_shape_tensor(
+    def _shape_tensor(
         ctx: LoweringContextProtocol,
         groups: list[tuple[ir.Value, tuple[Any, ...], tuple[int, ...]]],
         name_hint: str,
@@ -649,28 +714,6 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         ]
         output_groups.extend((rhs, rhs_shape, (axis,)) for axis in rhs_free)
 
-        if any(
-            isinstance(lhs_shape[axis], (int, np.integer)) and int(lhs_shape[axis]) == 0
-            for axis in lhs_contract
-        ):
-            # ORT's CPU MatMulInteger kernel can leave K=0 outputs uninitialized.
-            # An empty contraction is the additive identity, including scalar
-            # results and outputs whose free dimensions are symbolic or empty.
-            shape_tensor, _ = self._integer_shape_tensor(
-                ctx, output_groups, "dot_integer_zero_shape"
-            )
-            result = ctx.builder.op(
-                "ConstantOfShape",
-                [shape_tensor],
-                {"value": ir.AttrTensor("value", ir.tensor(np.asarray([0], np.int32)))},
-            )
-            result.name = out_spec.name
-            result.type = ir.TensorType(ir.DataType.INT32)
-            _stamp_type_and_shape(result, out_shape)
-            _ensure_value_metadata(ctx, result)
-            ctx.bind_value_for_var(out_var, result)
-            return
-
         def reshape_integer(
             value: ir.Value, shape_tensor: ir.Value, shape: tuple[Any, ...]
         ) -> ir.Value:
@@ -716,7 +759,7 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
             # Keep the ordinary matrix case free of extra reshape nodes.
             if all(len(axes) == 1 for _, _, axes in groups):
                 return prepared, tuple(shape[axes[0]] for _, _, axes in groups)
-            shape_tensor, matrix_shape = self._integer_shape_tensor(ctx, groups, prefix)
+            shape_tensor, matrix_shape = self._shape_tensor(ctx, groups, prefix)
             prepared = reshape_integer(prepared, shape_tensor, matrix_shape)
             prepared.type = value.type
             _stamp_type_and_shape(prepared, matrix_shape)
@@ -837,7 +880,7 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         _ensure_value_metadata(ctx, result)
 
         if len(lhs_free) != 1 or len(rhs_free) != 1:
-            shape_tensor, _ = self._integer_shape_tensor(
+            shape_tensor, _ = self._shape_tensor(
                 ctx, output_groups, "dot_integer_output_shape"
             )
             result = reshape_integer(result, shape_tensor, out_shape)
@@ -846,192 +889,6 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         _stamp_type_and_shape(result, out_shape)
         _ensure_value_metadata(ctx, result)
         ctx.bind_value_for_var(out_var, result)
-
-    def _maybe_lower_complex(
-        self,
-        ctx: LoweringContextProtocol,
-        lhs_var: Any,
-        rhs_var: Any,
-        out_var: Any,
-        lhs_val: ir.Value,
-        rhs_val: ir.Value,
-        out_spec: ir.Value,
-        lhs_shape: tuple[Any, ...],
-        rhs_shape: tuple[Any, ...],
-        out_shape: tuple[Any, ...],
-        lhs_contract: tuple[int, ...],
-        rhs_contract: tuple[int, ...],
-        lhs_batch: tuple[int, ...],
-        rhs_batch: tuple[int, ...],
-    ) -> bool:
-        def _is_complex_var(var: Any) -> bool:
-            aval_dtype = getattr(getattr(var, "aval", None), "dtype", None)
-            if aval_dtype is None:
-                return False
-            try:
-                return np.issubdtype(np.dtype(aval_dtype), np.complexfloating)
-            except TypeError:
-                return False
-
-        complex_var_hint = (
-            _is_complex_var(out_var)
-            or _is_complex_var(lhs_var)
-            or _is_complex_var(rhs_var)
-        )
-        lhs_dtype = getattr(lhs_val, "dtype", None)
-        rhs_dtype = getattr(rhs_val, "dtype", None)
-        complex_dtype_hint = lhs_dtype in COMPLEX_DTYPES or rhs_dtype in COMPLEX_DTYPES
-        packed_hint = False
-        if complex_var_hint or complex_dtype_hint:
-            packed_hint = is_packed_complex_tensor(lhs_val) or is_packed_complex_tensor(
-                rhs_val
-            )
-        if not (complex_var_hint or complex_dtype_hint or packed_hint):
-            return False
-
-        lhs_packed, _ = ensure_packed_real_pair(ctx, lhs_val, name_hint="dot_lhs_pack")
-        rhs_packed, _ = ensure_packed_real_pair(ctx, rhs_val, name_hint="dot_rhs_pack")
-        # The complex result also carries a requested wider accumulation type.
-        # Its packed real/imag components must perform that wider computation.
-        target_dtype = {
-            np.dtype(np.complex64): ir.DataType.FLOAT,
-            np.dtype(np.complex128): ir.DataType.DOUBLE,
-        }[np.dtype(out_var.aval.dtype)]
-
-        lhs_ready = (
-            lhs_packed
-            if lhs_packed.dtype == target_dtype
-            else cast_real_tensor(
-                ctx, lhs_packed, target_dtype, name_hint="dot_lhs_cast"
-            )
-        )
-        rhs_ready = (
-            rhs_packed
-            if rhs_packed.dtype == target_dtype
-            else cast_real_tensor(
-                ctx, rhs_packed, target_dtype, name_hint="dot_rhs_cast"
-            )
-        )
-
-        lhs_real, lhs_imag = split_packed_real_imag(
-            ctx, lhs_ready, target_dtype, prefix="dot_lhs"
-        )
-        rhs_real, rhs_imag = split_packed_real_imag(
-            ctx, rhs_ready, target_dtype, prefix="dot_rhs"
-        )
-
-        target_batch_rank = max(len(lhs_batch), len(rhs_batch))
-
-        lhs_real_prepped, lhs_real_shape, lhs_batch_adj, lhs_contract_adj = (
-            self._prepare_operand_for_einsum(
-                ctx,
-                lhs_real,
-                lhs_shape,
-                lhs_batch,
-                lhs_contract,
-                target_batch_rank,
-                "dot_lhs_real_pad",
-            )
-        )
-        rhs_real_prepped, rhs_real_shape, rhs_batch_adj, rhs_contract_adj = (
-            self._prepare_operand_for_einsum(
-                ctx,
-                rhs_real,
-                rhs_shape,
-                rhs_batch,
-                rhs_contract,
-                target_batch_rank,
-                "dot_rhs_real_pad",
-            )
-        )
-        lhs_imag_prepped, _, _, _ = self._prepare_operand_for_einsum(
-            ctx,
-            lhs_imag,
-            lhs_shape,
-            lhs_batch,
-            lhs_contract,
-            target_batch_rank,
-            "dot_lhs_imag_pad",
-        )
-        rhs_imag_prepped, _, _, _ = self._prepare_operand_for_einsum(
-            ctx,
-            rhs_imag,
-            rhs_shape,
-            rhs_batch,
-            rhs_contract,
-            target_batch_rank,
-            "dot_rhs_imag_pad",
-        )
-
-        lhs_labels, rhs_labels, out_labels = self._compute_einsum_labels(
-            lhs_real_shape,
-            rhs_real_shape,
-            lhs_contract_adj,
-            rhs_contract_adj,
-            lhs_batch_adj,
-            rhs_batch_adj,
-        )
-        equation = f"{lhs_labels},{rhs_labels}->{out_labels}"
-        result_dims = coerce_dim_values(out_shape)
-
-        def _einsum(left: ir.Value, right: ir.Value, name: str) -> ir.Value:
-            value = cast(
-                ir.Value,
-                ctx.builder.Einsum(
-                    left,
-                    right,
-                    equation=equation,
-                    _outputs=[ctx.fresh_name(name)],
-                ),
-            )
-            value.type = ir.TensorType(target_dtype)
-            value.dtype = target_dtype
-            _stamp_type_and_shape(value, result_dims)
-            _ensure_value_metadata(ctx, value)
-            return value
-
-        ar_br = _einsum(lhs_real_prepped, rhs_real_prepped, "dot_ar_br")
-        ai_bi = _einsum(lhs_imag_prepped, rhs_imag_prepped, "dot_ai_bi")
-        ar_bi = _einsum(lhs_real_prepped, rhs_imag_prepped, "dot_ar_bi")
-        ai_br = _einsum(lhs_imag_prepped, rhs_real_prepped, "dot_ai_br")
-
-        real_part = ctx.builder.Sub(
-            ar_br,
-            ai_bi,
-            _outputs=[ctx.fresh_name("dot_real_part")],
-        )
-        real_part.type = ir.TensorType(target_dtype)
-        real_part.dtype = target_dtype
-        _stamp_type_and_shape(real_part, result_dims)
-        _ensure_value_metadata(ctx, real_part)
-
-        imag_part = ctx.builder.Add(
-            ar_bi,
-            ai_br,
-            _outputs=[ctx.fresh_name("dot_imag_part")],
-        )
-        imag_part.type = ir.TensorType(target_dtype)
-        imag_part.dtype = target_dtype
-        _stamp_type_and_shape(imag_part, result_dims)
-        _ensure_value_metadata(ctx, imag_part)
-
-        out_name = getattr(out_spec, "name", None) or ctx.fresh_name("dot_out")
-        packed = pack_real_imag_pair(
-            ctx,
-            real_part,
-            imag_part,
-            target_dtype,
-            name_hint="dot_output",
-            output_name=out_name,
-        )
-
-        out_spec.type = ir.TensorType(target_dtype)
-        out_spec.dtype = target_dtype
-        if getattr(packed, "shape", None) is not None:
-            out_spec.shape = packed.shape
-        _ensure_value_metadata(ctx, packed)
-        ctx.bind_value_for_var(out_var, packed)
-        return True
 
     def _try_lower_matmul(
         self,

@@ -37,35 +37,6 @@ def cast_value_to_dtype(
     return result
 
 
-def matrix_product(
-    ctx: LoweringContextProtocol, a: ir.Value, b: ir.Value, *, name: str
-) -> ir.Value:
-    """Multiply ``a`` and ``b`` like ``MatMul``.
-
-    A floating-point product with a vector is an ``Einsum``. ONNX Runtime combines a
-    ``Transpose`` and such a ``MatMul`` into an operator that ignores the
-    transposition (see "ONNX Runtime kernel gaps" in the dependency guide).
-    """
-    output = ir.Value(name=name)
-    if (
-        a.shape is None
-        or b.shape is None
-        or 1 not in (len(a.shape), len(b.shape))
-        or a.dtype is None
-        or not a.dtype.is_floating_point()
-    ):
-        product: ir.Value = ctx.builder.op("MatMul", [a, b], output=output)
-        return product
-    batch = "abcdefgh"[: max(len(a.shape), len(b.shape), 2) - 2]
-    rows = "i" if len(a.shape) > 1 else ""
-    columns = "k" if len(b.shape) > 1 else ""
-    left = f"{batch if rows else ''}{rows}j"
-    right = f"{batch if columns else ''}j{columns}"
-    equation = f"{left},{right}->{batch}{rows}{columns}"
-    product = ctx.builder.op("Einsum", [a, b], {"equation": equation}, output=output)
-    return product
-
-
 def cast_param_like(
     ctx: LoweringContextProtocol,
     param: ir.Value,
