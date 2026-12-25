@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import inspect
+import sys
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import partial
@@ -218,12 +219,15 @@ def lax_special_function(name: str) -> Callable[..., jax.Array] | None:
 
 
 def own_implementation(primitive: Primitive) -> Callable[..., Any] | None:
-    """The function that JAX runs for ``primitive``, or ``None`` if XLA compiles it."""
+    """The JAX operations that compute ``primitive``, or ``None`` if XLA compiles it."""
     from jax._src import dispatch
 
     implementation = vars(primitive).get("impl")
     if getattr(implementation, "func", None) is dispatch.apply_primitive:
-        return None
+        # JAX compiles a sparse primitive from a function next to it.
+        storage = primitive.name.partition("_")[0]
+        module = sys.modules.get(f"jax.experimental.sparse.{storage}")
+        implementation = getattr(module, f"_{primitive.name}_impl", None)
     return cast(Callable[..., Any] | None, implementation)
 
 

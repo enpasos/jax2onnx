@@ -9,8 +9,9 @@ primarily intended to produce ONNX inference artifacts.
 
 `jax2onnx` lowers traced JAXPR primitives through registered plugins. If a primitive has
 no plugin, but JAX computes it with other operations, the model contains those operations.
-Examples are `jax.lax.composite`, functions with `jax.custom_batching.custom_vmap`, and the
-primitives of libraries such as Lineax, Optimistix and Diffrax.
+Examples are `jax.lax.composite`, functions with `jax.custom_batching.custom_vmap`, the
+matrices of `jax.experimental.sparse`, and the primitives of libraries such as Lineax,
+Optimistix and Diffrax.
 
 For any other primitive, the conversion fails with an explicit error. In many cases,
 support can be added through the plugin system. See
