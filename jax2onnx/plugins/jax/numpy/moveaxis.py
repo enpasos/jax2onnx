@@ -99,6 +99,16 @@ def _moveaxis_permutation(
             "post_check_onnx_graph": EG(["Transpose:3x4x2"], no_unused_inputs=True),
         },
         {
+            "testcase": "jnp_moveaxis_to_the_same_place",
+            "callable": lambda x: jnp.moveaxis(x, (0, -1), (0, 2)) * 2,
+            "input_shapes": [("B", 3, 4)],
+            "post_check_onnx_graph": EG(
+                ["Mul:Bx3x4"],
+                must_absent=["Transpose"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
             "testcase": "jnp_moveaxis_complex64",
             "callable": lambda x: jnp.moveaxis(x, 0, -1),
             "input_values": [
@@ -201,6 +211,8 @@ class JnpMoveaxisPlugin(PrimitiveLeafPlugin):
                     permutation = _moveaxis_permutation(arr.ndim, source, destination)
                 except Exception:
                     return orig(arr, source, destination)
+                if permutation == tuple(range(arr.ndim)):
+                    return arr  # As in JAX; a node would change nothing.
                 return cls._PRIM.bind(arr, permutation=permutation)
 
             return _patched

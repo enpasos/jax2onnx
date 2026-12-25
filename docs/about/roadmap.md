@@ -468,6 +468,11 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   input ([#352](https://github.com/enpasos/jax2onnx/issues/352)).
 * **Fourier transforms work from opset 17.** Below opset 20, the model did not load.
 * **Reversing an axis takes one node.** `jnp.flip` and `x[::-1]` needed seven.
+* **Axes that keep their order need no node.** `jnp.transpose(x, (0, 1, 2))` and
+  `jnp.moveaxis(x, 1, 1)` wrote a `Transpose`, for example in front of and behind the
+  attention of Equinox models under `jax.vmap`.
+* **A function can return its argument.** ONNX Runtime could not load a model with an
+  `@onnx_function` that returned an argument unchanged, such as a layer that does nothing.
 * **Models with 2-bit and microscaling types pass the ONNX 1.24 checker.** They
   now declare the [IR version](dependencies.md#ir-version-of-exported-models)
   that introduced `INT2`, `UINT2`, `FLOAT4E2M1` or `FLOAT8E8M0`. Other models
