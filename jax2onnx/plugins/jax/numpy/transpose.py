@@ -146,6 +146,16 @@ def _normalize_axes(axes: AxesArg, rank: int) -> tuple[int, ...]:
             ),
         },
         {
+            "testcase": "transpose_keeps_the_order",
+            "callable": lambda x: jnp.transpose(x, (0, -2, 2)) + 1,
+            "input_shapes": [("B", 3, 4)],
+            "post_check_onnx_graph": EG(
+                ["Add:Bx3x4"],
+                must_absent=["Transpose"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
             "testcase": "transpose_vmap_batching",
             "callable": lambda x: jax.vmap(lambda y: jnp.transpose(y, (1, 0)))(x),
             "input_shapes": [(3, 2, 4)],
@@ -276,6 +286,8 @@ class JnpTransposePlugin(PrimitiveLeafPlugin):
             def _patched(a: ArrayLike, axes: AxesArg = None) -> jax.Array:
                 arr = jnp.asarray(a)
                 axes_tuple = _normalize_axes(axes, arr.ndim)
+                if axes_tuple == tuple(range(arr.ndim)):
+                    return arr  # As in JAX; a node would change nothing.
                 return cls._PRIM.bind(arr, permutation=axes_tuple)
 
             return _patched
