@@ -122,10 +122,20 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   JAX. Where Flax still cannot be imported, a warning names the cause and the
   fix, and models without Flax can be exported. See
   [Dependencies](dependencies.md#jax-0122-does-not-work-with-flax-01212).
+* **`argmax` and `argmin` with a negative axis work under `jax.vmap`.**
+  `jax.vmap(lambda x: jnp.argmax(x, axis=-1))` returned the position along
+  another axis, in most cases with another shape. Positive axes were correct.
+* **Attention with one kind of sequence length gives the results of JAX.** If
+  `jax.nn.dot_product_attention` received only `query_seq_lengths` or only
+  `key_value_seq_lengths`, the export used the number of heads as the other
+  length, and ignored or zeroed positions that JAX uses.
 * **`lax.cumlogsumexp` no longer overflows.** Entries above about 88 returned
   `inf` in float32, and entries below about -104 returned `-inf`. The export now
   sums relative to the running maximum in a `Loop`, which matches JAX but runs
   one step per entry.
+* **A branch can return a value twice.** If a branch of `lax.cond` or `lax.switch`
+  returned the same array as two results, ONNX Runtime filled only one of them. The
+  other one contained whatever was in memory, without an error.
 * **A transposed matrix times a vector gives the results of JAX.** For
   `jnp.dot(a.T, v)` and `jnp.matmul(a.T, v)`, ONNX Runtime ignored the
   transposition in a session with default options and returned wrong numbers.

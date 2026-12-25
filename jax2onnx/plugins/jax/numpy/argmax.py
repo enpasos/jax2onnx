@@ -13,6 +13,7 @@ from jax2onnx._compat.jax import (
 )
 import jax.numpy as jnp
 import numpy as np
+from numpy.lib.array_utils import normalize_axis_index
 from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
@@ -64,6 +65,16 @@ _ARGMAX_PRIM: Final = make_jnp_primitive("jax.numpy.argmax")
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
                 ["Cast:3x3 -> ArgMax:3 -> Cast:3"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "jnp_argmax_vmap_negative_axis",
+            "callable": lambda x: jax.vmap(lambda row: jnp.argmax(row, axis=-1))(x),
+            "input_shapes": [(2, 3, 4)],
+            "run_only_f32_variant": True,
+            "post_check_onnx_graph": EG(
+                ["ArgMax:2x3 -> Cast:2x3"],
                 no_unused_inputs=True,
             ),
         },
@@ -122,9 +133,10 @@ class JnpArgmaxPlugin(PrimitiveLeafPlugin):
                 index_dtype: np.dtype[Any] = np.dtype(
                     np.int64 if bool(jax.config.read("jax_enable_x64")) else np.int32
                 )
+                array = jnp.asarray(a)
                 return cls._PRIM.bind(
-                    jnp.asarray(a),
-                    axes=(int(axis),),
+                    array,
+                    axes=(normalize_axis_index(axis, array.ndim),),
                     keepdims=False,
                     index_dtype=index_dtype,
                     select_last_index=0,
