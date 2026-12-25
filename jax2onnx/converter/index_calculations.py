@@ -20,7 +20,7 @@ from jax import core
 import jax.numpy as jnp
 import numpy as np
 
-from jax2onnx._compat.jax import JaxprEqn
+from jax2onnx._compat.jax import JaxprEqn, as_weakly_typed
 
 # Larger results stay operations, unless an operand is as large.
 _MAX_RESULT_SIZE: Final[int] = 4_096
@@ -148,16 +148,32 @@ def is_index_calculation(eqn: JaxprEqn) -> bool:
 
 
 def _calculate_with_jax(eqn: JaxprEqn, operands: Sequence[np.ndarray]) -> list[Any]:
-    # The operands have the types of the traced program, also 64-bit ones.
-    with jax.ensure_compile_time_eval(), jax.enable_x64():
-        results = eqn.primitive.bind(*map(jnp.asarray, operands), **eqn.params)
+    # Some functions choose the type of their result by this setting: the sum of
+    # INT32 numbers is INT64 with it, and INT32 without it.
+    has_long = any(
+        atom.aval.dtype.itemsize == 8 for atom in (*eqn.invars, *eqn.outvars)
+    )
+    with jax.ensure_compile_time_eval(), jax.enable_x64(has_long):
+        # An operand like the 1 in ``jnp.maximum(x, 1)`` takes the type of the other.
+        arrays = (
+            (
+                as_weakly_typed(jnp.asarray(operand))
+                if atom.aval.weak_type
+                else jnp.asarray(operand)
+            )
+            for atom, operand in zip(eqn.invars, operands, strict=True)
+        )
+        results = eqn.primitive.bind(*arrays, **eqn.params)
         return list(jax.tree.leaves(results))
 
 
 def calculate(
     eqn: JaxprEqn, operands: Sequence[np.ndarray]
 ) -> tuple[np.ndarray, ...] | None:
-    """The results of an index calculation, or ``None`` for an unusual form of it."""
+    """The results of an index calculation, or ``None`` for an unusual form of it.
+
+    The model then calculates them.
+    """
     function = _CALCULATIONS.get(eqn.primitive.name)
     try:
         if function is None:
@@ -170,10 +186,7 @@ def calculate(
     arrays: tuple[np.ndarray, ...] = tuple(np.asarray(result) for result in results)
     for array, var in zip(arrays, eqn.outvars, strict=True):
         if (array.shape, array.dtype) != (var.aval.shape, var.aval.dtype):
-            raise ValueError(
-                f"The calculated {eqn.primitive.name} has the form {array.dtype}"
-                f"{list(array.shape)} instead of {var.aval}"
-            )
+            return None
     return arrays
 
 

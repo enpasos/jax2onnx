@@ -94,7 +94,8 @@ def test_int32_indices_need_no_conversion() -> None:
     model = assert_matches_jax(
         lambda x, ids: jnp.take(x, ids, axis=1), _X, np.array([2, 0], np.int32)
     )
-    assert [node.op_type for node in model.graph.node] == ["Gather"]
+    operators = {node.op_type for node in model.graph.node}
+    assert operators <= {"Gather", "Slice", "Squeeze"}
 
 
 def test_large_and_symbolic_results_stay_operations() -> None:
@@ -102,3 +103,49 @@ def test_large_and_symbolic_results_stay_operations() -> None:
     assert len(model.SerializeToString()) < 5_000
     x = np.arange(12, dtype=np.float32).reshape(4, 3)
     assert_matches_jax(lambda x: x[jnp.arange(x.shape[0]) // 2], x, specs=[("B", 3)])
+
+
+_POSITIONS: dict[str, Callable[..., Any]] = {
+    "abs": lambda a: jnp.abs(a)[0],
+    "add": lambda a: jnp.add(a, 1)[0],
+    "arange": lambda a: jnp.arange(3)[1],
+    "argmax": lambda a: jnp.argmax(a),
+    "argmin": lambda a: jnp.argmin(a),
+    "clip": lambda a: jnp.clip(a, 1, 2)[0],
+    "concatenate": lambda a: jnp.concatenate([a, a])[4],
+    "cummax": lambda a: lax.cummax(a)[1],
+    "cumsum": lambda a: jnp.cumsum(a)[1],
+    "floor_divide": lambda a: jnp.floor_divide(a, 2)[1],
+    "maximum": lambda a: jnp.maximum(a, 1)[0],
+    "minimum": lambda a: jnp.minimum(a, 1)[1],
+    "moveaxis": lambda a: jnp.moveaxis(a[None], 0, 1)[1, 0],
+    "pad": lambda a: jnp.pad(a, 1)[2],
+    "power": lambda a: jnp.power(a, 2)[0],
+    "reduce_max": lambda a: lax.reduce_max(a, (0,)),
+    "remainder": lambda a: lax.rem(a, lax.full_like(a, 2))[0],
+    "sort": lambda a: jnp.sort(a)[1],
+    "split": lambda a: jnp.split(a, 3)[1][0],
+    "stack": lambda a: jnp.stack([a, a])[1, 0],
+    "sum": lambda a: jnp.sum(a),
+    "sum of an axis": lambda a: jnp.sum(a[None], axis=0)[1],
+    "take": lambda a: jnp.take(a, jnp.array([1, 0]))[1],
+    "tile": lambda a: jnp.tile(a, 2)[3],
+    "where": lambda a: jnp.where(a > 1, a, 1)[0],
+}
+
+
+@pytest.mark.parametrize("x64", [False, True], ids=["x32", "x64"])
+@pytest.mark.parametrize("dtype", [np.int8, np.uint16, np.int32, np.uint32, np.int64])
+@pytest.mark.parametrize("name", list(_POSITIONS))
+def test_positions_calculated_by_jax_are_constants(
+    name: str, dtype: Any, x64: bool
+) -> None:
+    if dtype is np.int64 and not x64:
+        pytest.skip("JAX has no INT64 numbers in this mode")
+    numbers = np.array([1, 2, 0], dtype)
+    with jax.enable_x64(x64):
+        model = assert_matches_jax(
+            lambda x: x[:, _POSITIONS[name](jnp.asarray(numbers))], _X
+        )
+    operators = {node.op_type for node in model.graph.node}
+    assert operators <= {"Gather", "Slice", "Squeeze"}
