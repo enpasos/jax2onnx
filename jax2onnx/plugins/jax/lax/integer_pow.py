@@ -61,7 +61,8 @@ from jax2onnx.plugins.plugin_system import (
             "callable": lambda x: jax.lax.integer_pow(x, 7),
             "input_values": [np.array([-70_000, 0, 3, 46_341], dtype=np.int32)],
             "post_check_onnx_graph": EG(
-                ["Mul:4 -> Mul:4 -> Mul:4 -> Mul:4"],
+                [("Mul:4 -> Mul:4 -> Mul:4", {"counts": {"Mul": 4}})],
+                must_absent=["Pow"],
                 no_unused_inputs=True,
             ),
         },

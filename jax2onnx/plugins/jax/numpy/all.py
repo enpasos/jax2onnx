@@ -40,8 +40,8 @@ _ALL_PRIM: Final = make_jnp_primitive("jax.numpy.all")
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.numpy.all.html",
     onnx=[
         {
-            "component": "ReduceMin",
-            "doc": "https://onnx.ai/onnx/operators/onnx__ReduceMin.html",
+            "component": "ReduceProd",
+            "doc": "https://onnx.ai/onnx/operators/onnx__ReduceProd.html",
         }
     ],
     since="0.12.2",
@@ -54,7 +54,7 @@ _ALL_PRIM: Final = make_jnp_primitive("jax.numpy.all")
             "input_values": [np.array([True, True, False], dtype=np.bool_)],
             "expected_output_dtypes": [np.bool_],
             "post_check_onnx_graph": EG(
-                ["Cast:3 -> ReduceMin -> Cast"],
+                ["Cast:3 -> ReduceProd -> Cast"],
                 no_unused_inputs=True,
             ),
         },
@@ -64,7 +64,7 @@ _ALL_PRIM: Final = make_jnp_primitive("jax.numpy.all")
             "input_values": [np.array([[1, 1, 0], [1, 1, 1]], dtype=np.int32)],
             "expected_output_dtypes": [np.bool_],
             "post_check_onnx_graph": EG(
-                ["Cast:2x3 -> Cast:2x3 -> ReduceMin:2x1 -> Cast:2x1"],
+                ["Cast:2x3 -> Cast:2x3 -> ReduceProd:2x1 -> Cast:2x1"],
                 no_unused_inputs=True,
             ),
         },

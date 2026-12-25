@@ -155,10 +155,12 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 * **float16 products after a change of the first axis no longer end the process.**
   An example is `jnp.swapaxes(x, 0, 1) @ w` with a constant `w`. ONNX Runtime crashed
   while it loaded the model.
-* **float64 layers and activations load.** ONNX Runtime has no float64 kernels for
-  convolutions, average pools, `Elu`, `Softplus`, `Gelu` and similar operators. The
-  export now uses operators that have one.
-* **Convolutions and average pools of integers export.**
+* **float64 layers, activations and determinants load.** ONNX Runtime has no float64
+  kernels for convolutions, average pools, `Elu`, `Softplus`, `Gelu`, `Det` and similar
+  operators. The export now uses operators that have one.
+* **Convolutions, average pools and determinants of integers export.**
+* **`jnp.hanning`, `jnp.hamming` and `jnp.blackman` are exact for every length.** For the
+  length 1 they returned NaN instead of 1. In float64 they had errors near 1e-8.
 * **The largest and smallest of int64 numbers are exact.** ONNX Runtime before 1.32
   orders numbers wrongly if they differ only in their lower 32 bits. This affected
   `jnp.maximum`, `jnp.clip`, `jnp.max` and others.

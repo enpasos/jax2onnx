@@ -163,7 +163,7 @@ _POWER_PRIM: Final = make_jnp_primitive("jax.numpy.power")
             "input_values": [np.array([3, -2, 7], dtype=np.int32)],
             "expected_output_dtypes": [np.int32],
             "post_check_onnx_graph": EG(
-                ["Pow:3"],
+                ["Mul:3"],
                 no_unused_inputs=True,
             ),
         },
