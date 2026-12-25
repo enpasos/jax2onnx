@@ -47,6 +47,34 @@ inspect how it works and upgrade without surprises.
 
 ### **jax2onnx 0.22.0**
 
+#### Models to export again
+
+Earlier versions exported the following programs without an error, but the models return
+other results than JAX, some of them only in certain versions of ONNX Runtime. If you use a
+model that contains one of these programs, export it again. The sections below describe each
+case.
+
+| The program contains | Wrong since |
+| --- | --- |
+| `avg_pool` or `max_pool` of Flax with `padding="SAME"` and a window smaller than the stride | 0.9.0 |
+| Flax `Conv` with `kernel_dilation`, exported for images of unknown size | 0.9.0 |
+| A convolutional network that also returns an intermediate result | 0.9.0 |
+| `nnx.dot_product_attention` with `is_causal=True` | 0.9.0 |
+| `jax.nn.dot_product_attention` with only one of `query_seq_lengths` and `key_value_seq_lengths` | 0.9.0 |
+| `jax.nn.logsumexp` of masked log-probabilities, that is of values with `-inf` | 0.12.1 |
+| Random numbers with the default `prng_mode`, for example from `truncated_normal` (0.9.0), `categorical` (0.12.1) or `randint` (0.21.0) | 0.9.0 |
+| `lax.cond` with a branch that returns the same array twice | 0.9.0 |
+| `lax.dynamic_slice` with a start outside the array | 0.9.0 |
+| `jnp.argmax` or `argmin` with a negative axis under `jax.vmap` | 0.12.2 |
+| `jnp.matmul(a.T, v)` with a vector `v`, and since 0.12.2 also `jnp.dot(a.T, v)` | 0.9.0 |
+| `x / jnp.linalg.norm(x, axis=1)` of a square matrix | 0.12.1 |
+| Two reshapes in a row, if the size of the batch is unknown | 0.10.1 |
+| Half of an unknown size, rounded up as in `-(-x.shape[0] // 2)` | 0.9.0 |
+| `jnp.floor_divide` of floats | 0.12.2 |
+| Integers: `1 % y`, powers and products that overflow, or `jnp.clip` with fractional bounds | 0.9.0 |
+| `nnx.RMSNorm` with `reduction_axes` | 0.9.0 |
+| `jax.scipy.special.gammainc` and `betainc`, and `lax.cumlogsumexp` of values above 88 | 0.12.2 |
+
 #### Linear algebra for matrices of any size
 
 [@yutomi7a](https://github.com/yutomi7a) described these gaps in the
@@ -321,8 +349,8 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   `jnp.fft.fft(x, n)` failed for the axis that they work on. `jax.nn.dot_product_attention`
   failed for an unknown number of heads.
 * **Divided sizes are rounded as in Python.** Half of an odd unknown size, rounded up as in
-  `x[:-(-x.shape[0] // 2)]`, was rounded down, without an error. This affected the releases
-  0.10.4 to 0.21.0. `jnp.resize` works with unknown sizes.
+  `x[:-(-x.shape[0] // 2)]`, was rounded down, without an error. This affected all
+  releases since 0.9.0. `jnp.resize` works with unknown sizes.
 * **`jnp.arange(x.shape[0])` has the size of `x`.** With a symbolic batch size, it could not
   be added to a column of `x`.
 * **Statistics of a batch export.** `jax.lax.psum`, `pmean`, `pmax` and `pmin` work over an
