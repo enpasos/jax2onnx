@@ -5,7 +5,7 @@ from __future__ import annotations
 import inspect
 from contextlib import contextmanager
 from collections.abc import Mapping
-from typing import Iterator, TypeVar
+from typing import Final, Iterator, TypeVar
 
 from jax2onnx._compat.jax import Jaxpr, JaxprEqn, Literal, ShapedArray, Var
 
@@ -31,6 +31,19 @@ from .lowering_registry import (
 
 _PluginT = TypeVar("_PluginT")
 
+_PYTHON_CODE: Final[str] = (
+    " It calls Python code, which an ONNX model cannot contain. To leave out the checks "
+    "of eqx.error_if, set the environment variable EQX_ON_ERROR=off before you import "
+    "Equinox."
+)
+_REASONS: Final[Mapping[str, str]] = {
+    "pure_callback": _PYTHON_CODE,
+    "io_callback": _PYTHON_CODE,
+    "call_exported": (
+        " jax.export keeps only a compiled program. Pass the original function."
+    ),
+}
+
 
 def get_registered_lowering_plugin(
     registry: Mapping[str, _PluginT],
@@ -47,7 +60,7 @@ def get_registered_lowering_plugin(
     detail_text = f" {detail}" if detail else ""
     raise NotImplementedError(
         f"[{source}] No plugins registered for primitive "
-        f"'{primitive_name}'{detail_text}"
+        f"'{primitive_name}'{detail_text}.{_REASONS.get(primitive_name, '')}"
     )
 
 
@@ -323,6 +336,36 @@ def _needed_equations(jaxpr: Jaxpr) -> list[JaxprEqn]:
     return needed[::-1]
 
 
+def _lowering_of(
+    eqn: JaxprEqn,
+    lowerings: Mapping[str, RegisteredLowering],
+    *,
+    source: str,
+    detail: str | None,
+) -> RegisteredLowering:
+    """The plugin of ``eqn``, or the operations that JAX runs for its primitive."""
+    # The plugins import this module.
+    from jax2onnx.plugins.jax.core._own_implementation import implementation_of
+
+    name = eqn.primitive.name
+    failure: Exception | None = None
+    if name not in lowerings:
+        try:
+            implementation = implementation_of(eqn)
+        except Exception as error:
+            # It can expect concrete numbers, for example.
+            failure = error
+        else:
+            if implementation is not None:
+                return RegisteredLowering(implementation, implementation.lower)
+    try:
+        return get_registered_lowering_plugin(
+            lowerings, name, source=source, detail=detail
+        )
+    except NotImplementedError as error:
+        raise error from failure
+
+
 def lower_jaxpr_with_plugins(
     *,
     ctx: ConverterContext,
@@ -337,11 +380,8 @@ def lower_jaxpr_with_plugins(
     with primitive_recording_scope(ctx), ctx._const_folder.producer_scope(jaxpr):
         for eqn_index, eqn in enumerate(_needed_equations(jaxpr)):
             primitive_name = eqn.primitive.name
-            plugin = get_registered_lowering_plugin(
-                lowerings,
-                primitive_name,
-                source=source,
-                detail=missing_plugin_detail,
+            plugin = _lowering_of(
+                eqn, lowerings, source=source, detail=missing_plugin_detail
             )
             _lower_registered_equation(
                 plugin,

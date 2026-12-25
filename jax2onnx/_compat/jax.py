@@ -217,6 +217,16 @@ def lax_special_function(name: str) -> Callable[..., jax.Array] | None:
     return cast(Callable[..., jax.Array], implementation)
 
 
+def own_implementation(primitive: Primitive) -> Callable[..., Any] | None:
+    """The function that JAX runs for ``primitive``, or ``None`` if XLA compiles it."""
+    from jax._src import dispatch
+
+    implementation = vars(primitive).get("impl")
+    if getattr(implementation, "func", None) is dispatch.apply_primitive:
+        return None
+    return cast(Callable[..., Any] | None, implementation)
+
+
 def random_sampler(name: str) -> Callable[..., jax.Array] | None:
     """Return the JAX operations behind a sampling primitive such as ``random_gamma``.
 
@@ -440,6 +450,7 @@ __all__ = [
     "lax_special_function",
     "named_axis_size",
     "new_jaxpr_eqn",
+    "own_implementation",
     "polynomial_decomposition",
     "preserve_precision_globals",
     "prng_impl",

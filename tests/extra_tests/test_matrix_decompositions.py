@@ -118,7 +118,7 @@ def test_symmetric_eigenvalues(shape: tuple[int, ...], lower: bool) -> None:
     _check_eigh(_symmetric(*shape), lower)
 
 
-@pytest.mark.parametrize("mode", ["reduced", "complete", "r"])
+@pytest.mark.parametrize("mode", ["reduced", "complete", "r", "raw"])
 @pytest.mark.parametrize("shape", _SHAPES)
 def test_qr_has_the_signs_of_jax(shape: tuple[int, ...], mode: str) -> None:
     assert_matches_jax(

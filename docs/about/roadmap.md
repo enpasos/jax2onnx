@@ -393,8 +393,26 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   [Complex numbers](../user_guide/known_limitations.md#complex-numbers).
 * **`jnp.conj` of a real array with two columns returns the array.** The export
   took the columns for real and imaginary parts and negated the second one.
+* **`jax.scipy.signal.welch` and `csd` export.** The multiplication of a part of a
+  complex array, such as `z.at[1:-1].multiply(2)`, was missing.
 * **Copies of complex arrays load.** ONNX Runtime rejected models with
   `jnp.array(z, copy=True)`, and `jax.device_put(z)` could not be exported.
+
+#### Operations without a plugin
+
+* **An operation that JAX computes with other operations can be exported.** It failed
+  with `No plugins registered for primitive`. Examples are `jax.lax.composite`,
+  `lax.custom_root` and functions with `jax.custom_batching.custom_vmap`. The solvers of
+  Lineax, Optimistix and Diffrax use primitives of their own. Models with them, such as
+  neural differential equations, can be exported now.
+* **`jax.debug.print` and `jax.debug.callback` no longer stop an export.** The model
+  leaves them out, with a warning.
+* **An error explains why Python code cannot be exported.** It appears for
+  `jax.pure_callback` and for the checks of `eqx.error_if`. See
+  [Calls of Python code](../user_guide/known_limitations.md#calls-of-python-code).
+* **`jax.shard_map` accepts an axis that is split between devices,** if the mesh has only
+  one device.
+* **`jnp.linalg.qr(x, mode="raw")` and `jnp.linalg.slogdet(x, method="qr")` export.**
 
 #### Other fixes
 

@@ -26,6 +26,7 @@ from jax2onnx._compat.jax import (
     JaxprEqn,
     bind_eqn_primitive,
     jaxpr_as_fun,
+    own_implementation,
 )
 from jax2onnx.plugins.jax.lax._reducers import fold
 
@@ -269,6 +270,48 @@ def _iota(*, dtype: Any, shape: Sequence[int], dimension: int, **_: Any) -> jax.
     return lax.complex(real, jnp.zeros_like(real))
 
 
+def _scatter_mul(
+    z: jax.Array,
+    indices: jax.Array,
+    updates: jax.Array,
+    *,
+    dimension_numbers: lax.ScatterDimensionNumbers,
+    mode: lax.GatherScatterMode,
+    unique_indices: bool,
+    **_: Any,
+) -> jax.Array:
+    """Read the windows, and replace them by their products."""
+    batches = dimension_numbers.scatter_indices_batching_dims
+    windows_per_batch = math.prod(
+        size for axis, size in enumerate(indices.shape[:-1]) if axis not in batches
+    )
+    if not unique_indices and windows_per_batch != 1:
+        raise NotImplementedError(
+            "x.at[i].multiply(y) with complex numbers and an array of positions needs "
+            "unique_indices=True. A position that occurs twice is not supported."
+        )
+    numbers = dimension_numbers
+    removed = (*numbers.inserted_window_dims, *numbers.operand_batching_dims)
+    lengths = iter(updates.shape[axis] for axis in numbers.update_window_dims)
+    windows = lax.gather(
+        z,
+        indices,
+        lax.GatherDimensionNumbers(
+            offset_dims=numbers.update_window_dims,
+            collapsed_slice_dims=numbers.inserted_window_dims,
+            start_index_map=numbers.scatter_dims_to_operand_dims,
+            operand_batching_dims=numbers.operand_batching_dims,
+            start_indices_batching_dims=numbers.scatter_indices_batching_dims,
+        ),
+        [1 if axis in removed else next(lengths) for axis in range(z.ndim)],
+        # The update ignores windows outside of the array.
+        mode=lax.GatherScatterMode.CLIP,
+    )
+    return lax.scatter(
+        z, indices, windows * updates, numbers, unique_indices=unique_indices, mode=mode
+    )
+
+
 _FORMULAS: Final[dict[str, Callable[..., Any]]] = {
     "abs": _abs,
     "sign": _sign,
@@ -294,6 +337,8 @@ _FORMULAS: Final[dict[str, Callable[..., Any]]] = {
     "cumprod": _cumprod,
     "sort": _sort,
     "iota": _iota,
+    "scatter-mul": _scatter_mul,
+    "scatter_mul": _scatter_mul,
 }
 
 
@@ -411,6 +456,8 @@ def complex_form(eqn: JaxprEqn) -> Callable[..., Any] | None:
         return partial(_with_paired_state, eqn)
     if name in _FORMULAS:
         return partial(_FORMULAS[name], **eqn.params)
+    if own_implementation(eqn.primitive) is not None:
+        return None
     raise NotImplementedError(
         f"jax2onnx has no form of the JAX operation {name!r} for complex numbers. "
         "ONNX operators compute with real numbers. Write this step with the real and "
