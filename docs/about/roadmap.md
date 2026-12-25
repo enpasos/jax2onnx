@@ -302,6 +302,10 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 
 #### Other fixes
 
+* **Two reshapes in a row keep the second shape.** For an array of the shape `("B", 4)`,
+  `x.ravel().reshape(4, -1)` returned an array of the shape `(B, 4)`, without an error. An
+  optimization took the shapes `(B, 4)` and `(4, B)` for the same because one size of each is
+  unknown. This affected the releases 0.10.1 to 0.21.0, but no arrays of known size.
 * **Installation with JAX 0.12.2.** Flax up to 0.12.12 cannot be imported with
   JAX 0.12.2, which made every export fail. jax2onnx now requires an older
   JAX. Where Flax still cannot be imported, a warning names the cause and the
