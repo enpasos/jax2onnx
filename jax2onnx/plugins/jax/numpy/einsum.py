@@ -774,8 +774,8 @@ class JnpEinsumPlugin(PrimitiveLeafPlugin):
 
 @JnpEinsumPlugin._PRIM.def_impl
 def _einsum_impl(
-    equation: str,
     *operands: ArrayLike,
+    equation: str,
     precision: Any | None = None,
     optimize: Any | None = None,
     preferred_element_type: Any | None = None,

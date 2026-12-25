@@ -13,6 +13,7 @@ from jax.extend.core import Primitive
 from jax.core import ShapedArray
 from jax.interpreters import batching
 
+from jax2onnx._compat.jax import Tracer
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
@@ -334,10 +335,9 @@ def _dropout_impl(
     p: float,
     call_time: bool = False,
 ) -> jax.Array:
-    del p, call_time
-    inference_bool = bool(inference)
-    if inference_bool:
-        return x
+    del call_time
+    if p != 0 and (isinstance(inference, Tracer) or not bool(inference)):
+        raise NotImplementedError("Only the exported model draws the Dropout mask")
     return x
 
 

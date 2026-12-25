@@ -192,3 +192,6 @@ class InstanceNormPlugin(_group_norm.GroupNormLowering):
             return jnp.asarray(out, dtype=result_dtype)
 
         return patched
+
+
+InstanceNormPlugin._PRIM.def_impl(_group_norm.group_norm)

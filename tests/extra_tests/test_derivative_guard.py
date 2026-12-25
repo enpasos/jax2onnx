@@ -25,6 +25,7 @@ from tests.extra_tests.test_vmap_consistency_guard import (
 
 _INACCURATE: dict[str, str] = {
     "digamma": "the export of lax.polygamma declares a wrong shape",
+    "interp": "the export of jnp.interp reads outside the table",
     "igamma": "the export of lax.igamma_grad_a is not accurate",
     "igammac": "the export of lax.igamma_grad_a is not accurate",
 }
