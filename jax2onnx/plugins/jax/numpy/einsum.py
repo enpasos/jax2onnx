@@ -10,6 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
+from jax import lax
 from jax2onnx._compat.jax import (
     AbstractValue,
     JaxprEqn,
@@ -21,7 +22,11 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
-from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
+from jax2onnx.plugins.jax.numpy._common import (
+    get_orig_impl,
+    make_jnp_primitive,
+    promote_for_matmul,
+)
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.jax.lax.dot_general import lower_batched_matmul
 from jax2onnx.plugins.plugin_system import (
@@ -50,6 +55,20 @@ def _normalize_equation(equation: object) -> str:
     if not isinstance(equation, str):
         return str(equation)
     return "".join(equation.split())
+
+
+def _explicit_equation(equation: str) -> str:
+    """Add the result to an equation without ``->``, as NumPy and JAX define it.
+
+    The result has the axes of the ellipsis and then, in alphabetical order, the
+    labels that occur once.
+    """
+    equation = _normalize_equation(equation)
+    if "->" in equation:
+        return equation
+    labels = equation.replace("...", "").replace(",", "")
+    result = "".join(sorted(c for c in set(labels) if labels.count(c) == 1))
+    return f"{equation}->{'...' if '...' in equation else ''}{result}"
 
 
 def _static_int_dim(dim: object) -> int | None:
@@ -495,7 +514,6 @@ class JnpEinsumPlugin(PrimitiveLeafPlugin):
         *avals: AbstractValue,
         equation: str,
         precision: Any | None = None,
-        optimize: Any | None = None,
         preferred_element_type: Any | None = None,
         _dot_general: Any | None = None,
     ) -> ShapedArray:
@@ -719,8 +737,9 @@ class JnpEinsumPlugin(PrimitiveLeafPlugin):
             "_dot_general",
             "out_sharding",
         }
-        # Allow out_sharding for compatibility, but ignore sharding hints during export.
-        bindable_kwargs = {"precision", "optimize", "_dot_general"}
+        # ``optimize`` only chooses the order of the contractions, and sharding has no
+        # meaning in a model.
+        bindable_kwargs = {"precision"}
 
         def _make_value(
             orig: Callable[..., jax.Array] | None,
@@ -730,7 +749,7 @@ class JnpEinsumPlugin(PrimitiveLeafPlugin):
             setattr(cls._PRIM, storage_slot, orig)
 
             def _patched(
-                equation: str,
+                equation: Any,
                 *operands: ArrayLike,
                 **kwargs: Any,
             ) -> jax.Array:
@@ -740,6 +759,10 @@ class JnpEinsumPlugin(PrimitiveLeafPlugin):
                         f"Unsupported kwargs for jnp.einsum: {tuple(sorted(unknown))}"
                     )
 
+                if not isinstance(equation, str):
+                    return orig(equation, *operands, **kwargs)
+                if kwargs.get("_dot_general", lax.dot_general) is not lax.dot_general:
+                    raise NotImplementedError("The caller replaces dot_general")
                 given = {
                     key: kwargs[key]
                     for key in bindable_kwargs
@@ -752,10 +775,14 @@ class JnpEinsumPlugin(PrimitiveLeafPlugin):
                     # The Einsum lowering computes in the type of its operands.
                     # JAX's decomposition reaches dot_general, which
                     # accumulates in the requested type.
-                    return orig(
-                        equation, *operands, preferred_element_type=requested, **given
-                    )
-                return cls._PRIM.bind(*operands, equation=str(equation), **given)
+                    return orig(equation, *operands, **kwargs)
+                arrays = promote_for_matmul(*operands)
+                if jnp.issubdtype(arrays[0].dtype, jnp.unsignedinteger):
+                    # ONNX Runtime has no unsigned kernel for Einsum, but for MatMul.
+                    raise NotImplementedError("Unsigned Einsum")
+                return cls._PRIM.bind(
+                    *arrays, equation=_explicit_equation(equation), **given
+                )
 
             return _patched
 
@@ -777,7 +804,6 @@ def _einsum_impl(
     *operands: ArrayLike,
     equation: str,
     precision: Any | None = None,
-    optimize: Any | None = None,
     preferred_element_type: Any | None = None,
     _dot_general: Any | None = None,
 ) -> jax.Array:
@@ -788,13 +814,27 @@ def _einsum_impl(
     kwargs = {}
     if precision is not None:
         kwargs["precision"] = precision
-    if optimize is not None:
-        kwargs["optimize"] = optimize
     if preferred_element_type is not None:
         kwargs["preferred_element_type"] = preferred_element_type
     if _dot_general is not None:
         kwargs["_dot_general"] = _dot_general
     return orig(equation, *operands, **kwargs)
+
+
+def _einsum_jvp_impl(
+    *operands: ArrayLike,
+    equation: str,
+    precision: Any | None = None,
+    preferred_element_type: Any | None = None,
+    _dot_general: Any | None = None,
+) -> jax.Array:
+    return _einsum_impl(
+        *operands,
+        equation=equation,
+        precision=precision,
+        preferred_element_type=preferred_element_type,
+        _dot_general=_dot_general,
+    )
 
 
 JnpEinsumPlugin._PRIM.def_abstract_eval(JnpEinsumPlugin.abstract_eval)
@@ -827,14 +867,11 @@ def _einsum_batch_rule(
     *,
     equation: str,
     precision: Any | None = None,
-    optimize: Any | None = None,
     preferred_element_type: Any | None = None,
 ) -> tuple[jax.Array, int | None]:
     kwargs: dict[str, Any] = {}
     if precision is not None:
         kwargs["precision"] = precision
-    if optimize is not None:
-        kwargs["optimize"] = optimize
     if preferred_element_type is not None:
         kwargs["preferred_element_type"] = preferred_element_type
 
@@ -861,7 +898,6 @@ def _einsum_batch_rule(
             *batched_args,
             equation=equation,
             precision=precision,
-            optimize=optimize,
             preferred_element_type=preferred_element_type,
         )
         return result, None

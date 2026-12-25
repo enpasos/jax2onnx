@@ -67,9 +67,25 @@ inspect how it works and upgrade without surprises.
   one of any other size. They accept several batch axes and symbolic batch sizes.
 * **`jnp.linalg.cholesky` returns only NaN for a matrix that is not positive
   definite,** as JAX does. Some entries were numbers before.
+* **`inv`, `solve`, `det`, `slogdet`, `cholesky` and `solve_triangular` accept
+  complex matrices.** `jax.scipy.linalg.expm` exports.
+* **`lax.linalg.tridiagonal_solve`, `hessenberg` and `tridiagonal` accept batches and
+  every size.** `tridiagonal_solve` exchanges rows, so a zero on the diagonal no longer
+  gives NaN.
+* **`jnp.linalg.eigvals` of a 2 × 2 matrix** returned only zeros for a rotation. It lost
+  the imaginary part if a real matrix has complex eigenvalues.
 * **`lax.switch` with more than two branches and `lax.platform_dependent`
   export.** Both failed. The export takes the branch for CPUs, or else the
   default branch.
+
+#### Matrix products
+
+* **Products of arrays with different types load.** `a @ b`, `jnp.dot` and `jnp.einsum`
+  with a float and an integer array gave models that ONNX Runtime rejects.
+* **`jnp.einsum` accepts every form of JAX.** Equations without `->` such as `"ij,j"`,
+  lists of axes instead of an equation, and a given order of contractions failed.
+* **Products with a prescribed precision,** such as `precision="F16_F16_F32"`, export.
+  The gradient of attention in float16 needs them.
 
 #### Integer shifts
 
@@ -309,6 +325,8 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   lengths that are not a power of two.
   [@yutomi7a](https://github.com/yutomi7a) reported the missing `fft` of real
   input ([#352](https://github.com/enpasos/jax2onnx/issues/352)).
+* **Fourier transforms work from opset 17.** Below opset 20, the model did not load.
+* **Reversing an axis takes one node.** `jnp.flip` and `x[::-1]` needed seven.
 * **Models with 2-bit and microscaling types pass the ONNX 1.24 checker.** They
   now declare the [IR version](dependencies.md#ir-version-of-exported-models)
   that introduced `INT2`, `UINT2`, `FLOAT4E2M1` or `FLOAT8E8M0`. Other models

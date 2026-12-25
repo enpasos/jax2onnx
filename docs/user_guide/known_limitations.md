@@ -59,13 +59,15 @@ per group raise `NotImplementedError` and need a static batch size.
 
 ## Linear Algebra
 
-These functions export real matrices of any static size, with any number of
-batch axes:
+These functions export matrices of any static size, with any number of batch
+axes:
 
 - `jnp.linalg.inv`, `solve`, `slogdet`, `cholesky`, `qr`, `svd` and `eigh`
 - functions built on them, such as `jnp.linalg.pinv`, `lstsq`, `cond` and
   `matrix_rank`
-- `lu_factor`, `cho_factor` and `solve_triangular` of `jax.scipy.linalg`
+- `lu_factor`, `cho_factor`, `solve_triangular`, `hessenberg` and `expm` of
+  `jax.scipy.linalg`
+- `tridiagonal` and `tridiagonal_solve` of `jax.lax.linalg`
 
 Batch sizes can be symbolic. The size of the matrix itself can be symbolic only for
 `cholesky` and `solve_triangular`. The others raise `NotImplementedError`. The model
@@ -75,8 +77,9 @@ works on the matrix in a `Loop`, so the number of nodes does not depend on the s
 | --- | --- |
 | `jnp.linalg.svd`, `eigh` | Singular vectors and eigenvectors can have the opposite sign to those of JAX. For equal singular values or eigenvalues, any basis of the same space is possible. The values and products such as `u @ jnp.diag(s) @ vt` agree with JAX. |
 | `jnp.linalg.eig` | Exports 1 × 1 matrices, and the eigenvalues alone for 2 × 2 |
+| `jax.scipy.linalg.schur` | Exports 1 × 1 matrices only. `sqrtm`, `funm` and `solve_sylvester` need it. |
 | `jax.scipy.linalg.qr` | `pivoting=True` raises `NotImplementedError` |
-| All of them | Complex matrices raise `NotImplementedError` |
+| `qr`, `svd`, `eigh`, `hessenberg`, `tridiagonal`, `tridiagonal_solve` and functions built on them | Complex matrices raise `NotImplementedError`. The others accept them. |
 
 ## Inference Behavior
 
@@ -403,10 +406,12 @@ is not a successful numerical comparison.
 ### Explicit matrix multiplication algorithms
 
 CPU exports support ordinary precision tuples, `None`, and
-`DotAlgorithmPreset.DEFAULT`. Explicit `F32_F32_F32` and `F64_F64_F64` are
-supported for FP32/FP64 operands and results through local work casts and a
-final cast to the source result dtype. Other explicit algorithms or dtype
-combinations currently raise `NotImplementedError`.
+`DotAlgorithmPreset.DEFAULT`. They also support `F16_F16_F16`, `F16_F16_F32`,
+`BF16_BF16_F32`, `F32_F32_F32` and `F64_F64_F64`: the model rounds the operands to
+the first types, adds in the last one, and casts the sum to the result type. Other
+explicit algorithms raise `NotImplementedError`. JAX compiles `F16_F16_F32` for CPUs
+from version 0.12.1. With `BF16_BF16_F32`, it does not round float32 operands on
+CPUs, but the exported model does.
 
 The checked `(2, 2)` matrix result with contraction length 2 agrees with eager,
 freshly compiled, and warmed JAX and both ONNX Runtime optimization settings
@@ -442,15 +447,19 @@ failing pair. The minimum-JAX FP16 `rsqrt` failure remains a separate boundary.
 The exported model computes with real and imaginary parts: `complex64` uses
 FP32 and `complex128` FP64. Arithmetic, `exp`, `log`, powers, trigonometric and
 hyperbolic functions, indexing, sums, products, sorting, convolutions, control
-flow, Fourier transforms and their derivatives accept complex arrays.
+flow, Fourier transforms, `jnp.linalg.inv`, `solve`, `det`, `cholesky` and their
+derivatives accept complex arrays.
 
 Other operations raise `NotImplementedError` and name the JAX operation. Among
 them are:
 
-* `jnp.linalg.inv`, `solve`, `cholesky`, `eigh`, `svd`, `qr` and `pinv`
+* `jnp.linalg.eigh`, `svd`, `qr` and `pinv`
 * `jnp.max`, `jnp.min` and `jax.nn.softmax`
 * `jnp.arcsin`, `arccos`, `arctan` and their hyperbolic counterparts
 * `x.at[...].multiply(...)`
+
+`jnp.linalg.eigvals` and `jnp.roots` export for matrices up to 2 × 2, or
+polynomials up to degree 2. The order of the values can differ from JAX.
 
 ### Float64 cosine
 

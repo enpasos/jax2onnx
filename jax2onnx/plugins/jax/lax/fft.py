@@ -392,13 +392,14 @@ class FFTPlugin(PrimitiveLeafPlugin):
             output = allocate((*leading, size, channels))
             x = ctx.builder.op("Unsqueeze", [x, constant(added)], output=output)
         shape = (*leading, out_var.aval.shape[-1], 2)
-        result = ctx.builder.op(
-            "DFT",
-            # The length is that of the axis.
-            [x, None, constant(len(leading))],
-            {"inverse": int(kind == "IFFT"), "onesided": int(kind == "RFFT")},
-            output=allocate(shape),
-        )
+        # The length of the transform is that of the axis.
+        inputs: list[ir.Value | None] = [x]
+        attributes = {"inverse": int(kind == "IFFT"), "onesided": int(kind == "RFFT")}
+        if ctx.builder.opset < 20:
+            attributes["axis"] = len(leading)
+        else:
+            inputs += [None, constant(len(leading))]
+        result = ctx.builder.op("DFT", inputs, attributes, output=allocate(shape))
         if not batch:
             output = allocate(shape[1:])
             result = ctx.builder.op("Squeeze", [result, constant((0,))], output=output)

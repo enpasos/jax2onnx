@@ -192,16 +192,17 @@ def test_empty_arrays(function: Callable[..., Any], shape: tuple[int, ...]) -> N
 @pytest.mark.parametrize(
     "function",
     [
-        lambda a: jnp.linalg.inv(a).real,
-        lambda a: jnp.linalg.cholesky(a).real,
-        lambda a: jsl.solve_triangular(a, a).real,
+        lambda a: jnp.linalg.inv(a),
+        lambda a: jnp.linalg.solve(a, a[..., 0, :, None]),
+        lambda a: jnp.linalg.slogdet(a),
+        lambda a: jnp.linalg.cholesky(a @ jnp.conj(jnp.swapaxes(a, -1, -2))),
+        lambda a: jsl.solve_triangular(a, a, trans="C", lower=True),
     ],
-    ids=["inv", "cholesky", "triangular"],
+    ids=["inv", "solve", "slogdet", "cholesky", "triangular"],
 )
-def test_complex_matrices_are_rejected(function: Callable[..., Any]) -> None:
-    matrix = _matrix(3) + 1j * _random(3, 3)
-    with pytest.raises(NotImplementedError, match="complex matrices"):
-        to_onnx(function, [matrix.astype(np.complex64)])
+def test_complex_matrices(function: Callable[..., Any]) -> None:
+    matrix = _matrix(3, 2) + 1j * _random(2, 3, 3)
+    assert_matches_jax(function, matrix.astype(np.complex64), **_TOLERANCE)
 
 
 @pytest.mark.parametrize(
