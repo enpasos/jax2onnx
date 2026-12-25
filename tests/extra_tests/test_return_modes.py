@@ -127,6 +127,17 @@ def test_web_export_mode_writes_single_file(tmp_path: Path):
     assert not any(init.external_data for init in loaded.graph.initializer)
 
 
+def test_an_export_works_while_transfers_are_blocked(tmp_path: Path):
+    def program(x):
+        return x.at[0].set(1.0)[:, 1:] + jnp.arange(7)
+
+    path = tmp_path / "model.onnx"
+    with jax.transfer_guard("disallow"):
+        to_onnx(program, [("B", 8)], return_mode="file", output_path=path)
+        matches, message = allclose(program, path, [np.ones((5, 8), np.float32)])
+    assert matches, message
+
+
 def test_too_many_weights_for_one_file_are_explained(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("jax2onnx.user_interface._LARGEST_FILE", 1000)
     output = tmp_path / "model.onnx"

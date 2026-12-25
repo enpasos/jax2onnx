@@ -530,6 +530,7 @@ if TYPE_CHECKING:
     ) -> str: ...
 
 
+@jax.transfer_guard("allow")  # The weights have to get into the model.
 def to_onnx(
     fn: Callable[..., Any],
     inputs: Sequence[UserInputSpec],
@@ -925,6 +926,7 @@ def onnx_function(
     )
 
 
+@jax.transfer_guard("allow")
 def allclose(
     fn: Callable[..., Any],
     onnx_model_path: str,
