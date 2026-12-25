@@ -127,6 +127,31 @@ def test_web_export_mode_writes_single_file(tmp_path: Path):
     assert not any(init.external_data for init in loaded.graph.initializer)
 
 
+def test_an_export_works_while_transfers_are_blocked(tmp_path: Path):
+    def program(x):
+        return x.at[0].set(1.0)[:, 1:] + jnp.arange(7)
+
+    path = tmp_path / "model.onnx"
+    with jax.transfer_guard("disallow"):
+        to_onnx(program, [("B", 8)], return_mode="file", output_path=path)
+        matches, message = allclose(program, path, [np.ones((5, 8), np.float32)])
+    assert matches, message
+
+
+def test_too_many_weights_for_one_file_are_explained(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("jax2onnx.user_interface._LARGEST_FILE", 1000)
+    output = tmp_path / "model.onnx"
+    with pytest.raises(ValueError, match="have 1,024 bytes.*export_mode='standard'"):
+        to_onnx(
+            _projection(16),
+            [(1, 16)],
+            return_mode="file",
+            output_path=output,
+            export_mode="web",
+        )
+    assert not output.exists()
+
+
 def test_invalid_export_mode_rejected(tmp_path: Path):
     with pytest.raises(ValueError, match="Unsupported export_mode"):
         to_onnx(

@@ -26,7 +26,8 @@ Use string dimensions such as `"B"` when you want symbolic dynamic axes. `None` 
 
 For direct file export, set `return_mode="file"` and provide `output_path`. Weights of at
 least 1 MiB go to a second file beside the model, such as `model.onnx.data`. Keep both
-files together. Another export to the same path replaces them.
+files together. Another export to the same path replaces them. The second file also allows
+models with more than 2 GB, the limit of a single ONNX file.
 
 For a full export validation checklist, see
 [Validation & Deployment Readiness](validation.md).

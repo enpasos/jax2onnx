@@ -481,7 +481,11 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 * **Errors name your function.** If JAX could not trace a function, for example because of
   `if x.sum() > 0:`, the message named an internal function of jax2onnx and `args[0]`. It
   now names your function with its file and line, and the argument. An `opset` that is no
-  integer, such as `"21"`, gets a clear error too.
+  integer, such as `"21"`, gets a clear error too. So does `export_mode="web"` with weights
+  of more than 2 GB, which do not fit into one ONNX file.
+* **An export works while JAX blocks transfers.** Under `jax.transfer_guard("disallow")`,
+  programs with constants such as `jnp.arange(8)` failed to export, and `allclose` could
+  not evaluate functions with constants.
 
 #### Faster start
 
