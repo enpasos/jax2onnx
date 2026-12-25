@@ -244,7 +244,7 @@ class ConcatClsToken(nnx.Module):
 
     def __call__(self, x: jnp.ndarray) -> jnp.ndarray:
         batch_size = x.shape[0]
-        cls_tokens = jnp.tile(self.cls_token.value, (batch_size, 1, 1))
+        cls_tokens = jnp.tile(self.cls_token[...], (batch_size, 1, 1))
         x = jnp.concatenate([cls_tokens, x], axis=1)
         return x
 
@@ -260,7 +260,7 @@ class PositionalEmbedding(nnx.Module):
         )
 
     def __call__(self, x: jnp.ndarray) -> jnp.ndarray:
-        x = x + self.positional_embedding.value
+        x = x + self.positional_embedding[...]
         return x
 
 

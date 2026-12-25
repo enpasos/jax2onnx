@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from typing import Any, Callable, ClassVar, Final
 
 import equinox as eqx
+import jax
 import jax.core as jax_core
 import jax.numpy as jnp
 import numpy as np
@@ -140,11 +141,12 @@ class PReluPlugin(PrimitiveLeafPlugin):
     @classmethod
     def _patch_call(cls, orig: Callable[..., Any]) -> Callable[..., Any]:
         def wrapped(self: eqx.nn.PReLU, x: Any) -> Any:
-            slope = jnp.asarray(self.negative_slope)
-            x_dtype = getattr(x, "dtype", None)
-            if x_dtype is not None:
-                slope = jnp.asarray(slope, dtype=x_dtype)
-            return cls._PRIM.bind(x, slope)
+            slope = self.negative_slope
+            if jnp.broadcast_shapes(jnp.shape(x), slope.shape) != jnp.shape(x):
+                raise NotImplementedError("PRelu does not enlarge its input")
+            with jax.numpy_dtype_promotion("standard"):
+                dtype = jnp.result_type(x, slope)
+            return cls._PRIM.bind(jnp.asarray(x, dtype), slope.astype(dtype))
 
         return wrapped
 

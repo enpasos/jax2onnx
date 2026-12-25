@@ -317,7 +317,7 @@ class LayerScale(nnx.Module):
         self.gamma = nnx.Param(jnp.ones((dim,), dtype=jnp.float32) * init_value)
 
     def __call__(self, x: jax.Array) -> jax.Array:
-        gamma = jnp.reshape(self.gamma.value, (1, 1, -1))
+        gamma = jnp.reshape(self.gamma[...], (1, 1, -1))
         return x * gamma
 
 
@@ -330,8 +330,8 @@ class LinearLastDim(nnx.Module):
         self.bias = nnx.Param(jax.random.normal(k_b, (out_dim,)))
 
     def __call__(self, x: jax.Array) -> jax.Array:
-        out = jnp.matmul(x, jnp.transpose(self.weight.value))
-        out = out + self.bias.value
+        out = jnp.matmul(x, jnp.transpose(self.weight[...]))
+        out = out + self.bias[...]
         return out
 
 
@@ -711,12 +711,10 @@ class VisionTransformer(nnx.Module):
         self, x: jax.Array, *, capture: bool = False
     ) -> jax.Array | tuple[jax.Array, list[jax.Array]]:
         x = self.patch_embed(x)
-        cls_tokens = jnp.broadcast_to(
-            self.cls_token.value, (x.shape[0], 1, x.shape[-1])
-        )
+        cls_tokens = jnp.broadcast_to(self.cls_token[...], (x.shape[0], 1, x.shape[-1]))
         if self.num_storage_tokens and self.storage_tokens is not None:
             storage_tokens = jnp.broadcast_to(
-                self.storage_tokens.value,
+                self.storage_tokens[...],
                 (x.shape[0], self.num_storage_tokens, x.shape[-1]),
             )
             x = jnp.concatenate([cls_tokens, storage_tokens, x], axis=1)
@@ -774,11 +772,11 @@ class VisionTransformer(nnx.Module):
         """Return detailed per-block activations (pre/post attention & MLP)."""
         tokens = self.patch_embed(x)
         cls_tokens = jnp.broadcast_to(
-            self.cls_token.value, (tokens.shape[0], 1, tokens.shape[-1])
+            self.cls_token[...], (tokens.shape[0], 1, tokens.shape[-1])
         )
         if self.num_storage_tokens and self.storage_tokens is not None:
             storage_tokens = jnp.broadcast_to(
-                self.storage_tokens.value,
+                self.storage_tokens[...],
                 (tokens.shape[0], self.num_storage_tokens, tokens.shape[-1]),
             )
             tokens = jnp.concatenate([cls_tokens, storage_tokens, tokens], axis=1)

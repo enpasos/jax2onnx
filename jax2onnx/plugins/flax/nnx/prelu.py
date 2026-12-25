@@ -135,15 +135,12 @@ class PReluPlugin(PrimitiveLeafPlugin):
     @classmethod
     def _patch_call(cls, orig: Callable[..., Any]) -> Callable[..., Any]:
         def wrapped(self: nnx.PReLU, inputs: Any) -> Any:
-            slope_param = getattr(self, "negative_slope", None)
-            if slope_param is None:
-                return orig(self, inputs)
-            slope_value = getattr(slope_param, "value", slope_param)
-            input_dtype = getattr(inputs, "dtype", None)
-            if input_dtype is not None:
-                slope = jnp.asarray(slope_value, dtype=input_dtype)
+            slope = self.negative_slope.get_value()
+            if self.dtype is None:
+                inputs = jnp.asarray(inputs)
+                slope = jnp.asarray(slope, dtype=inputs.dtype)
             else:
-                slope = jnp.asarray(slope_value)
+                inputs, slope = self.promote_dtype((inputs, slope), dtype=self.dtype)
             return cls._PRIM.bind(inputs, slope)
 
         return wrapped
