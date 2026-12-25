@@ -52,9 +52,8 @@ when a later operation takes their reciprocals. Version 1.2.0
 and [keeps independent Dropout evaluations separate](https://github.com/onnx/ir-py/pull/533).
 
 Version 1.2.0 also [preserves tensor metadata when saving external data](https://github.com/onnx/ir-py/pull/503).
-This matters when saving a returned IR model with `onnx_ir.save`. The
-[state export guide](../user_guide/state_inputs.md#saving-an-ir-model) explains
-how this differs from `to_onnx(..., return_mode="file")`.
+This matters for `to_onnx(..., return_mode="file")`, and when you save a returned
+[IR model](../user_guide/state_inputs.md#saving-an-ir-model) with `onnx_ir.save`.
 
 ## Opset 29
 
