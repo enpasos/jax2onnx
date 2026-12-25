@@ -7,7 +7,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from jax2onnx._compat.jax import JaxprEqn, trace_decomposition
+from jax2onnx._compat.jax import (
+    JaxprEqn,
+    lax_special_function,
+    trace_decomposition,
+)
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins.jax.core.jit import JitPlugin
 
@@ -33,3 +37,13 @@ def lower_decomposition(
                 f"instead of {outer.aval}"
             )
     JitPlugin().lower(ctx, eqn.replace(params={"jaxpr": closed}))
+
+
+def lower_special_function(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
+    """Lower ``eqn`` with the algorithm that the installed JAX uses."""
+    implementation = lax_special_function(eqn.primitive.name)
+    if implementation is None:
+        raise NotImplementedError(
+            f"This JAX version leaves lax.{eqn.primitive.name} to the compiler"
+        )
+    lower_decomposition(ctx, eqn, implementation)
