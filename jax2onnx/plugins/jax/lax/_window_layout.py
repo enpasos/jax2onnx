@@ -79,7 +79,8 @@ class WindowLayout:
         self._added: tuple[int, ...] = tuple(range(len(self._fixed), 2))
         if self._keeps_axes:
             self._prefix = fixed_dims
-        elif len(self._fixed) == 1 and channels:
+        elif len(self._fixed) == 1 and channels and _is_static(fixed_dims):
+            # ONNX Runtime pools an empty batch, but no array without a channel.
             self._added = (0,)
             self._prefix = (1, *fixed_dims)
         elif len(self._fixed) < 2:
