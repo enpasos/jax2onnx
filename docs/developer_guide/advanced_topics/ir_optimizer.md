@@ -192,7 +192,7 @@ belongs to the [canonical plugin example](../plugin_system.md#primitive-plugins)
 | `remove_redundant_transpose_reduce` | graph + functions | Remove transpose/reduce patterns where axes and shapes prove the transpose has no semantic effect. |
 | `remove_redundant_transpose_add_forests` | graph + functions | Collapse broadcast-add forests introduced by layout conversions when every branch can be safely rewired. |
 | `remove_redundant_transpose_pairs` | graph + functions | Fold inverse transpose pairs across shape-preserving elementwise chains. |
-| `remove_redundant_reshape_pairs` | graph + functions | Fold flatten/unflatten pairs across shape-preserving elementwise chains. |
+| `remove_redundant_reshape_pairs` | graph + functions | Fold flatten/unflatten pairs across shape-preserving elementwise chains. At most one size may be unknown: `(B, 4)` and `(4, B)` have as many elements but differ. |
 | `remove_identity_reshapes` | graph + functions | Drop `Reshape`, `Squeeze` and `Unsqueeze` nodes that lead back to a shape the elements had before. |
 | `dequantize_in_loop_bodies` | graph + functions + nested graphs | Dequantize inside a `Loop` body what was dequantized before the loop and what the body hands on unchanged: the body receives the codes of a weight, and it repeats `QuantizeLinear` → `DequantizeLinear` for an activation. Constant scales and zero points that a body receives as loop inputs become constants of the body, so loops nested in it are covered. |
 | `move_dequantize_below_layout_ops` | graph + functions + nested graphs | Apply layout operators before a `QuantizeLinear` → `DequantizeLinear` pair, or on the codes of a weight, so that `DequantizeLinear` feeds its consumer directly. |

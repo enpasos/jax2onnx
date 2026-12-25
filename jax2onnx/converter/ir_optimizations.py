@@ -217,16 +217,25 @@ def _value_const_ints(val: Optional[ir.Value]) -> Optional[Tuple[int, ...]]:
     return tuple(int(x) for x in np_arr.reshape(-1).tolist())
 
 
-def _shapes_compatible(a: Optional[ir.Value], b: Optional[ir.Value]) -> bool:
-    ta, tb = _shape_tuple(a), _shape_tuple(b)
-    if ta is None or tb is None or len(ta) != len(tb):
+def _is_reshaped_back(before: Optional[ir.Value], after: Optional[ir.Value]) -> bool:
+    """Whether ``after``, which has the elements of ``before``, has its shape again."""
+    if before is None or before.shape is None or after is None or after.shape is None:
         return False
-    for da, db in zip(ta, tb):
-        if da == -1 or db == -1:
-            continue
-        if da != db:
-            return False
-    return True
+    if len(before.shape) != len(after.shape):
+        return False
+    pairs = list(zip(before.shape, after.shape, strict=True))
+    differing = [
+        (left, right)
+        for left, right in pairs
+        if left != right or (isinstance(left, ir.SymbolicDim) and left.value is None)
+    ]
+    # The number of elements determines the size of one unknown axis, not of two:
+    # (N, 4) and (4, N) are different shapes.
+    return not differing or (
+        len(differing) == 1
+        and any(isinstance(size, ir.SymbolicDim) for size in differing[0])
+        and all(left != 0 for left, _ in pairs)
+    )
 
 
 # ---------------- Attr access ----------------
@@ -1639,7 +1648,7 @@ def remove_redundant_reshape_pairs_ir(graph: ir.Graph) -> None:
                 i += 1
                 continue
             dst = _node_output(T2)
-            if not _shapes_compatible(src, dst):
+            if not _is_reshaped_back(src, dst):
                 i += 1
                 continue
             allowed_fwd = list(reversed(allowed_nodes))
