@@ -151,6 +151,15 @@ def test_an_unknown_size_is_the_difference_of_two_axes() -> None:
         np.testing.assert_array_equal(result, function(mask, old))
 
 
+@pytest.mark.parametrize("dtype", [np.int8, np.int16, np.int32])
+def test_sizes_overflow_in_small_types_as_in_jax(dtype: type[np.integer]) -> None:
+    def last(x: jax.Array) -> jax.Array:
+        return x[jnp.asarray(x.shape[0]).astype(dtype) - 1]
+
+    for size in (5, 200):
+        assert_matches_jax(last, np.arange(size, dtype=np.float32), specs=[("N",)])
+
+
 def test_a_size_without_an_axis_is_named() -> None:
     def function(x: jax.Array) -> jax.Array:
         return x.sum() * jnp.arange(x.shape[0]).reshape(-1, 2).shape[0]

@@ -220,3 +220,22 @@ def test_dynamic_update_slice_keeps_the_window_inside(start: int, opset: int) ->
         specs=[("B", 5, 3), ("B", 2, 3), jax.ShapeDtypeStruct((), np.int32)],
         opset=opset,
     )
+
+
+@pytest.mark.parametrize("mode", ["clip", "fill"])
+@pytest.mark.parametrize("dtype", [np.int8, np.uint8, np.int16, np.uint32])
+def test_updates_with_positions_of_any_type(dtype: type[np.integer], mode: str) -> None:
+    # An axis can be longer than the largest number of the type.
+    size = 40_000 if dtype is np.int16 else 300
+    limits = np.iinfo(dtype)
+    positions = np.array([0, 3, 100, limits.max, limits.min], dtype)
+
+    def write(x: jax.Array, positions: jax.Array) -> jax.Array:
+        numbers = lax.ScatterDimensionNumbers((), (0,), (0,))
+        ones = jnp.ones(positions.shape, x.dtype)
+        return lax.scatter_add(x, positions[:, None], ones, numbers, mode=mode)
+
+    given = jax.ShapeDtypeStruct(positions.shape, dtype)
+    for shape in ((size,), ("N",)):
+        x = np.arange(size, dtype=np.float32)
+        assert_matches_jax(write, x, positions, specs=[shape, given])

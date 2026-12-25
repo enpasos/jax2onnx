@@ -395,6 +395,9 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   model calculates, had the same problem. `x[i]` now also takes two nodes instead of four.
   [Embedding layers](../user_guide/known_limitations.md#positions-outside-of-an-array)
   still report invalid tokens.
+* **Positions and sizes keep their integer type.** An update at a `uint32` position of
+  2³¹ or more changed the start of the axis instead of the end. A size that the program
+  converts to `int8` or `int16` now overflows in the model as in JAX.
 * **`lax.gather` and `x.at[...]` accept every layout.** `lax.dynamic_slice` under
   `jax.vmap` gave a model that ONNX Runtime cannot run. `jnp.searchsorted` failed if
   `jax.vmap` maps over the table, and so did `jnp.interp` in a jitted function.
