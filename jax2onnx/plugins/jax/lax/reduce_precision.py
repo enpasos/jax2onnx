@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
 
@@ -126,7 +127,7 @@ class ReducePrecisionPlugin(PrimitiveLeafPlugin):
         if np_dtype is None:
             aval = getattr(x_var, "aval", None)
             np_dtype = np.dtype(getattr(aval, "dtype", np.float32))
-        if not np.issubdtype(np_dtype, np.floating):
+        if not jnp.issubdtype(np_dtype, np.floating):
             raise TypeError(
                 "reduce_precision only supports floating dtypes, " f"got '{np_dtype}'."
             )

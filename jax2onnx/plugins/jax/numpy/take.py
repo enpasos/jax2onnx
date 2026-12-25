@@ -180,7 +180,7 @@ class JnpTakePlugin(PrimitiveLeafPlugin):
         indices_dtype: np.dtype[Any] = np.dtype(
             getattr(indices_var.aval, "dtype", np.int64)
         )
-        if not np.issubdtype(indices_dtype, np.integer):
+        if not jnp.issubdtype(indices_dtype, np.integer):
             raise TypeError("jnp.take indices must be integer typed")
 
         indices_shape: tuple[DimInput, ...] = tuple(

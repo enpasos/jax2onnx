@@ -6,6 +6,7 @@ from typing import Any, Sequence, cast
 
 import jax
 from jax import lax
+import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
 
@@ -278,7 +279,7 @@ class ReduceWindowSumPlugin(PrimitiveLeafPlugin):
         out_shape: tuple[DimInput, ...] = tuple(
             getattr(getattr(out_var, "aval", None), "shape", ()) or ()
         )
-        if np.issubdtype(np_dtype, np.integer) or np_dtype == np.bool_:
+        if jnp.issubdtype(np_dtype, np.integer) or np_dtype == np.bool_:
             result = self._lower_integer_sum(
                 ctx,
                 operand_val,
@@ -304,7 +305,7 @@ class ReduceWindowSumPlugin(PrimitiveLeafPlugin):
         use_lppool = (
             opset >= 22
             and abs_input_pattern
-            and np.issubdtype(np_dtype, np.floating)
+            and jnp.issubdtype(np_dtype, np.floating)
             and all(int(v) == 1 for v in base_dilation)
         )
 

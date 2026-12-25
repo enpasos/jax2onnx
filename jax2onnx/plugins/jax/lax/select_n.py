@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
 
@@ -219,7 +220,7 @@ class SelectNPlugin(PrimitiveLeafPlugin):
 
         # --- Integer selector path -------------------------------------------------
         selector_i64 = selector_val
-        if not np.issubdtype(selector_var.aval.dtype, np.integer):
+        if not jnp.issubdtype(selector_var.aval.dtype, np.integer):
             raise TypeError(
                 "select_n with more than two cases requires integer selector"
             )

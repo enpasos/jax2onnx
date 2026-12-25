@@ -180,7 +180,7 @@ class JnpFloorDividePlugin(PrimitiveLeafPlugin):
             desired_name = ctx.fresh_name("jnp_floor_divide_out")
 
         is_zero: ir.Value | None = None
-        if np.issubdtype(out_dtype, np.integer):
+        if jnp.issubdtype(out_dtype, np.integer):
             div_val, is_zero = truncated_quotient(
                 ctx,
                 x_ready,
@@ -190,7 +190,7 @@ class JnpFloorDividePlugin(PrimitiveLeafPlugin):
                 y_shape=tuple(y_var.aval.shape),
                 name_hint="jnp_floor_divide_div",
             )
-            if np.issubdtype(out_dtype, np.unsignedinteger):
+            if jnp.issubdtype(out_dtype, np.unsignedinteger):
                 ctx.bind_value_for_var(out_var, div_val)
                 return
         else:
@@ -203,7 +203,7 @@ class JnpFloorDividePlugin(PrimitiveLeafPlugin):
             div_val.shape = getattr(out_spec, "shape", None)
             _ensure_value_metadata(ctx, div_val)
 
-        if np.issubdtype(out_dtype, np.floating):
+        if jnp.issubdtype(out_dtype, np.floating):
             result = ctx.builder.Floor(div_val, _outputs=[desired_name])
             if getattr(out_spec, "type", None) is not None:
                 result.type = out_spec.type

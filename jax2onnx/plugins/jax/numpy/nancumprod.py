@@ -314,7 +314,7 @@ class JnpNanCumProdPlugin(PrimitiveLeafPlugin):
             _stamp_type_and_shape(work_val, work_shape)
             _ensure_value_metadata(ctx, work_val)
 
-        if np.issubdtype(operand_dtype, np.floating):
+        if jnp.issubdtype(operand_dtype, np.floating):
             is_nan = ctx.builder.IsNaN(
                 work_val,
                 _outputs=[ctx.fresh_name("jnp_nancumprod_is_nan")],

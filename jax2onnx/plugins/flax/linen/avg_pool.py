@@ -17,6 +17,7 @@ from jax2onnx.plugins.plugin_system import (
 )
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.flax.nnx import avg_pool as nnx_avg_pool
+from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx.plugins._ir_shapes import (
     _stamp_type_and_shape,
     is_shape_all_unknown,
@@ -234,6 +235,12 @@ class AvgPoolPlugin(PrimitiveLeafPlugin):
         ):
             _stamp_type_and_shape(
                 x_val, tuple(_to_ir_dim_for_shape(d) for d in x_shape)
+            )
+
+        # Without padding in the mean, Flax divides by float32 counts.
+        if y_val.dtype is not None:
+            x_val = cast_value_to_dtype(
+                ctx, x_val, y_val.dtype, name_hint="avgpool_cast"
             )
 
         rank = len(x_shape)

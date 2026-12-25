@@ -164,7 +164,7 @@ class JnpSumPlugin(PrimitiveLeafPlugin):
 
         # Integer producers must retain their own wrapping before the exact
         # integer sum; fused floating reductions do not preserve that rule.
-        if dtype is None and not np.issubdtype(in_dtype, np.integer):
+        if dtype is None and not jnp.issubdtype(in_dtype, np.integer):
             operand_val = ctx.get_value_for_var(
                 operand_var, name_hint=ctx.fresh_name("jnp_sum_in")
             )
