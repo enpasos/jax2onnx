@@ -38,6 +38,11 @@ from jax2onnx.plugins.jax.lax._positions import (
     with_valid_positions,
 )
 from jax2onnx.plugins.jax.lax._reducers import identity
+from jax2onnx.plugins.jax.lax.gather_utils import (
+    offsets_in_window,
+    positions_on_axis,
+    sizes_as_array,
+)
 
 # Constant positions up to this number need no operator that repeats them.
 _MAX_REPEATED: Final[int] = 1_024
@@ -123,20 +128,6 @@ def _read(data: jax.Array, positions: jax.Array, *, axis: int | None) -> jax.Arr
     )
 
 
-def _numbers(values: Sequence[Any], dtype: Any) -> Any:
-    """An array of sizes, which may be symbolic."""
-    if all(isinstance(value, int) for value in values):
-        return np.asarray(values, dtype=dtype)
-    return jnp.stack([jnp.asarray(value, dtype=dtype) for value in values])
-
-
-def _counted(dtype: Any, shape: tuple[Any, ...], axis: int) -> Any:
-    """An array in which each entry is its position on ``axis``."""
-    if all(isinstance(size, int) for size in shape):
-        return np.indices(shape)[axis].astype(dtype)
-    return lax.broadcasted_iota(dtype, shape, axis)
-
-
 def _starts(
     operand: jax.Array,
     indices: jax.Array,
@@ -154,7 +145,7 @@ def _starts(
         if axis not in named and sizes[axis] != operand.shape[axis]
     ]
     columns = [
-        _counted(indices.dtype, (*batch, 1), axis)
+        positions_on_axis(indices.dtype, (*batch, 1), axis)
         for axis in numbers.scatter_indices_batching_dims
     ]
     columns.append(indices)
@@ -188,8 +179,8 @@ def _update_windows(
     if not written:
         raise NotImplementedError("Several updates of a whole array")
     batch = starts.shape[:-1]
-    totals = _numbers([operand.shape[axis] for axis in written], starts.dtype)
-    limits = _numbers(
+    totals = sizes_as_array([operand.shape[axis] for axis in written], starts.dtype)
+    limits = sizes_as_array(
         [operand.shape[axis] - sizes[axis] for axis in written], starts.dtype
     )
 
@@ -212,18 +203,14 @@ def _update_windows(
     # A window that is larger than one position becomes several positions.
     inner = [axis for axis in written if axis in in_updates]
     lengths = [sizes[axis] for axis in inner]
-    if not all(isinstance(length, int) for length in lengths):
-        raise NotImplementedError("An update of an indexed axis with a symbolic size")
     positions = lax.expand_dims(
         starts, tuple(range(len(batch), len(batch) + len(lengths)))
     )
     if math.prod(lengths) != 1:
-        offsets = np.zeros((*lengths, len(written)), starts.dtype)
-        for column, grid in zip(
-            (written.index(axis) for axis in inner), np.indices(lengths), strict=True
-        ):
-            offsets[..., column] = grid
-        positions = positions + offsets
+        columns = [written.index(axis) for axis in inner]
+        positions = positions + offsets_in_window(
+            starts.dtype, lengths, columns, len(written)
+        )
         if has_spare_places:
             positions = jnp.minimum(positions, totals)
 

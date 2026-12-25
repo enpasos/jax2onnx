@@ -359,6 +359,10 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 * **More calculated sizes export.** This includes `jnp.reshape(y, x.shape)` after a reshape
   that joined two axes of unknown size, as in attention between the pixels of an image, and
   `jnp.full`, `jnp.linspace` and `jax.nn.one_hot` with an unknown size.
+* **Steps and open slices can be combined.** `x[::2, 1:]`, `x[rows, 1:]` and
+  `x.at[::2, 1:].set(0)` failed to export if the size of the second axis is unknown.
+* **New axes work for empty arrays.** `x[:, None, :-1]` stopped in ONNX Runtime if both axes
+  of `x` have an unknown size and the result is empty, as for a sequence of one token.
 * **Attention can be causal for sequences of unknown length.** With a known length, the
   model stores the mask once and not once per head. For 2048 tokens and 32 heads, each layer
   needs 4 MB instead of 128 MB.
