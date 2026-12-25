@@ -188,7 +188,8 @@ def _pow(x: jax.Array, y: jax.Array, **_: Any) -> jax.Array:
     return jnp.where(is_zero, at_zero.astype(result.dtype), result)
 
 
-def _integer_pow(z: jax.Array, *, y: int) -> jax.Array:
+def power_by_multiplication(z: jax.Array, *, y: int) -> jax.Array:
+    """Calculate ``z**y`` as JAX does for complex numbers and integers."""
     result, square, exponent = None, z, abs(y)
     while exponent:
         if exponent & 1:
@@ -284,7 +285,7 @@ _FORMULAS: Final[dict[str, Callable[..., Any]]] = {
     "cosh": _cosh,
     "tanh": _tanh,
     "pow": _pow,
-    "integer_pow": _integer_pow,
+    "integer_pow": power_by_multiplication,
     "square": _square,
     "eq": _eq,
     "ne": _ne,

@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Optional, Sequence, cast
+from typing import Any, Final, Iterable, Optional, Sequence, cast
 
 import jax.numpy as jnp
 import numpy as np
@@ -13,9 +13,10 @@ import onnx_ir as ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
+from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
-from jax2onnx.plugins.jax.lax._formulas import integer_product
+from jax2onnx.plugins.jax.lax import _formulas
 from jax2onnx.plugins.jax.lax._index_utils import (
     _builder_op,
     _const_i64,
@@ -67,6 +68,35 @@ def _maybe_cast_input(
     return cast_val
 
 
+_LARGEST_MAGNITUDE: Final = {
+    ir.DataType.BOOL: 1,
+    ir.DataType.INT8: 2**7,
+    ir.DataType.UINT8: 2**8,
+    ir.DataType.INT16: 2**15,
+    ir.DataType.UINT16: 2**16,
+}
+
+
+def _cannot_overflow(value: ir.Value, extents: Iterable[Any]) -> bool:
+    """Whether a sum over ``extents`` elements of ``value`` fits into INT32."""
+    magnitude = None
+    while magnitude is None:
+        node = value.producer()
+        if node is None or node.op_type != "Cast" or node.inputs[0] is None:
+            return False
+        value = node.inputs[0]
+        magnitude = _LARGEST_MAGNITUDE.get(value.dtype) if value.dtype else None
+    if magnitude == 1:
+        # No array has enough elements to count that far.
+        return True
+    count = 1
+    for extent in extents:
+        if not isinstance(extent, (int, np.integer)):
+            return False
+        count *= int(extent)
+    return count * magnitude < 2**31
+
+
 def _integer_reduce_sum(
     ctx: LoweringContextProtocol,
     operand: ir.Value,
@@ -93,7 +123,24 @@ def _integer_reduce_sum(
         )
 
     reduced_axes = tuple(range(len(shape))) if axes is None else axes
-    if reduced_axes:
+    if reduced_axes and _cannot_overflow(value, [shape[axis] for axis in reduced_axes]):
+        shape = tuple(
+            1 if axis in reduced_axes else extent
+            for axis, extent in enumerate(shape)
+            if keepdims or axis not in reduced_axes
+        )
+        value = builder_reduce_with_axes(
+            ctx,
+            value,
+            op_type="ReduceSum",
+            axes=reduced_axes,
+            keepdims=int(keepdims),
+            name_hint="reduce_sum_count",
+        )
+        value.type = ir.TensorType(work_enum)
+        _stamp_type_and_shape(value, shape)
+        _ensure_value_metadata(ctx, value)
+    elif reduced_axes:
         zero = ctx.builder.add_initializer_from_array(
             name=ctx.fresh_name("reduce_sum_zero"),
             array=np.asarray(0, dtype=work_dtype),
@@ -150,6 +197,14 @@ def _integer_reduce_sum(
     return value
 
 
+def _reduction_work_dtype(op_type: str, dtype: ir.DataType) -> ir.DataType | None:
+    """Return a wider type for an integer type that the operator does not accept."""
+    narrow = {ir.DataType.INT16, ir.DataType.UINT16}
+    if op_type not in {"ReduceMax", "ReduceMin"}:
+        narrow |= {ir.DataType.INT8, ir.DataType.UINT8}
+    return ir.DataType.INT32 if dtype in narrow else None
+
+
 def lower_reduction(
     ctx: LoweringContextProtocol,
     eqn: JaxprEqn,
@@ -182,7 +237,7 @@ def lower_reduction(
         lower_decomposition(
             ctx,
             eqn,
-            integer_product,
+            _formulas.integer_product,
             axes=range(len(operand_shape)) if axes_attr is None else axes_attr,
             shape=out_var.aval.shape,
             dtype=out_var.aval.dtype,
@@ -241,6 +296,11 @@ def lower_reduction(
         "ReduceSum",
         "ReduceSumSquare",
     }:
+        work_dtype = _reduction_work_dtype(op_type, out_dtype_enum)
+        if work_dtype is not None:
+            reduced_input = cast_value_to_dtype(
+                ctx, reduced_input, work_dtype, name_hint="reduce_work"
+            )
         result = builder_reduce_with_axes(
             ctx,
             reduced_input,
@@ -248,8 +308,16 @@ def lower_reduction(
             axes=axes_attr,
             keepdims=keepdims_attr,
             name_hint=op_type.lower(),
-            output_name=desired_name,
+            output_name=None if work_dtype is not None else desired_name,
         )
+        if work_dtype is not None:
+            result.type = ir.TensorType(work_dtype)
+            _stamp_type_and_shape(result, tuple(out_var.aval.shape))
+            # Modulo 2**32 contains modulo 2**8 and 2**16, so a wrapped product
+            # keeps the value that JAX computes in the narrow type.
+            result = cast_value_to_dtype(
+                ctx, result, out_dtype_enum, name_hint=op_type.lower()
+            )
     else:
         raise ValueError(f"Unsupported reduction op: {op_type}")
 
@@ -267,7 +335,7 @@ def lower_boolean_reduction(
     operand_var = eqn.invars[0]
     out_var = eqn.outvars[0]
 
-    if not np.issubdtype(np.dtype(out_var.aval.dtype), np.bool_):
+    if not jnp.issubdtype(np.dtype(out_var.aval.dtype), np.bool_):
         raise NotImplementedError(
             "integer bitwise reduce_and/reduce_or/reduce_xor are not supported; "
             "the boolean reduction lowering only supports boolean outputs"
@@ -286,7 +354,7 @@ def lower_boolean_reduction(
     axes_attr = _normalize_axes(axes, len(operand_shape))
     operand_dtype = np.dtype(operand_var.aval.dtype)
     boolean_operand = operand_val
-    if not np.issubdtype(operand_dtype, np.bool_):
+    if not jnp.issubdtype(operand_dtype, np.bool_):
         # jnp.any/all accept numeric inputs, whose truth value must be computed
         # elementwise before reducing. Reducing the raw numbers can cancel for
         # OR (for example [1, -1]) or hide a zero for AND ([0, -1]).
@@ -331,7 +399,9 @@ def lower_boolean_reduction(
         # identity and remains equivalent for non-empty boolean inputs.
         reduce_op_type = "ReduceSum"
     else:
-        reduce_op_type = "ReduceMin"
+        # The product of zeros and ones is one for an empty dimension, where
+        # ReduceMin returns zero in ONNX Runtime 1.24.
+        reduce_op_type = "ReduceProd"
     reduce_out = builder_reduce_with_axes(
         ctx,
         int_operand,

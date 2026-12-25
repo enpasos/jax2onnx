@@ -10,7 +10,7 @@ import jax.numpy as jnp
 from flax import linen as nn
 from flax import nnx
 
-from jax2onnx.plugins._post_check_onnx_graph import expect_graph
+from jax2onnx.plugins._post_check_onnx_graph import expect_graph, float64_gelu
 from jax2onnx.plugins.flax.test_utils import expect_mlp_precision, linen_to_nnx
 from jax2onnx.plugins.plugin_system import (
     construct_and_call,
@@ -93,17 +93,18 @@ def _mlp_graph_check(batch: str) -> Callable[[Any], bool]:
             [
                 (
                     f"Gemm:{batch}x20 -> Sub:{batch}x20 -> Mul:{batch}x20 -> "
-                    f"Add:{batch}x20 -> Dropout:{batch}x20 -> Gelu:{batch}x20 -> "
-                    f"Gemm:{batch}x10",
+                    f"Add:{batch}x20 -> Dropout:{batch}x20 -> "
+                    f"{float64_gelu(f'{batch}x20')} -> Gemm:{batch}x10",
                     {
                         "counts": {
                             **common,
                             "BatchNormalization": 0,
+                            "Gelu": 0,
                             "Sub": 1,
-                            "Add": 2,
+                            "Add": 4,
                             "Sqrt": 1,
                             "Div": 1,
-                            "Mul": 2,
+                            "Mul": 6,
                         }
                     },
                 ),

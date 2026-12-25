@@ -29,6 +29,7 @@ from jax2onnx.plugins.plugin_system import (
 # ONNX introduced HardSwish in opset 14.
 _HARD_SWISH_MIN_OPSET: Final[int] = 14
 
+_ORIGINAL: Final = jax.nn.hard_swish
 _HARD_SWISH_PRIM: Final[Primitive] = Primitive("jax.nn.hard_swish")
 _HARD_SWISH_PRIM.multiple_results = False
 
@@ -98,7 +99,7 @@ class HardSwishPlugin(PrimitiveLeafPlugin):
 
     @staticmethod
     def abstract_eval(x: AbstractValue) -> ShapedArray:
-        return floating_like(x)
+        return floating_like(x, float64=False)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         x_var = eqn.invars[0]
@@ -193,7 +194,7 @@ class HardSwishPlugin(PrimitiveLeafPlugin):
 
 @HardSwishPlugin._PRIM.def_impl
 def _hard_swish_impl(x: ArrayLike) -> ArrayLike:
-    return jax.nn.hard_swish(x)
+    return _ORIGINAL(x)
 
 
 register_unary_elementwise_batch_rule(HardSwishPlugin._PRIM)

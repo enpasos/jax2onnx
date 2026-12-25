@@ -146,6 +146,36 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 * **`avg_pool` with `count_include_pad=False` accepts float16 and bfloat16.** Flax returns
   float32 for them, and so does the export now. It failed before.
 
+#### Kernels and optimizations of ONNX Runtime
+
+* **`1 % y` of integers returns the result of JAX.** ONNX Runtime turns
+  `(1 / y) * z` into `z / y`, which is another number for integers. In a default
+  session, `1 % y`, `jnp.fmod(1, y)`, `jnp.divmod(1, y)` and `(1 // y) * z` returned
+  wrong values without an error.
+* **float16 products after a change of the first axis no longer end the process.**
+  An example is `jnp.swapaxes(x, 0, 1) @ w` with a constant `w`. ONNX Runtime crashed
+  while it loaded the model.
+* **float64 layers, activations and determinants load.** ONNX Runtime has no float64
+  kernels for convolutions, average pools, `Elu`, `Softplus`, `Gelu`, `Det` and similar
+  operators. The export now uses operators that have one.
+* **`jax.nn.silu` loads at opset 25 and later.** ONNX Runtime accepts `Swish` only in
+  models of opset 24.
+* **Convolutions, average pools and determinants of integers export.** So do derivatives
+  of convolutions with strides, which failed with `NotImplementedError`.
+* **`jnp.hanning`, `jnp.hamming` and `jnp.blackman` are exact for every length.** For the
+  length 1 they returned NaN instead of 1. In float64 they had errors near 1e-8.
+* **The largest and smallest of int64 numbers are exact.** ONNX Runtime before 1.32
+  orders numbers wrongly if they differ only in their lower 32 bits. This affected
+  `jnp.maximum`, `jnp.clip`, `jnp.max` and others.
+* **Powers of integers wrap around.** `x ** 7` stopped at the smallest int32 number on
+  overflow. For int8, int16 and unsigned numbers, even `x ** 2` gave an invalid model.
+* **Norms of images load.** `jnp.linalg.norm(x, axis=(1, 2), keepdims=True)` of an array
+  with four axes gave a model that ONNX Runtime cannot load. Norms now export as one
+  `ReduceL2` or `ReduceL1`.
+* **`jnp.all` of an empty array is true.** It was false in ONNX Runtime 1.24.
+* **`jnp.mean` of integers loads.** It gave an invalid model. float16 numbers are now
+  added in float32, as in JAX, so that a long axis does not overflow.
+
 #### Derivatives inside the model
 
 * **`jax.grad` reaches into `jax.jit`, `lax.scan`, `lax.cond` and `jax.checkpoint`.**

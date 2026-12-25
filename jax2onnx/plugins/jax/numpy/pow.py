@@ -91,6 +91,10 @@ def _index_concrete_exponent(spec: MonkeyPatchSpec) -> MonkeyPatchSpec:
         bound = spec.make_value(orig)
 
         def patched(x1: ArrayLike, x2: ArrayLike) -> Any:
+            if not jnp.issubdtype(jnp.result_type(x1, x2), jnp.inexact):
+                # ONNX Pow does not wrap integers on overflow; JAX multiplies
+                # them, which does.
+                raise NotImplementedError("jnp.power of integers")
             try:
                 x2 = operator.index(x2)
             except TypeError:
@@ -159,7 +163,7 @@ _POWER_PRIM: Final = make_jnp_primitive("jax.numpy.power")
             "input_values": [np.array([3, -2, 7], dtype=np.int32)],
             "expected_output_dtypes": [np.int32],
             "post_check_onnx_graph": EG(
-                ["Pow:3"],
+                ["Mul:3"],
                 no_unused_inputs=True,
             ),
         },

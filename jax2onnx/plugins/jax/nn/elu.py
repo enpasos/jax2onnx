@@ -102,7 +102,7 @@ class EluPlugin(PrimitiveLeafPlugin):
     @staticmethod
     def abstract_eval(x: AbstractValue, alpha: float = 1.0) -> ShapedArray:
         del alpha
-        return floating_like(x)
+        return floating_like(x, float64=False)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         alpha = float(eqn.params.get("alpha", 1.0))

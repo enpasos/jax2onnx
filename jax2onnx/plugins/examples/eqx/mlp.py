@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Callable
+from typing import Any, Callable
 
 import equinox as eqx
 import jax
-from jax2onnx.plugins._post_check_onnx_graph import expect_graph
+from jax2onnx.plugins._post_check_onnx_graph import (
+    expect_by_precision,
+    expect_graph,
+    float64_gelu,
+)
 from jax2onnx.plugins.plugin_system import (
     construct_and_call,
     register_example,
@@ -103,6 +107,40 @@ def _inference_ctor(
     return ctor
 
 
+def _single_check(training: bool, gelu: str) -> Callable[[Any], bool]:
+    return expect_graph(
+        [
+            (
+                "Reshape:1x30 -> Gemm:1x20 -> Reshape:20 -> LayerNormalization:20 -> "
+                f"Dropout:20 -> {gelu} -> Reshape:1x20 -> Gemm:1x10 -> Reshape:10",
+                {"counts": {"Reshape": 4}},
+            ),
+            (
+                "Dropout:20",
+                {"inputs": {1: {"const": 0.2}, 2: {"const_bool": training}}},
+            ),
+        ],
+        no_unused_inputs=True,
+    )
+
+
+def _batched_check(gelu: str) -> Callable[[Any], bool]:
+    return expect_graph(
+        [
+            (
+                "Gemm:8x20 -> LayerNormalization:8x20 -> Dropout:8x20 -> "
+                f"{gelu} -> Gemm:8x10",
+                {"counts": {"Reshape": 0}},
+            ),
+            (
+                "Dropout:8x20",
+                {"inputs": {1: {"const": 0.2}, 2: {"const_bool": True}}},
+            ),
+        ],
+        no_unused_inputs=True,
+    )
+
+
 register_example(
     component="MlpExample",
     description="A simple Equinox MLP (converter pipeline).",
@@ -121,23 +159,9 @@ register_example(
                 dropout_key=with_prng_key(2),
             ),
             "input_shapes": [(30,)],
-            "post_check_onnx_graph": expect_graph(
-                [
-                    (
-                        "Reshape:1x30 -> Gemm:1x20 -> Reshape:20 -> LayerNormalization:20 -> Dropout:20 -> Gelu:20 -> Reshape:1x20 -> Gemm:1x10 -> Reshape:10",
-                        {"counts": {"Reshape": 4}},
-                    ),
-                    (
-                        "Dropout:20",
-                        {
-                            "inputs": {
-                                1: {"const": 0.2},
-                                2: {"const_bool": True},
-                            }
-                        },
-                    ),
-                ],
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                _single_check(True, "Gelu:20"),
+                _single_check(True, float64_gelu("20")),
             ),
             "skip_numeric_validation": True,
         },
@@ -150,23 +174,9 @@ register_example(
                 linear2_key=with_prng_key(4),
             ),
             "input_shapes": [(30,)],
-            "post_check_onnx_graph": expect_graph(
-                [
-                    (
-                        "Reshape:1x30 -> Gemm:1x20 -> Reshape:20 -> LayerNormalization:20 -> Dropout:20 -> Gelu:20 -> Reshape:1x20 -> Gemm:1x10 -> Reshape:10",
-                        {"counts": {"Reshape": 4}},
-                    ),
-                    (
-                        "Dropout:20",
-                        {
-                            "inputs": {
-                                1: {"const": 0.2},
-                                2: {"const_bool": False},
-                            }
-                        },
-                    ),
-                ],
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                _single_check(False, "Gelu:20"),
+                _single_check(False, float64_gelu("20")),
             ),
         },
         {
@@ -179,23 +189,8 @@ register_example(
                 dropout_key=with_prng_key(7),
             ),
             "input_shapes": [(8, 30)],
-            "post_check_onnx_graph": expect_graph(
-                [
-                    (
-                        "Gemm:8x20 -> LayerNormalization:8x20 -> Dropout:8x20 -> Gelu:8x20 -> Gemm:8x10",
-                        {"counts": {"Reshape": 0}},
-                    ),
-                    (
-                        "Dropout:8x20",
-                        {
-                            "inputs": {
-                                1: {"const": 0.2},
-                                2: {"const_bool": True},
-                            }
-                        },
-                    ),
-                ],
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                _batched_check("Gelu:8x20"), _batched_check(float64_gelu("8x20"))
             ),
             "skip_numeric_validation": True,
         },

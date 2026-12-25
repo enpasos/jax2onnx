@@ -493,7 +493,7 @@ def _constant_singleton_views() -> tuple[Any, ...]:
             ),
             "input_shapes": [("B", 4)],
             "post_check_onnx_graph": EG(
-                ["Slice:1x4 -> Squeeze:4 -> Reshape:1x4 -> Expand:Bx4"],
+                ["Slice:1x4 -> Expand:Bx4"],
                 symbols={"B": None},
                 no_unused_inputs=True,
             ),

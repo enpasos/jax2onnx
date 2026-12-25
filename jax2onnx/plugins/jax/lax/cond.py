@@ -120,7 +120,7 @@ def _extract_branches(
             "expected_output_dtypes": [with_requested_dtype(), with_requested_dtype()],
             "post_check_onnx_graph": EG(
                 [
-                    "Greater:11x3x4 -> Cast:11x3x4 -> ReduceMin -> Cast -> If",
+                    "Greater:11x3x4 -> Cast:11x3x4 -> ReduceProd -> Cast -> If",
                 ],
             ),
         },

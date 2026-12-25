@@ -28,6 +28,7 @@ from jax2onnx.converter.typing_support import (
 )
 from jax2onnx._compat.jax import JaxprEqn, Primitive, ShapedArray
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins.jax.nn._builder_utils import floating_like
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     construct_and_call,
@@ -260,52 +261,6 @@ def _same_upper_pads_static(
     return pads_beg, pads_end
 
 
-def _const_from_array(
-    ctx: LoweringContextProtocol,
-    arr: np.ndarray[Any, np.dtype[Any]],
-    name: str | None = None,
-) -> ir.Value:
-    builder = ctx.builder
-    base_name = name or "const"
-    name_hint = ctx.fresh_name(base_name)
-    np_arr = np.asarray(arr)
-
-    builder_mode = bool(getattr(builder, "_function_mode", False))
-    inside_function = bool(
-        getattr(ctx, "_inside_function_scope", False)
-        or getattr(ctx, "_function_mode", False)
-    )
-
-    if not inside_function and not builder_mode:
-        init_value: ir.Value = builder.add_initializer_from_array(
-            name=name_hint, array=np_arr
-        )
-        return init_value
-
-    value = ir.Value(
-        name=name_hint,
-        type=ir.TensorType(numpy_dtype_to_ir(np_arr.dtype)),
-        shape=ir.Shape(tuple(int(d) for d in np_arr.shape)),
-        const_value=ir.tensor(np_arr),
-    )
-
-    handler = getattr(ctx, "_handle_initializer_append", None)
-    if callable(handler):
-        handler(value)
-        return value
-
-    init_list = getattr(ctx, "_initializers", None)
-    if init_list is not None and hasattr(init_list, "append"):
-        init_list.append(value)
-        return value
-
-    builder_inits = getattr(builder, "initializers", None)
-    if isinstance(builder_inits, list):
-        builder_inits.append(value)
-
-    return value
-
-
 def _require_builder(ctx: LoweringContextProtocol) -> IRBuilderProtocol:
     return ctx.builder
 
@@ -314,7 +269,6 @@ def _maybe_fold_param_transpose(
     ctx: LoweringContextProtocol,
     val: ir.Value,
     perm: Sequence[int],
-    name: str = "folded_param",
 ) -> ir.Value:
     const = getattr(val, "const_value", None)
     if const is None:
@@ -325,7 +279,10 @@ def _maybe_fold_param_transpose(
         # Couldn't read data -> safe fallback
         return _transpose(ctx, val, perm)
     arr_t = np.transpose(arr, tuple(int(p) for p in perm))
-    return _const_from_array(ctx, arr_t, name)
+    folded: ir.Value = ctx.builder.add_initializer_from_array(
+        name=ctx.fresh_name("kernel_transposed"), array=arr_t
+    )
+    return folded
 
 
 # ---------- typing helpers ----------
@@ -1614,6 +1571,7 @@ class ConvPlugin(PrimitiveLeafPlugin):
     ) -> ShapedArray:
         # Compute shapes using ONLY lax.* — never call (patched) nnx.Conv.__call__ here.
         # Calling the original would re-enter prim.bind and recurse.
+        floating_like(x, float64=False)
         x_shape = tuple(x.shape)
         k_shape = tuple(kernel.shape)
         x_dtype = getattr(x, "dtype", jnp.float32)
@@ -1859,7 +1817,7 @@ class ConvPlugin(PrimitiveLeafPlugin):
             k_rank - 2,
             *range(0, k_rank - 2),
         )  # (spatial..., I, O) -> (O, I, spatial...)
-        k_oih = _maybe_fold_param_transpose(ctx, k_val, k_perm, name="kernel_oih")
+        k_oih = _maybe_fold_param_transpose(ctx, k_val, k_perm)
 
         # Conv attributes
         conv_attrs: dict[str, Any] = {"strides": strides, "dilations": dilations}
@@ -2045,25 +2003,6 @@ class ConvPlugin(PrimitiveLeafPlugin):
             ),
         ]
 
-    # --- Back-compat for patching in environments that use `patch_info()` ---
-    @staticmethod
-    def patch_info() -> dict[str, Any]:
-        """
-        Some runners still call `patch_info()` instead of `binding_specs()`.
-        Provide a shim that applies the same monkey patch at activation time.
-        """
-
-        def _wrapper(orig: Callable[..., Any]) -> Callable[..., Any]:
-            return ConvPlugin._make_patch(orig)
-
-        return {
-            "patch_targets": [nnx.Conv],
-            "patch_function": _wrapper,
-            "target_attribute": "__call__",
-            # Expose the primitive on `flax.nnx.conv_p` too (old-world compat)
-            "extra_assignments": [("flax.nnx", "conv_p", ConvPlugin._PRIM)],
-        }
-
 
 @ConvPlugin._PRIM.def_impl
 def _impl(
@@ -2131,20 +2070,3 @@ try:
 except Exception as _e:
     # Do not fail import-time; activation will call `ensure_abstract_eval_bound` again.
     logger.debug("conv plugin eager init skipped: %s", _e)
-
-    def patch_info() -> dict[str, Any]:
-        """
-        Some runners still call `patch_info()` instead of `binding_specs()`.
-        Provide a shim that applies the same monkey patch at activation time.
-        """
-
-        def _wrapper(orig: Callable[..., Any]) -> Callable[..., Any]:
-            return ConvPlugin._make_patch(orig)
-
-        return {
-            "patch_targets": [nnx.Conv],
-            "patch_function": _wrapper,
-            "target_attribute": "__call__",
-            # Expose the primitive on `flax.nnx.conv_p` too (old-world compat)
-            "extra_assignments": [("flax.nnx", "conv_p", ConvPlugin._PRIM)],
-        }

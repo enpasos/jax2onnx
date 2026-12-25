@@ -26,6 +26,7 @@ from jax2onnx.plugins.jax.nn._builder_utils import (
 )
 
 
+_ORIGINAL: Final = jax.nn.identity
 _IDENTITY_PRIM: Final[Primitive] = Primitive("jax.nn.identity")
 _IDENTITY_PRIM.multiple_results = False
 
@@ -129,7 +130,7 @@ class IdentityPlugin(PrimitiveLeafPlugin):
 
 @IdentityPlugin._PRIM.def_impl
 def _identity_impl(x: ArrayLike) -> ArrayLike:
-    return jax.nn.identity(x)
+    return _ORIGINAL(x)
 
 
 register_unary_elementwise_batch_rule(IdentityPlugin._PRIM)

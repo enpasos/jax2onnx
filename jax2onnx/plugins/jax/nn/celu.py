@@ -103,6 +103,8 @@ class CeluPlugin(PrimitiveLeafPlugin):
     @staticmethod
     def abstract_eval(x: AbstractValue, alpha: float = 1.0) -> ShapedArray:
         del alpha
+        if x.dtype != jnp.float32:
+            raise NotImplementedError("ONNX Celu computes in float32 only")
         return floating_like(x)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:

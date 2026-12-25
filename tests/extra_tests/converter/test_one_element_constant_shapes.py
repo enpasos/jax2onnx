@@ -15,7 +15,7 @@ import onnxruntime as ort
 import pytest
 
 from jax2onnx import to_onnx
-from jax2onnx.converter.ir_optimizations import propagate_elementwise_shapes_ir
+from jax2onnx.converter.value_metadata import complete_value_metadata
 
 
 def _check_export(fn: Callable[[jax.Array], jax.Array], x: np.ndarray) -> None:
@@ -84,7 +84,7 @@ def _refreshed_shape(
     )
     node = ir.Node("", op_type, [x, constant])
     graph = ir.Graph([x], node.outputs, nodes=[node], initializers=[constant])
-    propagate_elementwise_shapes_ir(graph)
+    complete_value_metadata(graph)
     return node.outputs[0].shape
 
 

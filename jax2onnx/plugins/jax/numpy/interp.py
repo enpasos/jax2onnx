@@ -38,6 +38,14 @@ _INTERP_PRIM: Final = make_jnp_primitive("jax.numpy.interp")
 BatchDim: TypeAlias = int | None
 
 
+def _inexact_type(*operands: jax.Array) -> np.dtype[Any]:
+    """The type in which JAX calculates; only 64-bit integers lead to float64."""
+    dtype: np.dtype[Any] = np.dtype(jnp.result_type(*operands))
+    if jnp.issubdtype(dtype, jnp.inexact):
+        return dtype
+    return np.dtype(np.float64 if dtype.itemsize == 8 else np.float32)
+
+
 def _interp(
     x: jax.Array,
     xp: jax.Array,
@@ -51,7 +59,7 @@ def _interp(
     ``known_xp`` and ``known_fp`` are the values of tables that are constants.
     """
     # JAX prepares the positions and the values in separate types.
-    positions, values = jnp.result_type(x, xp, float), jnp.result_type(fp, float)
+    positions, values = _inexact_type(x, xp), _inexact_type(fp)
     x, xp, fp = x.astype(positions), xp.astype(positions), fp.astype(values)
     last = xp.shape[0] - 1
 
@@ -175,7 +183,6 @@ def _abstract_eval_via_orig(
                 np.asarray([0, 10, 30], dtype=np.int32),
             ],
             "expected_output_dtypes": [np.float32],
-            "run_only_f32_variant": True,
         },
     ],
 )

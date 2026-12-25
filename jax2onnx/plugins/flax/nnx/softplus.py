@@ -62,7 +62,7 @@ class SoftplusPlugin(PrimitiveLeafPlugin):
     # ---------- abstract eval ----------
     @staticmethod
     def abstract_eval(x: AbstractValue) -> ShapedArray:
-        return floating_like(x)
+        return floating_like(x, float64=False)
 
     # ---------- lowering (IR) ----------
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:

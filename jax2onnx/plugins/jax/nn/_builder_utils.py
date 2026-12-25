@@ -17,13 +17,17 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _stamp_type_and_shape
 
 
-def floating_like(x: AbstractValue) -> ShapedArray:
+def floating_like(x: AbstractValue, *, float64: bool = True) -> ShapedArray:
     """Return the result of a function that keeps a floating-point type.
 
     The original implementation is traced for integers, whose result type
     differs between functions: ``relu`` keeps them, ``gelu`` returns floats.
+    It is also traced where ``float64=False`` states that ONNX Runtime has no
+    float64 kernel for the operator.
     """
-    if not jnp.issubdtype(x.dtype, jnp.floating):
+    if not jnp.issubdtype(x.dtype, jnp.floating) or (
+        x.dtype == jnp.float64 and not float64
+    ):
         raise NotImplementedError(f"The activation of {x.dtype} values")
     return ShapedArray(x.shape, x.dtype)
 

@@ -20,6 +20,7 @@ from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.jax.lax.reduce_window_sum import reduce_window_sum
+from jax2onnx.plugins.jax.nn._builder_utils import floating_like
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -84,7 +85,7 @@ def _avg_pool_forward(
     elif arr.ndim == num_spatial + 2:
         squeeze_batch = False
     else:
-        raise ValueError(
+        raise NotImplementedError(
             f"eqx AvgPool expects rank {num_spatial + 1} (no batch) or "
             f"{num_spatial + 2} (with batch); got {arr.ndim}."
         )
@@ -159,6 +160,7 @@ class AvgPoolPlugin(PrimitiveLeafPlugin):
         strides: tuple[int, ...],
         padding: tuple[tuple[int, int], ...],
     ) -> ShapedArray:
+        floating_like(x, float64=False)
         x_spec = jax.ShapeDtypeStruct(x.shape, x.dtype)
         out_spec = jax.eval_shape(
             lambda v: _avg_pool_forward(
