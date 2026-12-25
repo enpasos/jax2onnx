@@ -256,7 +256,7 @@ class IRContext:
         self._external_flag_resolver: Callable[[str], ir.Value] | None = None
         self._state_inputs: StateInputs | None = None
         self._const_folder = ConstantFolder()
-        # The results of index calculations that need no input of the model.
+        # Constants, and the results of index calculations that need no input.
         self._constants: dict[ir.Value, np.ndarray] = {}
         # Integers that are calculated from the sizes of symbolic axes.
         self._sizes: dict[ir.Value, tuple[Any, ...]] = {}
@@ -662,6 +662,7 @@ class IRContext:
         else:
             self.builder.initializers.append(value)
 
+        self._constants[value] = array
         try:
             self.builder._var2val[var] = value
         except TypeError:

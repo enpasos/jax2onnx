@@ -58,11 +58,6 @@ def test_scatter_payload_propagates_loop_extent():
         "bcast_out_",
         predicate=lambda v: _value_dims(v)[:2] == (1, STACK_WIDTH),
     )
-    scatter_out = _find_value(
-        ir_model,
-        "scatter_out_",
-        predicate=lambda v: _value_dims(v)[:1] == (STACK_WIDTH,),
-    )
     expand_out = _find_value(
         ir_model,
         "bcast_out_",
@@ -70,7 +65,6 @@ def test_scatter_payload_propagates_loop_extent():
     )
 
     assert loop_out.meta.get(AXIS_META_KEY) == STACK_WIDTH
-    assert scatter_out.meta.get(AXIS_META_KEY) == STACK_WIDTH
     assert reshape_out.meta.get(AXIS_META_KEY) == STACK_WIDTH
     assert expand_out.meta.get(AXIS_META_KEY) == STACK_WIDTH
     assert concat_out.meta.get(AXIS_META_KEY) == STACK_WIDTH

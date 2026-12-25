@@ -161,8 +161,8 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 * **`lax.gather` and `x.at[...]` accept every layout.** `lax.dynamic_slice` under
   `jax.vmap` gave a model that ONNX Runtime cannot run. `jnp.searchsorted` failed if
   `jax.vmap` maps over the table, and so did `jnp.interp` in a jitted function.
-* **Updates need fewer operators.** `x.at[:, ::2, 1].min(3.0)` took 89 nodes and now
-  takes 4. If the positions are known, the model stores them as a constant.
+* **Known positions become constants.** `x.at[:, ::2, 1].min(3.0)` took 89 nodes and
+  takes 4 now, and `jnp.insert(x, 1, 7.0, axis=1)` takes 18 instead of 305.
 * **`jnp.interp` handles every table of NumPy.** A position that occurs twice at the
   end of the table, as in a step function, returned NaN, and so did tables with
   infinite positions or values.

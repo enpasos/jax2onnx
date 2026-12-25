@@ -35,6 +35,7 @@ def _operators(model: Any) -> list[str]:
         (lambda x: x.at[0, 1:, 2:].set(0.0), None),
         (lambda x: x.at[:, ::2, 1].min(3.0), None),
         (lambda x: lax.dynamic_update_slice(x, x[:, :1], (0, 5, 0)), None),
+        (lambda x: x[0].at[jnp.tril_indices(3)].set(0.0), None),
         (lambda x: jax.vmap(lambda r, i: r.at[i].set(5.0))(x, jnp.arange(2)), None),
     ],
 )

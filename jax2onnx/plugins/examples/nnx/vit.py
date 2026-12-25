@@ -463,10 +463,7 @@ register_example(
             "post_check_onnx_graph": EG(
                 [
                     "Slice -> Squeeze",
-                    {
-                        "path": "Transpose:50xBx256 -> Gather:Bx256",
-                        "inputs": {1: {"const": 0.0}},
-                    },
+                    {"path": "Gather:Bx256", "inputs": {1: {"const": 0.0}}},
                 ],
                 mode="any",
                 symbols={"B": None},
