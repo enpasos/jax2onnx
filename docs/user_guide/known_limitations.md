@@ -96,6 +96,20 @@ behavior, make the intended inference behavior explicit before export. Pass
 runtime flags as explicit inputs only when those flags should remain part of the
 ONNX model interface.
 
+### Positions outside of an array
+
+If a position in the array `i` lies outside of `x`, `x[i]` reads the nearest element, and
+`jnp.take(x, i)` returns NaN for it. An exported model does the same, with two exceptions.
+In these cases, ONNX Runtime stops with the error `indices element out of data bounds`:
+
+- An embedding layer, such as `nnx.Embed`, `nn.Embed` or `eqx.nn.Embedding`, reads a token
+  that does not exist.
+- `jnp.take` uses positions that the caller passes to the model, or constant positions on
+  an axis of unknown size.
+
+A check in the model would cost time for every embedding. If invalid tokens can occur, check
+them before you call the model, or limit them in the exported function with `jnp.clip`.
+
 ## Dtypes and Model Preparation
 
 Export follows the prepared JAX computation. Shape-only input specs default to

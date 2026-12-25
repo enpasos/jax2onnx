@@ -368,6 +368,13 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 * **`lax.dynamic_slice` keeps the window inside the array.** A start outside the array
   gave wrong values. JAX moves the window to the nearest valid position, and the
   model now does the same.
+* **Positions outside of an array give the results of JAX.** If one position in the array
+  `i` was too large, `x[i]` made ONNX Runtime stop with an error, although JAX reads the
+  nearest element. For this reason, `jax.scipy.ndimage.map_coordinates` failed for points
+  outside of the image. The derivative of `x[i]`, and `jnp.take` with positions that the
+  model calculates, had the same problem. `x[i]` now also takes two nodes instead of four.
+  [Embedding layers](../user_guide/known_limitations.md#positions-outside-of-an-array)
+  still report invalid tokens.
 * **`lax.gather` and `x.at[...]` accept every layout.** `lax.dynamic_slice` under
   `jax.vmap` gave a model that ONNX Runtime cannot run. `jnp.searchsorted` failed if
   `jax.vmap` maps over the table, and so did `jnp.interp` in a jitted function.
@@ -386,6 +393,8 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   [Complex numbers](../user_guide/known_limitations.md#complex-numbers).
 * **`jnp.conj` of a real array with two columns returns the array.** The export
   took the columns for real and imaginary parts and negated the second one.
+* **Copies of complex arrays load.** ONNX Runtime rejected models with
+  `jnp.array(z, copy=True)`, and `jax.device_put(z)` could not be exported.
 
 #### Other fixes
 
@@ -417,6 +426,8 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   folder, it added its weights to the old ones, so `model.onnx.data` grew with every export.
   An export now replaces both files, and it needs less memory because it no longer copies
   the weights. This affected the releases 0.10.2 to 0.21.0.
+* **`jax.device_put` accepts several arrays.** The solvers `cg`, `gmres` and `bicgstab` of
+  `jax.scipy.sparse.linalg` use it and could not be exported.
 * **An output can be an input.** With `input_names` and `output_names`, a function that
   returns an input unchanged or an array twice failed to export, for example
   `lambda x: (x, x + 1)`. With `output_names` alone, the input got the name of the output.

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import jax
@@ -12,7 +13,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from tests.extra_tests.helpers.runtime import assert_matches_jax
+from tests.extra_tests.helpers.runtime import assert_matches_jax, op_types
+
+_TABLE = np.arange(12, dtype=np.float32).reshape(4, 3)
+_POSITIONS = np.array([0, 5, -1, -9, 3], np.int32)
 
 
 def _random_gather(
@@ -108,4 +112,100 @@ def test_windows_of_a_batch_with_a_symbolic_size() -> None:
         x,
         starts,
         specs=[("B", 5, 6), jax.ShapeDtypeStruct(("B", 2), np.int32)],
+    )
+
+
+def _sum_of_repeated_reads(x: jax.Array, i: jax.Array) -> jax.Array:
+    return lax.scan(lambda total, _: (total + x[i].sum(), total), 0.0, length=3)[0]
+
+
+def _read_rows(x: jax.Array, rows: jax.Array) -> jax.Array:
+    """Read elements at positions that are joined to rows without ``x[i, j]``."""
+    numbers = lax.GatherDimensionNumbers((), (0, 1), (0, 1))
+    return lax.gather(x, rows, numbers, (1, 1), mode="promise_in_bounds")
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda x, i: x[i],
+        lambda x, i: x[:, i],
+        lambda x, i: x[i, i],
+        lambda x, i: x[i[:, None], i],
+        lambda x, i: x[i, 1],
+        lambda x, i: x[jnp.abs(i) + 1],
+        lambda x, i: x[i.astype(np.uint8)],
+        lambda x, i: x.astype(np.int16)[i.astype(np.int16)],
+        lambda x, i: x.at[i].get(mode="clip"),
+        lambda x, i: jnp.take(x, i, axis=1, mode="clip"),
+        lambda x, i: jax.vmap(lambda row: row[i])(x),
+        lambda x, i: jax.jit(lambda i: x[i])(i),
+        _sum_of_repeated_reads,
+        lambda x, i: lax.scan(lambda i, _: (i + 1, x[i]), i, length=3)[1],
+        lambda x, i: _read_rows(x, jnp.stack([i, 1 - i], axis=1)),
+        lambda x, i: _read_rows(x, jnp.stack([i[:2] % 4, i[2:4]])),
+    ],
+)
+def test_positions_outside_read_the_nearest_element(
+    read: Callable[..., Any],
+) -> None:
+    assert_matches_jax(read, _TABLE, _POSITIONS)
+    assert_matches_jax(lambda x: read(x, jnp.asarray(_POSITIONS)), _TABLE)
+    assert_matches_jax(
+        read,
+        _TABLE,
+        _POSITIONS,
+        specs=[("B", 3), jax.ShapeDtypeStruct(_POSITIONS.shape, np.int32)],
+    )
+
+
+@pytest.mark.parametrize("axis", [0, 1])
+def test_reads_need_one_operator_to_stay_inside(axis: int) -> None:
+    def read(x: jax.Array, i: jax.Array) -> jax.Array:
+        return x[i] if axis == 0 else x[:, i]
+
+    model = assert_matches_jax(read, _TABLE, _POSITIONS)
+    assert [node.op_type for node in model.graph.node] == ["Clip", "Gather"]
+
+
+@pytest.mark.parametrize("x64", [False, True])
+@pytest.mark.parametrize(
+    "positions",
+    [
+        lambda x: jnp.argmax(x, axis=0),
+        lambda x: jnp.argsort(x[:, 0]),
+        lambda x: jnp.arange(x.shape[0]),
+        lambda x: lax.top_k(x[:, 0], 2)[1][:, None],
+        lambda x: jnp.minimum(jnp.argmin(x, axis=0), 1).astype(np.uint8),
+        lambda x: jnp.where(x[:, 0] > 2, 3, -4),
+    ],
+)
+def test_valid_positions_need_no_limits(
+    positions: Callable[..., Any], x64: bool
+) -> None:
+    for read in (lambda x: x[positions(x)], lambda x: jnp.take(x, positions(x), 0)):
+        with jax.enable_x64(x64):
+            operators = op_types(assert_matches_jax(read, _TABLE))
+        assert not operators & {"Clip", "Max"}, operators
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda x, i: x[i],
+        lambda x, i: x[i, jnp.argmax(x, axis=0)[:1]],
+        lambda x, i: jnp.take(x, i, axis=0, mode="clip"),
+        lambda x, i: jax.grad(lambda x: (x[i] ** 2).sum())(x),
+    ],
+)
+def test_int64_positions_are_shortened_as_in_jax(read: Callable[..., Any]) -> None:
+    positions = [1, -1, 9, -9, 2**31, 2**32 - 1, 2**32 + 1, 1 - 2**32]
+    with jax.enable_x64():
+        assert_matches_jax(read, _TABLE, np.array(positions, np.int64))
+
+
+@pytest.mark.parametrize("axis", [0, 1])
+def test_take_marks_calculated_positions_outside(axis: int) -> None:
+    assert_matches_jax(
+        lambda x, i: jnp.take(x, i + 1, axis=axis), _TABLE, _POSITIONS, atol=0
     )

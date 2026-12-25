@@ -8,7 +8,6 @@ import numpy as np
 from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.lax import _matrix_formulas
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -129,7 +128,7 @@ class QrPlugin(PrimitiveLeafPlugin):
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         if eqn.params["pivoting"]:
             raise NotImplementedError("qr with pivoting=True is not supported yet")
-        lower_decomposition(
+        _matrix_formulas.lower_formula(
             ctx,
             eqn,
             _matrix_formulas.qr,
