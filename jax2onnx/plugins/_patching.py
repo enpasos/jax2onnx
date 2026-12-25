@@ -14,7 +14,7 @@ from typing import Any, Callable, Final, Iterator, Tuple, Union
 import jax
 import numpy as np
 
-from jax2onnx._compat.jax import as_weakly_typed
+from jax2onnx._compat.jax import InconclusiveDimensionOperation, as_weakly_typed
 from jax2onnx.plugins._compile_time import is_outside_export, original_results
 from jax2onnx.plugins._optional_libraries import is_usable
 
@@ -22,6 +22,16 @@ logger: logging.Logger = logging.getLogger(__name__)
 
 # Whether a patched function runs, which may still decline the call.
 inside_a_patch: ContextVar[bool] = ContextVar("jax2onnx_inside_a_patch", default=False)
+
+# A patch raises these for a call that it cannot lower. The errors of JAX say that it
+# needs the number of an array that the model calculates, or the size of an unknown axis.
+_DECLINES: Final[tuple[type[Exception], ...]] = (
+    NotImplementedError,
+    InconclusiveDimensionOperation,
+    jax.errors.ConcretizationTypeError,
+    jax.errors.TracerArrayConversionError,
+    jax.errors.TracerIntegerConversionError,
+)
 
 _MISSING: Final[object] = object()
 _POSITIONAL: Final = (
@@ -236,7 +246,7 @@ def _wrap_patch(
 ) -> Callable[..., Any]:
     """Give ``patched`` the calling convention and attributes of ``original``.
 
-    ``patched`` may raise ``NotImplementedError`` for a call it cannot lower.
+    ``patched`` may raise one of the errors in ``_DECLINES``.
     ``check_dtypes`` compares results that may be weakly typed with ``original``,
     which must then have no side effects.
     """
@@ -260,7 +270,7 @@ def _wrap_patch(
                 if check_dtypes and _needs_a_dtype_check((args, kwargs)):
                     result = _with_original_dtypes(original, args, kwargs, result)
                 return result
-            except NotImplementedError as refusal:
+            except _DECLINES as refusal:
                 declined = refusal
             finally:
                 inside_a_patch.reset(token)

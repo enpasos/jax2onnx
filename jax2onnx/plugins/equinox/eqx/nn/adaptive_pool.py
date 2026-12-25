@@ -208,6 +208,8 @@ class AdaptivePoolPlugin(PrimitiveLeafPlugin):
                 f"AdaptivePool expected rank {spatial_rank + 1} or "
                 f"{spatial_rank + 2}; got {rank}."
             )
+        if not all(isinstance(size, int) for size in x_shape[-spatial_rank:]):
+            raise NotImplementedError("The windows of an unknown size are calculated.")
 
         if rank == spatial_rank + 1:
             out_shape = (x_shape[0], *tuple(int(v) for v in target_shape))
@@ -271,10 +273,6 @@ class AdaptivePoolPlugin(PrimitiveLeafPlugin):
         kernel_shape: list[int] = []
         all_divisible = True
         for in_dim, out_dim in zip(spatial_dims, target_shape, strict=False):
-            if not isinstance(in_dim, (int, np.integer)):
-                raise NotImplementedError(
-                    "AdaptivePool lowering currently requires static spatial input dims."
-                )
             in_dim_i = int(in_dim)
             if in_dim_i <= 0 or int(out_dim) <= 0:
                 raise ValueError(

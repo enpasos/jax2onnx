@@ -451,6 +451,11 @@ class ForiLoopPlugin(PrimitiveLeafPlugin):
     def _fori_loop_binding(
         cls, lower: Any, upper: Any, body_fun: Any, init_val: Any
     ) -> Any:
+        # An error for bounds without known numbers declines the call. JAX then turns
+        # the function into a while loop.
+        first = int(np.asarray(lower).item())
+        trip_count = max(int(np.asarray(upper).item()) - first, 0)
+
         leaves, treedef = tree_util.tree_flatten(init_val)
         leaves = [
             _canon_int(leaf) if isinstance(leaf, (int, np.integer)) else leaf
@@ -478,17 +483,13 @@ class ForiLoopPlugin(PrimitiveLeafPlugin):
                 *body_jaxpr.invars[1:],
             ],
         )
-        trip_count = int(np.asarray(upper).item()) - int(np.asarray(lower).item())
-        if trip_count < 0:
-            trip_count = 0
-
         flat_result = cls._PRIM.bind(
             *body_consts,
             *leaves,
             body_jaxpr=body_jaxpr,
             num_consts=len(body_consts),
             trip_count=trip_count,
-            lower=int(lower),
+            lower=first,
         )
         return tree_util.tree_unflatten(treedef, flat_result)
 

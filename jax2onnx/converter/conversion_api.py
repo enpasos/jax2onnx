@@ -22,6 +22,7 @@ from functools import partial
 import inspect
 import logging
 import os
+import re
 from types import BuiltinFunctionType, FunctionType, MethodType
 
 import jax
@@ -31,6 +32,7 @@ import onnx_ir as ir
 from onnx_ir import Attr, AttributeType
 from onnx_ir.traversal import RecursiveGraphIterator
 
+from jax2onnx._compat.jax import InconclusiveDimensionOperation
 from jax2onnx.ir_utils import (
     ir_shape_from_dims,
     iter_ir_functions,
@@ -73,6 +75,12 @@ _LOGGER: logging.Logger = logging.getLogger(__name__)
 _STRICT_OPTIMIZER_FAILURES_ENV: str = "JAX2ONNX_STRICT_OPTIMIZER_FAILURES"
 _NHWC_TO_NCHW_PERM: tuple[int, int, int, int] = (0, 3, 1, 2)
 _NCHW_TO_NHWC_PERM: tuple[int, int, int, int] = (0, 2, 3, 1)
+_UNDECIDED_SIZES_NOTE: str = (
+    "The export must work for every size of an axis whose size is unknown. If your model "
+    'accepts only some sizes, name them in the shape of the input: "4*H" stands for a '
+    'multiple of 4, and "T + 7" for at least 8. For a largest size, use '
+    "jax.export.symbolic_shape with constraints."
+)
 _current_eqn_scope: Callable[..., object] = _lowering_dispatch.current_eqn_scope
 _staged_lowering_metadata: Callable[..., object] = (
     _lowering_dispatch.staged_lowering_metadata
@@ -654,6 +662,23 @@ def _function_for_messages(fn: Callable[..., Any]) -> Callable[..., Any]:
     return cast(Callable[..., Any], getattr(fn, "__call__"))
 
 
+@contextmanager
+def _explain_undecided_sizes(inputs: Sequence[jax.ShapeDtypeStruct]) -> Iterator[None]:
+    """Add a hint if JAX cannot decide whether a shape fits for every unknown size."""
+    try:
+        yield
+    except (InconclusiveDimensionOperation, TypeError, ValueError) as error:
+        has_unknown_size = not all(
+            isinstance(size, int) for spec in inputs for size in spec.shape
+        )
+        if has_unknown_size and (
+            isinstance(error, InconclusiveDimensionOperation)
+            or re.search(r"\b(floordiv|mod|min|max)\(", str(error))
+        ):
+            error.add_note(_UNDECIDED_SIZES_NOTE)
+        raise
+
+
 def _trace_to_jaxpr(
     *,
     fn: Callable[..., Any],
@@ -681,7 +706,7 @@ def _trace_to_jaxpr(
     # JAX then names the function of the user, not this one, in its errors.
     setattr(_wrapped, "__wrapped__", _function_for_messages(fn))
 
-    with _activate_plugin_worlds():
+    with _activate_plugin_worlds(), _explain_undecided_sizes(sds_list):
         closed = jax.make_jaxpr(_wrapped)(*sds_list)
     if os.environ.get("J2O_PRINT_JAXPR", "0") == "1":
         try:

@@ -17,7 +17,7 @@ from typing import (
     Literal,
 )
 from typing import overload
-from collections.abc import MutableSequence
+from collections.abc import Mapping, MutableSequence
 import os
 import numpy as np
 import onnx_ir as ir
@@ -774,6 +774,10 @@ class IRContext:
         if dim in self._sym_origin:
             return self._sym_origin[dim]
         return self._sym_origin_str.get(str(dim))
+
+    def symbolic_dim_origins(self) -> Mapping[str, SymbolicDimOrigin]:
+        """All sizes that an axis of a value has, such as ``B`` or ``4*H``."""
+        return self._sym_origin_str
 
     def _bind_literal_value_for_var(
         self,
