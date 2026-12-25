@@ -129,10 +129,9 @@ Inputs, outputs, constants and state inputs keep their BF16 type, and the file
 passes `onnx.checker.check_model(..., full_check=True)`. From the admitting
 opset on, the operator stays in BF16.
 
-Some cases cannot be fixed by casts and raise `NotImplementedError` with the
-required opset: BF16 `jax.random.normal` and `jnp.eye` before opset 22, and BF16
-values through `lax.cond`, `lax.scan` or `lax.while_loop` before opset 16.
-Raise the target opset, or produce the value in FP32 and convert it to BF16.
+BF16 values through `lax.cond`, `lax.scan` or `lax.while_loop` need opset 16.
+Casts cannot replace it, so the export raises `NotImplementedError` below it and
+names the required opset. Raise the target opset, or carry the value in FP32.
 
 A valid BF16 file does not have to load. CPU ONNX Runtime 1.32.0 has no BF16
 kernels for arithmetic such as `Add`, `Mul`, `MatMul` or `Conv`, so a BF16

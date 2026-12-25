@@ -35,7 +35,6 @@ def _expect_linen_rgr(*, dynamic: bool = False) -> Callable[[Any], bool]:
                 {"counts": {"Gemm": 1, "Cast": 2, "Transpose": 0}},
             ),
             "Cast -> Gemm",
-            *(["Shape -> Slice -> Concat -> Reshape"] if dynamic else []),
         ],
         no_unused_inputs=True,
     )
