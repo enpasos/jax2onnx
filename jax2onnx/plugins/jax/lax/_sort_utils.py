@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import cast
 
+import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
 
@@ -26,7 +27,7 @@ def _value_dtype(value: ir.Value) -> ir.DataType | None:
 
 def _is_floating_dtype(dtype: ir.DataType | None) -> bool:
     np_dtype = ir_dtype_to_numpy(dtype, default=None)
-    return np_dtype is not None and np.issubdtype(np_dtype, np.floating)
+    return np_dtype is not None and jnp.issubdtype(np_dtype, np.floating)
 
 
 def _as_dim_tuple(shape: tuple[object, ...]) -> tuple[DimInput, ...]:

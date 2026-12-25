@@ -212,7 +212,7 @@ def calculate_sizes(
     if not is_kept and name not in _SIZE_CALCULATIONS:
         return None
     atoms = (*eqn.invars, *eqn.outvars)
-    if not all(np.issubdtype(atom.aval.dtype, np.signedinteger) for atom in atoms):
+    if not all(jnp.issubdtype(atom.aval.dtype, np.signedinteger) for atom in atoms):
         return None
     operands = []
     for atom in eqn.invars:

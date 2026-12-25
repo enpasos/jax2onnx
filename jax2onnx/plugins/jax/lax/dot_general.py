@@ -8,6 +8,7 @@ import string
 from typing import Any, Iterator, cast
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
 
@@ -487,7 +488,7 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         result_dtype = numpy_dtype_to_ir(out_var.aval.dtype)
         work_dtype = algorithm_dtype or result_dtype
         if result_dtype.is_floating_point() and all(
-            np.issubdtype(dtype, np.floating) or dtype.name == "bfloat16"
+            jnp.issubdtype(dtype, np.floating) or dtype.name == "bfloat16"
             for dtype in input_dtypes
         ):
             # With homogeneous operands, a narrower preferred result type does

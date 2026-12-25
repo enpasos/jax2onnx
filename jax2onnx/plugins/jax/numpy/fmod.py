@@ -156,7 +156,7 @@ class JnpFmodPlugin(PrimitiveLeafPlugin):
         if callable(producer) and producer() is not None:
             desired_name = ctx.fresh_name("jnp_fmod_out")
 
-        if np.issubdtype(out_dtype, np.floating):
+        if jnp.issubdtype(out_dtype, np.floating):
             result = ctx.builder.Mod(x_ready, y_ready, fmod=1, _outputs=[desired_name])
             if getattr(out_spec, "type", None) is not None:
                 result.type = out_spec.type

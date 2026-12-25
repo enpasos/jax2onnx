@@ -888,10 +888,10 @@ class JnpArangePlugin(PrimitiveLeafPlugin):
             int(getattr(builder, "opset", 0) or 0) >= 27
             and result_dtype in _OPSET27_NATIVE_RANGE_DTYPES
         )
-        integer_result = np.issubdtype(result_dtype, np.integer)
+        integer_result = jnp.issubdtype(result_dtype, np.integer)
         statics = _static_bounds(eqn.invars, params.get("static_args"))
         bound_is_float = tuple(
-            np.issubdtype(np.dtype(var.aval.dtype), np.inexact) for var in eqn.invars
+            jnp.issubdtype(np.dtype(var.aval.dtype), np.inexact) for var in eqn.invars
         )
         float_bounds = integer_result and any(bound_is_float)
         if float_bounds:

@@ -14,6 +14,7 @@ from jax2onnx._compat.jax import (
     Var,
     batching,
 )
+import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
 
@@ -54,7 +55,7 @@ def lower_unary_elementwise_with_optional_cast(
 
     op_input = x_val
     if identity_for_integral_input and (
-        np.issubdtype(in_dtype, np.integer) or in_dtype == np.bool_
+        jnp.issubdtype(in_dtype, np.integer) or in_dtype == np.bool_
     ):
         op_name = "Identity"
     elif cast_input_to_output_dtype:
