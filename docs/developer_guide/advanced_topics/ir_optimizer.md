@@ -9,7 +9,7 @@ The optimizer runs as **Step 2** in the conversion pipeline (see [architecture.m
 1. Build raw IR (`to_onnx`)
 2. **`optimize_graph`** ← runs here
 3. Late attribute overrides
-4. bfloat16 operator legalization, and work types for nodes without a kernel
+4. Types and patterns that the target opset or ONNX Runtime does not support
 5. Finalize shapes
 6. Return from `conversion_api`
 7. Post-process (shape loosening, export prep)
@@ -22,14 +22,18 @@ This placement ensures:
   rounding step, not a redundant cast.
 - Shape finalization operates on an already-optimized graph.
 
-Legalization is mandatory and not part of the pass registry: a registry failure
-is logged and skipped by default, whereas a model that the target opset or the
-runtime rejects must not be written. Two modules share the work:
+Step 4 is mandatory and not part of the pass registry: a registry failure is logged and
+skipped by default, whereas a model that the target opset or the runtime rejects must
+not be written. Four modules share the work:
 
 - `converter/bfloat16_legalization.py` keeps bfloat16 inside the ONNX schemas.
-- `converter/runtime_types.py` runs an operator in a wider type where ONNX
-  Runtime has no kernel for its integer or boolean type, and for float16
-  scatter reductions.
+- `converter/runtime_types.py` runs an operator in another type where ONNX
+  Runtime has no kernel for integers, booleans or float16.
+- `converter/unsupported_fusions.py` rewrites float64 patterns and products
+  with a vector that ONNX Runtime would fuse into an operator that cannot compute
+  them.
+- `converter/int64_extrema.py` replaces INT64 extrema that ONNX Runtime before 1.32
+  computes wrongly.
 
 See [Model Finalization](../architecture.md#4-model-finalization).
 
@@ -41,11 +45,11 @@ re-raise the original optimizer exception.
 
 ## Pass Registry
 
-`optimize_graph` executes the `_OPTIMIZER_PASSES` registry in order. Each entry
-declares its name plus whether it runs on the top-level model, the top-level
-graph, and/or function body graphs. Function bodies deliberately skip
-model-wide passes and `prune_unused_graph_inputs` so function signatures remain
-stable.
+`optimize_graph` executes the `_OPTIMIZER_PASSES` registry in order. A pass
+finishes on the main graph and on all function bodies before the next one
+starts, so the removal of unused nodes also sees what the passes before it left
+behind in functions. Each entry declares its name and whether it runs on the
+model, on the main graph or on function bodies.
 
 Current order:
 
@@ -58,23 +62,26 @@ Current order:
 7. `remove_identity_reshapes`
 8. `dequantize_in_loop_bodies`
 9. `move_dequantize_below_layout_ops`
-10. `common_subexpression_elimination`
-11. `lift_constants_to_initializers`
-12. `fold_conv_transpose_constant_bias`
-13. `rewrite_mul_sigmoid_as_swish`
-14. `rewrite_mul_rsqrt_as_div`
-15. `inline_dropout_training_mode_constants`
-16. `propagate_elementwise_shapes`
-17. `propagate_unary_shapes`
-18. `remove_redundant_casts_after_propagation`
-19. `remove_dead_nodes`
-20. `remove_orphan_transposes`
-21. `prune_unused_graph_inputs`
-22. `separate_nested_value_names`
+10. `dequantize_unfusable_operands_apart`
+11. `carry_sub_byte_loop_state_as_bytes`
+12. `common_subexpression_elimination`
+13. `lift_constants_to_initializers`
+14. `fold_conv_transpose_constant_bias`
+15. `rewrite_mul_sigmoid_as_swish`
+16. `rewrite_mul_rsqrt_as_div`
+17. `inline_dropout_training_mode_constants`
+18. `complete_value_metadata`
+19. `remove_redundant_casts_again`
+20. `remove_dead_nodes`
+21. `remove_orphan_transposes`
+22. `prune_unused_graph_inputs`
+23. `separate_nested_value_names`
 
-Only graph-scoped passes with `function_bodies=True` run inside imported ONNX
-Function bodies. Model-wide passes (`name_fix`, CSE, constant lifting,
-dead-node removal) and `prune_unused_graph_inputs` stay top-level only.
+`prune_unused_graph_inputs` runs on the main graph only: the inputs of an ONNX
+Function are its signature. The model passes (`name_fix`, CSE, constant lifting
+and dead-node removal) come from `onnx_ir`, which handles functions itself; the
+constants of a function stay `Constant` nodes, because a function has no
+initializers.
 
 ## Graph Scope and Value Ownership
 
@@ -119,7 +126,7 @@ with `graph.register_initializer(value)`.
 
 `rewrite_mul_sigmoid_as_swish_ir` in `converter/ir_optimizations.py` is a
 complete executable reference. It matches `x * Sigmoid(x)` within the live
-graph, requires opset 24+, and replaces the pair with `Swish`. This example
+graph, requires opset 24, and replaces the pair with `Swish`. This example
 builds typed values, runs that production pass, and checks the output contract:
 
 ```python
@@ -186,18 +193,17 @@ belongs to the [canonical plugin example](../plugin_system.md#primitive-plugins)
 | `remove_redundant_transpose_add_forests` | graph + functions | Collapse broadcast-add forests introduced by layout conversions when every branch can be safely rewired. |
 | `remove_redundant_transpose_pairs` | graph + functions | Fold inverse transpose pairs across shape-preserving elementwise chains. |
 | `remove_redundant_reshape_pairs` | graph + functions | Fold flatten/unflatten pairs across shape-preserving elementwise chains. |
-| `remove_identity_reshapes` | graph + functions | Drop reshapes whose requested static shape exactly matches the input shape. |
+| `remove_identity_reshapes` | graph + functions | Drop `Reshape`, `Squeeze` and `Unsqueeze` nodes that lead back to a shape the elements had before. |
 | `dequantize_in_loop_bodies` | graph + functions + nested graphs | Dequantize inside a `Loop` body what was dequantized before the loop and what the body hands on unchanged: the body receives the codes of a weight, and it repeats `QuantizeLinear` → `DequantizeLinear` for an activation. Constant scales and zero points that a body receives as loop inputs become constants of the body, so loops nested in it are covered. |
 | `move_dequantize_below_layout_ops` | graph + functions + nested graphs | Apply layout operators before a `QuantizeLinear` → `DequantizeLinear` pair, or on the codes of a weight, so that `DequantizeLinear` feeds its consumer directly. |
 | `common_subexpression_elimination` | model | Merge equivalent computations with `onnx_ir.passes.common.CommonSubexpressionEliminationPass`, preserving [signed zero attributes and independent Dropout calls](../../about/dependencies.md#why-jax2onnx-requires-onnx-ir-120). |
 | `lift_constants_to_initializers` | model | Lift eligible `Constant` nodes to graph initializers. |
 | `fold_conv_transpose_constant_bias` | graph + functions | Attach a direct immutable channel bias as an absent ConvTranspose bias input. |
-| `rewrite_mul_sigmoid_as_swish` | graph + functions | Replace an exact input-times-sigmoid pattern with Swish where the opset supports it. |
+| `rewrite_mul_sigmoid_as_swish` | graph + functions | Replace an exact input-times-sigmoid pattern with Swish in opset 24. ONNX Runtime cannot load the operator in later opsets. |
 | `rewrite_mul_rsqrt_as_div` | graph + functions | Rewrite multiplication by reciprocal square root into direct division where the producer chain is exact. |
 | `inline_dropout_training_mode_constants` | graph + functions | Omit a Dropout `training_mode` computed as `Not(True)`; ONNX treats the missing input as False. Dynamic flags and direct constants stay unchanged. |
-| `propagate_elementwise_shapes` | graph + functions | Propagate known shape metadata through elementwise operators. |
-| `propagate_unary_shapes` | graph + functions | Propagate known shape metadata through unary operators. |
-| `remove_redundant_casts_after_propagation` | graph + functions | Re-run cast cleanup after shape/dtype propagation may have exposed new no-op casts. |
+| `complete_value_metadata` | graph + functions + nested graphs | Give the results of common operators the type and the shape that a lowering left out. Known types and shapes come from JAX and are never replaced. |
+| `remove_redundant_casts_again` | graph + functions | Repeat the cast cleanup, because the types that `complete_value_metadata` adds can show that more casts do nothing. |
 | `remove_dead_nodes` | model | Remove nodes that are unreachable from graph outputs, and initializers that nothing reads, in `Loop`, `Scan` and `If` bodies too. |
 | `remove_orphan_transposes` | graph + functions | Remove layout transposes whose outputs no longer feed live consumers. |
 | `prune_unused_graph_inputs` | graph only | Remove unused top-level graph inputs while preserving ONNX Function signatures. |
@@ -381,19 +387,18 @@ whether a kernel is quantized.
 ## Identity Reshape Removal
 
 **Pattern**
-`Reshape(x, shape)` where `shape` is a constant that exactly matches `x`’s known dimensions.
+`[Reshape | Squeeze | Unsqueeze]+` where the last result has the shape of an earlier
+value of the chain.
 
 **Condition**
-- The `shape` input is a constant tensor with no `-1` or `0` entries.
-- Every dimension of `x` is statically known and equal to the requested target.
-- Output metadata (if present) already reflects the same shape.
+- Every dimension of both shapes has a size or a name, and they agree.
+- For a `Reshape` without shape metadata, its constant `shape` input takes the place
+  of the metadata.
 
 **Effect**
-Rewire consumers of the Reshape output directly to the input and drop the node.
-Any now-unused shape initializers are left for later dead-code removal passes.
-
-This trims redundant layout annotations generated by higher-level conversions
-(e.g., Equinox attention blocks) without touching dynamic reshape cases.
+Consumers of the last result read the earlier value, and the last node is dropped.
+Dead-node removal takes the nodes in between if nothing else reads them. An index
+array that JAX extends by an axis, for example, reaches `Gather` as it was.
 
 ---
 

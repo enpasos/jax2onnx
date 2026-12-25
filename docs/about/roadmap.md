@@ -158,7 +158,10 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 * **float64 layers, activations and determinants load.** ONNX Runtime has no float64
   kernels for convolutions, average pools, `Elu`, `Softplus`, `Gelu`, `Det` and similar
   operators. The export now uses operators that have one.
-* **Convolutions, average pools and determinants of integers export.**
+* **`jax.nn.silu` loads at opset 25 and later.** ONNX Runtime accepts `Swish` only in
+  models of opset 24.
+* **Convolutions, average pools and determinants of integers export.** So do derivatives
+  of convolutions with strides, which failed with `NotImplementedError`.
 * **`jnp.hanning`, `jnp.hamming` and `jnp.blackman` are exact for every length.** For the
   length 1 they returned NaN instead of 1. In float64 they had errors near 1e-8.
 * **The largest and smallest of int64 numbers are exact.** ONNX Runtime before 1.32

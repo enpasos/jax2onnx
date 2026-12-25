@@ -208,36 +208,6 @@ def test_lax_conv_transpose_nhwc_with_constant_kernel() -> None:
     assert _conv_transpose_attrs(model)["strides"] == [2, 3]
 
 
-_KERNEL: jax.Array = _random((4, 2, 3, 3), seed=1)
-
-
-@pytest.mark.parametrize(
-    ("fn", "x", "message"),
-    [
-        (
-            lambda x: jax.lax.conv_general_dilated(
-                x, _KERNEL, (1, 1), "VALID", batch_group_count=2
-            ),
-            _random((4, 2, 5, 5)),
-            "batch_group_count",
-        ),
-        (
-            lambda x: jax.lax.conv_general_dilated(
-                x, _KERNEL, (2, 2), ((1, 1), (1, 1)), lhs_dilation=(2, 2)
-            ),
-            _random((1, 2, 5, 5)),
-            "window_strides",
-        ),
-    ],
-    ids=["batch_group_count", "strided_input_dilation"],
-)
-def test_unsupported_conv_configurations_fail_explicitly(
-    fn: Callable[[jax.Array], jax.Array], x: jax.Array, message: str
-) -> None:
-    with pytest.raises(NotImplementedError, match=message):
-        to_onnx(fn, [x], opset=20)
-
-
 _GELU_FUNCTIONS: dict[str, Callable[..., jax.Array]] = {
     # Resolve the attribute at call time so the export-time patch applies.
     "jax_nn": lambda x, approximate: jax.nn.gelu(x, approximate=approximate),
