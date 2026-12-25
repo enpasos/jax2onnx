@@ -13,6 +13,7 @@ from jax2onnx._compat.jax import (
     ShapedArray,
     ad,
 )
+import numpy as np
 from numpy.typing import ArrayLike
 
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
@@ -24,6 +25,7 @@ from jax2onnx.plugins.plugin_system import (
     register_native_primitive,
 )
 from jax2onnx.plugins.jax.nn._builder_utils import (
+    floating_like,
     lower_unary_elementwise,
     register_unary_elementwise_batch_rule,
 )
@@ -102,7 +104,7 @@ class EluPlugin(PrimitiveLeafPlugin):
     @staticmethod
     def abstract_eval(x: AbstractValue, alpha: float = 1.0) -> ShapedArray:
         del alpha
-        return ShapedArray(x.shape, x.dtype)
+        return floating_like(x)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         alpha = float(eqn.params.get("alpha", 1.0))
@@ -130,7 +132,10 @@ class EluPlugin(PrimitiveLeafPlugin):
             if orig is None:
                 raise RuntimeError("Original jax.nn.elu not found")
 
-            def _patched(x: ArrayLike, alpha: float = 1.0) -> ArrayLike:
+            def _patched(x: ArrayLike, alpha: ArrayLike = 1.0) -> ArrayLike:
+                # The attribute cannot hold a learned parameter.
+                if not np.isscalar(alpha):
+                    return orig(x, alpha)
                 return cls._PRIM.bind(x, alpha=alpha)
 
             return _patched

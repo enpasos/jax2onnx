@@ -18,6 +18,7 @@ from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
 )
+from jax2onnx.plugins.jax.nn._builder_utils import floating_like
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.jax.nn.gelu import lower_gelu
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph
@@ -134,7 +135,7 @@ class GeluPlugin(PrimitiveLeafPlugin):
     @staticmethod
     def abstract_eval(x: AbstractValue, *, approximate: bool = True) -> ShapedArray:
         del approximate
-        return ShapedArray(x.shape, x.dtype)
+        return floating_like(x)
 
     # ---------- lowering (IR) ----------
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:

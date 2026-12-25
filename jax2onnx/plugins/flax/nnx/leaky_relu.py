@@ -11,6 +11,7 @@ from jax2onnx._compat.jax import (
     ShapedArray,
 )
 from flax import nnx
+import numpy as np
 from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
@@ -21,6 +22,7 @@ from jax2onnx.plugins.plugin_system import (
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph
 from jax2onnx.plugins.jax.nn._builder_utils import (
+    floating_like,
     lower_unary_elementwise,
 )
 
@@ -116,7 +118,7 @@ class LeakyReluPlugin(PrimitiveLeafPlugin):
     @staticmethod
     def abstract_eval(x: AbstractValue, negative_slope: float = 0.01) -> ShapedArray:
         del negative_slope
-        return ShapedArray(x.shape, x.dtype)
+        return floating_like(x)
 
     # ---------- lowering (IR) ----------
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
@@ -135,10 +137,16 @@ class LeakyReluPlugin(PrimitiveLeafPlugin):
     def _make_patch(
         orig_fn: Callable[..., ArrayLike] | None,
     ) -> Callable[..., ArrayLike]:
-        del orig_fn
+        if orig_fn is None:
+            raise RuntimeError("Original nnx.leaky_relu not found")
         prim = LeakyReluPlugin._PRIM
 
-        def patched_leaky_relu(x: ArrayLike, negative_slope: float = 0.01) -> ArrayLike:
+        def patched_leaky_relu(
+            x: ArrayLike, negative_slope: ArrayLike = 0.01
+        ) -> ArrayLike:
+            # The attribute cannot hold a learned parameter.
+            if not np.isscalar(negative_slope):
+                return orig_fn(x, negative_slope)
             return cast(ArrayLike, prim.bind(x, negative_slope=negative_slope))
 
         return patched_leaky_relu

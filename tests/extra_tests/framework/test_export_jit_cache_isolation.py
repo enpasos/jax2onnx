@@ -155,7 +155,7 @@ def test_partial_function_patch_failure_restores_before_namespace_exit(monkeypat
         events.append(("fail", _original))
         raise RuntimeError("partial patch failure")
 
-    monkeypatch.setattr(plugin_system, "_PLUGIN_JIT_CONTEXT", record_namespace)
+    monkeypatch.setattr(plugin_system, "PLUGIN_JIT_CONTEXT", record_namespace)
     monkeypatch.setattr(
         plugin_system,
         "_iter_patch_specs",

@@ -18,6 +18,7 @@ except ImportError:  # pragma: no cover - compatibility with older JAX versions
     from jax.core import InconclusiveDimensionOperation
 from jax.extend import core as jax_core_ext
 from jax.extend.core import ClosedJaxpr, Jaxpr, JaxprEqn, Primitive, jaxpr_as_fun
+from jax.extend.core import primitives as jax_primitives
 from jax.interpreters import ad, batching
 
 try:
@@ -138,6 +139,13 @@ def _resolve_concrete_or_error() -> Callable[..., Any]:
 concrete_or_error: Callable[..., Any] = _resolve_concrete_or_error()
 
 
+def current_trace() -> object:
+    """The trace that records operations now; it has no public name."""
+    from jax._src import core as jax_core_src
+
+    return jax_core_src.trace_ctx.trace
+
+
 def _resolve_new_jaxpr_eqn() -> Callable[..., Any]:
     # JAX 0.11 removed ``jax.core.new_jaxpr_eqn``; ``jax.extend.core`` carries it.
     fn = getattr(jax_core_ext, "new_jaxpr_eqn", None)
@@ -189,6 +197,12 @@ def scan_arity(params: Any, total_invars: int) -> tuple[int, int, int]:
             "Inconsistent Scan arity: expected consts/carry/scan to match jaxpr invars"
         )
     return num_consts, num_carry, num_xs
+
+
+def as_weakly_typed(value: Any) -> Any:
+    """Return the array ``value`` with a dtype that yields to other dtypes."""
+    primitive = jax_primitives.convert_element_type_p
+    return primitive.bind(value, new_dtype=value.dtype, weak_type=True, sharding=None)
 
 
 def dim_constant(value: int) -> Any:
@@ -318,11 +332,13 @@ __all__ = [
     "TypePromotionError",
     "Var",
     "ad",
+    "as_weakly_typed",
     "batching",
     "bind_eqn_primitive",
     "call_hi_primitive_jaxpr",
     "canonicalize_precision",
     "concrete_or_error",
+    "current_trace",
     "definitely_equal_shape",
     "dim_constant",
     "ensure_batching_not_mapped_attr",

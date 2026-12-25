@@ -4,14 +4,28 @@ from __future__ import annotations
 
 from typing import Any, Mapping, cast
 
+import jax.numpy as jnp
 import onnx_ir as ir
+
 from jax2onnx._compat.jax import (
+    AbstractValue,
     Primitive,
+    ShapedArray,
     batching,
 )
-
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _stamp_type_and_shape
+
+
+def floating_like(x: AbstractValue) -> ShapedArray:
+    """Return the result of a function that keeps a floating-point type.
+
+    The original implementation is traced for integers, whose result type
+    differs between functions: ``relu`` keeps them, ``gelu`` returns floats.
+    """
+    if not jnp.issubdtype(x.dtype, jnp.floating):
+        raise NotImplementedError(f"The activation of {x.dtype} values")
+    return ShapedArray(x.shape, x.dtype)
 
 
 def lower_unary_elementwise(

@@ -17,6 +17,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
+from jax2onnx.plugins.jax.numpy._common import abstract_eval_via_jax
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax._autodiff_utils import register_jvp_via_jax_jvp
@@ -83,12 +84,9 @@ class SquareplusPlugin(PrimitiveLeafPlugin):
         x: AbstractValue,
         b: AbstractValue,
     ) -> ShapedArray:
-        x_spec = jax.ShapeDtypeStruct(x.shape, x.dtype)
-        b_spec = jax.ShapeDtypeStruct(b.shape, b.dtype)
-        out = jax.eval_shape(
-            lambda xv, bv: _JAX_SQUAREPLUS_ORIG(xv, b=bv), x_spec, b_spec
+        return abstract_eval_via_jax(
+            lambda value, bend: _JAX_SQUAREPLUS_ORIG(value, b=bend), x, b
         )
-        return ShapedArray(out.shape, out.dtype)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         x_var, b_var = eqn.invars

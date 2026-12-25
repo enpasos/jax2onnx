@@ -29,7 +29,10 @@ from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
 )
-from jax2onnx.plugins.jax.nn._builder_utils import lower_unary_elementwise
+from jax2onnx.plugins.jax.nn._builder_utils import (
+    floating_like,
+    lower_unary_elementwise,
+)
 
 
 _GELU_PRIM: Final[Primitive] = Primitive("jax.nn.gelu")
@@ -221,7 +224,7 @@ class GeluPlugin(PrimitiveLeafPlugin):
     @staticmethod
     def abstract_eval(x: AbstractValue, approximate: bool = True) -> ShapedArray:
         del approximate
-        return ShapedArray(x.shape, x.dtype)
+        return floating_like(x)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         lower_gelu(ctx, eqn, approximate=bool(eqn.params.get("approximate", True)))
