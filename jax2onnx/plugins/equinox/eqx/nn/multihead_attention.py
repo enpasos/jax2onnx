@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import math
+from functools import partial
+from collections.abc import Sequence
 from typing import Any, Callable, ClassVar, cast
 
 import equinox as eqx
@@ -25,7 +27,11 @@ from jax2onnx.plugins._ir_shapes import (
     _stamp_type_and_shape,
 )
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
-from jax2onnx.plugins._utils import cast_param_like, inline_reshape_initializer
+from jax2onnx.plugins._utils import (
+    cast_param_like,
+    cast_value_to_dtype,
+    inline_reshape_initializer,
+)
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.equinox.eqx.nn.rotary_positional_embedding import (
     RotaryProcessHeads,
@@ -129,6 +135,38 @@ def _apply_process_heads_python(
         k_proc.reshape(new_shape_q),
         v_proc.reshape(new_shape_v),
     )
+
+
+def _rotates_halves(process_heads: Any) -> bool:
+    """Whether ``process_heads`` is the rotation that this plugin lowers.
+
+    Callbacks of other conventions, which for example rotate neighboring pairs
+    or change the values, may also keep their angles in ``sin`` and ``cos``.
+    """
+    with jax.ensure_compile_time_eval():
+        sin, cos = np.asarray(process_heads.sin), np.asarray(process_heads.cos)
+        prefix = int(getattr(process_heads, "prefix_tokens", 0))
+        if sin.ndim != 2 or sin.shape != cos.shape or sin.shape[1] % 2:
+            return False
+        heads: np.ndarray = np.random.default_rng(0).normal(
+            size=(prefix + sin.shape[0], 2, sin.shape[1])
+        )
+        heads = heads.astype(np.float32)
+        first, second = np.split(heads[prefix:], 2, axis=-1)
+        rotated = heads.copy()
+        rotated[prefix:] = (
+            heads[prefix:] * cos[:, None]
+            + np.concatenate([-second, first], axis=-1) * sin[:, None]
+        )
+        try:
+            results = process_heads(*(jnp.asarray(heads) for _ in range(3)))
+            return len(results) == 3 and all(
+                np.shape(result) == heads.shape
+                and np.allclose(np.asarray(result), expected, atol=1e-4)
+                for result, expected in zip(results, (rotated, rotated, heads))
+            )
+        except (TypeError, ValueError):
+            return False
 
 
 def _apply_rotary_process_heads_lowering(
@@ -1220,6 +1258,21 @@ class MultiheadAttentionPlugin(PrimitiveLeafPlugin):
                 prefix=ctx.fresh_name("mha_rotary_process"),
             )
 
+        # The products of queries and keys can exceed the range of float16.
+        # Equinox computes their softmax in at least float32 too.
+        heads_dtype = q_heads.dtype
+        attention_dtype = (
+            ir.DataType.DOUBLE
+            if heads_dtype == ir.DataType.DOUBLE
+            else ir.DataType.FLOAT
+        )
+        q_heads, k_heads, v_heads = (
+            cast_value_to_dtype(
+                ctx, heads, attention_dtype, name_hint=f"mha_{name}_wide"
+            )
+            for name, heads in (("q", q_heads), ("k", k_heads), ("v", v_heads))
+        )
+
         q_dtype = getattr(getattr(q_heads, "type", None), "dtype", None)
         v_dtype = getattr(getattr(v_heads, "type", None), "dtype", None)
         q_trans_meta = (
@@ -1246,8 +1299,11 @@ class MultiheadAttentionPlugin(PrimitiveLeafPlugin):
             _normalized_dim(num_heads),
             _normalized_dim(vo_size),
         )
-        use_native_attention = _builder_opset(builder) >= 23 and hasattr(
-            builder, "Attention"
+        # ONNX Runtime scales the scores of Attention in float32.
+        use_native_attention = (
+            _builder_opset(builder) >= 23
+            and hasattr(builder, "Attention")
+            and attention_dtype != ir.DataType.DOUBLE
         )
 
         if use_native_attention:
@@ -1369,16 +1425,12 @@ class MultiheadAttentionPlugin(PrimitiveLeafPlugin):
             _ensure_value_metadata(ctx, scores)
 
             scale_value = ctx.bind_const_for_var(
-                object(), np.asarray(1.0 / math.sqrt(float(qk_size)), dtype=np.float32)
+                object(),
+                np.asarray(1.0 / math.sqrt(qk_size), dtype=attention_dtype.numpy()),
             )
-            scale_cast = cast_param_like(
-                ctx, scale_value, scores, name_hint="mha_scale_cast"
-            )
-            _stamp_type_and_shape(scale_cast, ())
-            _ensure_value_metadata(ctx, scale_cast)
             scaled_scores = builder.Mul(
                 scores,
-                scale_cast,
+                scale_value,
                 _outputs=[ctx.fresh_name("mha_scaled_scores")],
             )
             if scores_dtype is not None:
@@ -1423,6 +1475,11 @@ class MultiheadAttentionPlugin(PrimitiveLeafPlugin):
                 context_trans.type = ir.TensorType(scores_dtype)
             _stamp_type_and_shape(context_trans, context_trans_meta)
             _ensure_value_metadata(ctx, context_trans)
+
+        if heads_dtype is not None:
+            context_trans = cast_value_to_dtype(
+                ctx, context_trans, heads_dtype, name_hint="mha_context_narrow"
+            )
 
         if q_batch_static is not None and q_seq_static is not None:
             context_flat_vals: npt.NDArray[np.int64] = np.asarray(
@@ -1547,7 +1604,11 @@ class MultiheadAttentionPlugin(PrimitiveLeafPlugin):
         if isinstance(process_heads, RotaryProcessHeads):
             normalized: object = process_heads
             return normalized
-        if hasattr(process_heads, "sin") and hasattr(process_heads, "cos"):
+        if (
+            hasattr(process_heads, "sin")
+            and hasattr(process_heads, "cos")
+            and _rotates_halves(process_heads)
+        ):
             normalized = process_heads
             return normalized
         raise NotImplementedError(
@@ -1591,6 +1652,27 @@ class MultiheadAttentionPlugin(PrimitiveLeafPlugin):
                     raise NotImplementedError(
                         "Dropout in MultiheadAttention is not supported"
                     )
+
+                projections = [
+                    self.query_proj,
+                    self.key_proj,
+                    self.value_proj,
+                    self.output_proj,
+                ]
+                parameters = [
+                    array
+                    for projection in projections
+                    for array in (projection.weight, projection.bias)
+                    if array is not None
+                ]
+                if len({array.dtype for array in (query, key_, value)}) != 1 or (
+                    len({array.dtype for array in parameters}) != 1
+                ):
+                    raise NotImplementedError("Attention with several types")
+                dtype = jnp.result_type(query, parameters[0])
+                query, key_, value = (
+                    jnp.asarray(array, dtype) for array in (query, key_, value)
+                )
 
                 q_weight = jnp.asarray(self.query_proj.weight, dtype=query.dtype)
                 k_weight = jnp.asarray(self.key_proj.weight, dtype=key_.dtype)
@@ -1659,118 +1741,27 @@ class MultiheadAttentionPlugin(PrimitiveLeafPlugin):
 
 @MultiheadAttentionPlugin._PRIM.def_impl
 def _multihead_attention_impl(*args: Any, **params: Any) -> jax.Array:
-    def attention(query: jax.Array, key: jax.Array, value: jax.Array) -> jax.Array:
-        return _mha_forward(query, key, value, *args[3:], **params)
-
-    # The batching rule binds sequences with batch axes in front.
-    mapped: Callable[..., jax.Array] = attention
+    forward = partial(_mha_forward, **params)
+    # The batching rule adds leading axes to the three sequences.
     for _ in range(args[0].ndim - 2):
-        mapped = jax.vmap(mapped)
-    return mapped(*args[:3])
+        forward = jax.vmap(forward, in_axes=(0, 0, 0, *[None] * (len(args) - 3)))
+    return forward(*args)
 
 
 def _mha_batch_rule(
-    batched_args: tuple[jax.Array, ...],
-    batch_dims: tuple[int | None, ...],
-    **params: Any,
-) -> tuple[jax.Array, int | None]:
-    (
-        query,
-        key,
-        value,
-        q_weight,
-        q_bias,
-        k_weight,
-        k_bias,
-        v_weight,
-        v_bias,
-        o_weight,
-        o_bias,
-    ) = batched_args
-    (
-        q_bdim,
-        k_bdim,
-        v_bdim,
-        qw_bdim,
-        qb_bdim,
-        kw_bdim,
-        kb_bdim,
-        vw_bdim,
-        vb_bdim,
-        ow_bdim,
-        ob_bdim,
-    ) = batch_dims
-
-    if any(
-        dim is not None
-        for dim in (
-            qw_bdim,
-            qb_bdim,
-            kw_bdim,
-            kb_bdim,
-            vw_bdim,
-            vb_bdim,
-            ow_bdim,
-            ob_bdim,
-        )
-    ):
+    args: Sequence[jax.Array], axes: Sequence[int | None], **params: Any
+) -> tuple[jax.Array, int]:
+    leading = [
+        jnp.moveaxis(sequence, axis, 0)
+        for sequence, axis in zip(args[:3], axes[:3], strict=True)
+        if axis is not None
+    ]
+    if len(leading) < 3 or any(axis is not None for axis in axes[3:]):
         raise NotImplementedError(
-            "Batching over MultiheadAttention parameters is not supported."
+            "The operators batch the query, key and value, but not the parameters"
         )
-
-    if q_bdim != k_bdim or q_bdim != v_bdim:
-        raise NotImplementedError("Inconsistent batching of MHA inputs.")
-
-    if q_bdim is None:
-        out = cast(
-            jax.Array,
-            MultiheadAttentionPlugin._PRIM.bind(
-                query,
-                key,
-                value,
-                q_weight,
-                q_bias,
-                k_weight,
-                k_bias,
-                v_weight,
-                v_bias,
-                o_weight,
-                o_bias,
-                **params,
-            ),
-        )
-        return out, None
-
-    if k_bdim is None or v_bdim is None:
-        raise NotImplementedError("Inconsistent batching of MHA inputs.")
-
-    if q_bdim != 0:
-        query = jnp.moveaxis(query, q_bdim, 0)
-    if k_bdim != 0:
-        key = jnp.moveaxis(key, k_bdim, 0)
-    if v_bdim != 0:
-        value = jnp.moveaxis(value, v_bdim, 0)
-
-    out = cast(
-        jax.Array,
-        MultiheadAttentionPlugin._PRIM.bind(
-            query,
-            key,
-            value,
-            q_weight,
-            q_bias,
-            k_weight,
-            k_bias,
-            v_weight,
-            v_bias,
-            o_weight,
-            o_bias,
-            **params,
-        ),
-    )
-    if q_bdim != 0:
-        out = jnp.moveaxis(out, 0, q_bdim)
-    return out, q_bdim
+    out = MultiheadAttentionPlugin._PRIM.bind(*leading, *args[3:], **params)
+    return cast(jax.Array, out), 0
 
 
 batching.primitive_batchers[MultiheadAttentionPlugin._PRIM] = _mha_batch_rule

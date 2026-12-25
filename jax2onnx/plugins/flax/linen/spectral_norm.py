@@ -74,10 +74,9 @@ def _call_dense(layer: nn.Dense, x: Any, kernel: Any, bias: Any) -> Any:
 
     use_bias = bool(getattr(layer, "use_bias", True))
     features = int(getattr(layer, "features", kernel.shape[-1]))
+    x, kernel, bias = layer.promote_dtype(x, kernel, bias, dtype=layer.dtype)
     if bias is None:
         bias = jnp.zeros((features,), dtype=x.dtype)
-    if kernel.dtype != x.dtype:
-        kernel = kernel.astype(x.dtype)
     dn = (((x.ndim - 1,), (0,)), ((), ()))
     return linen_dense.DensePlugin._PRIM.bind(
         x,

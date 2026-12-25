@@ -6,6 +6,7 @@ from typing import Any, Callable, ClassVar, Final, cast
 
 import jax.numpy as jnp
 from flax import nnx
+from flax.nnx.nn import dtypes as nnx_dtypes
 import onnx_ir as ir
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
@@ -172,7 +173,17 @@ class EmbedPlugin(PrimitiveLeafPlugin):
             cls._ORIG_CALL = orig
 
             def _patched(self: nnx.Embed, indices: Any) -> Any:
-                table = self.embedding.value
+                if (
+                    # A custom hook can change values as well as dtypes.
+                    self.promote_dtype is not nnx_dtypes.promote_dtype
+                    # Flax ignores the index when there is only one entry.
+                    or self.num_embeddings == 1
+                    or not jnp.issubdtype(indices.dtype, jnp.integer)
+                ):
+                    raise NotImplementedError("Not a plain table lookup")
+                (table,) = self.promote_dtype(
+                    (self.embedding[...],), dtype=self.dtype, inexact=False
+                )
                 return cls._PRIM.bind(indices, table)
 
             return _patched

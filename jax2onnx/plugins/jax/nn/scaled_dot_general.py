@@ -11,7 +11,6 @@ from jax2onnx._compat.jax import (
     JaxprEqn,
     Primitive,
     ShapedArray,
-    batching,
 )
 import jax.numpy as jnp
 import numpy as np
@@ -245,10 +244,3 @@ def _scaled_dot_general_impl(
         configs=None,
         implementation=None,
     )
-
-
-dot_batch_rule: Callable[..., object] | None = batching.fancy_primitive_batchers.get(
-    jax.lax.dot_general_p
-)
-if dot_batch_rule is not None:
-    batching.fancy_primitive_batchers[ScaledDotGeneralPlugin._PRIM] = dot_batch_rule

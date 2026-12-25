@@ -146,6 +146,26 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 * **`avg_pool` with `count_include_pad=False` accepts float16 and bfloat16.** Flax returns
   float32 for them, and so does the export now. It failed before.
 
+#### Layers and attention
+
+* **Layers calculate in the type that Flax or Equinox choose.** If the parameters of a
+  layer have another type than its input, or if the layer has a `dtype`, some layers
+  calculated in the type of the input and returned it. This affected `nnx.Embed`,
+  `nnx.Einsum`, `LayerNorm`, `linen.DenseGeneral`, and `Linear` and `MultiheadAttention` in
+  Equinox.
+* **Normalization layers use their axes.** `nnx.RMSNorm` ignored `reduction_axes`. The export
+  of `nnx.LayerNorm` and `nnx.BatchNorm` failed if they normalize over other axes than the
+  last one.
+* **Attention uses every argument.** `nnx.dot_product_attention` ignored `is_causal`, and
+  failed for more than one batch axis. `eqx.nn.MultiheadAttention` accepts every
+  `process_heads`, for example a rotation of neighbouring pairs.
+* **Attention under `jax.vmap` with one mask for the whole batch loads.** ONNX Runtime
+  rejected the model if the batch axis of a mask or a bias has the size 1.
+* **Dense and normalization layers accept a single vector.** `nnx.Linear`,
+  `nnx.LoRALinear`, `linen.Dense` and `BatchNorm` gave models that did not load.
+* **`nnx.Einsum` accepts a bias on any axis.** `eqx.nn.Linear` with `"scalar"` as input or
+  output size exports with the right shape. `linen.Dense` no longer ignores `dot_general`.
+
 #### Kernels and optimizations of ONNX Runtime
 
 * **`1 % y` of integers returns the result of JAX.** ONNX Runtime turns

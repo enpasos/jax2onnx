@@ -6,9 +6,12 @@ from typing import Any, Callable, ClassVar, Final, Tuple, Union, cast
 
 import numpy as np
 from flax import nnx
+from flax.nnx.nn import dtypes as nnx_dtypes
+import jax.numpy as jnp
 import onnx_ir as ir
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
+from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx._compat.jax import AbstractValue, JaxprEqn, Primitive, ShapedArray
 from jax2onnx.plugins._ir_shapes import (
     _ensure_value_metadata,
@@ -17,7 +20,8 @@ from jax2onnx.plugins._ir_shapes import (
 from jax2onnx.plugins._attention_utils import expand_grouped_kv_heads
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins._utils import cast_param_like
+from jax2onnx.plugins._utils import cast_param_like, cast_value_to_dtype
+from jax2onnx.plugins.jax.lax._index_utils import _builder_op
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     _DynamicParamWrapper,
@@ -63,6 +67,26 @@ def _builder_opset(builder: object) -> int:
     if opset is None:
         return 0
     return int(opset)
+
+
+def _bind_attended(
+    ctx: LoweringContextProtocol, out_var: Any, heads_first: ir.Value
+) -> None:
+    """Move the heads behind the sequence and return to the type of the inputs."""
+    batch, heads, length, width = heads_first.shape or (None,) * 4
+    attended = _builder_op(
+        ctx,
+        "Transpose",
+        [heads_first],
+        name_hint="dpa_out",
+        dtype=_dtype_enum_from_value(heads_first),
+        shape=(batch, length, heads, width),
+        attributes={"perm": (0, 2, 1, 3)},
+    )
+    result = cast_value_to_dtype(
+        ctx, attended, numpy_dtype_to_ir(out_var.aval.dtype), name_hint="dpa_narrow"
+    )
+    ctx.bind_value_for_var(out_var, result)
 
 
 DPA_PRIM: Final[Primitive] = Primitive("nnx.dot_product_attention")
@@ -263,8 +287,8 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
         *_: Any,
         **__: Any,
     ) -> ShapedArray:
-        del k, v
-        return ShapedArray(q.shape, q.dtype)
+        del k
+        return ShapedArray((*q.shape[:-1], v.shape[-1]), q.dtype)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         params_raw = dict(getattr(eqn, "params", {}) or {})
@@ -286,14 +310,21 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
         k_val = ctx.get_value_for_var(k_var, name_hint=ctx.fresh_name("dpa_k"))
         v_val = ctx.get_value_for_var(v_var, name_hint=ctx.fresh_name("dpa_v"))
         out_var = eqn.outvars[0]
-        out_spec = ctx.get_value_for_var(out_var, name_hint=ctx.fresh_name("dpa_out"))
 
         builder = ctx.builder
 
         q_shape = tuple(getattr(getattr(q_var, "aval", None), "shape", ()))
         k_shape = tuple(getattr(getattr(k_var, "aval", None), "shape", ()))
         v_shape = tuple(getattr(getattr(v_var, "aval", None), "shape", ()))
-        np_dtype = np.dtype(getattr(getattr(q_var, "aval", None), "dtype", np.float32))
+        # Flax computes the logits and their softmax in at least float32, because
+        # the products of queries and keys can exceed the range of float16.
+        np_dtype = np.dtype(jnp.promote_types(q_var.aval.dtype, np.float32))
+        q_val, k_val, v_val = (
+            cast_value_to_dtype(
+                ctx, value, numpy_dtype_to_ir(np_dtype), name_hint=f"dpa_{name}_wide"
+            )
+            for name, value in (("q", q_val), ("k", k_val), ("v", v_val))
+        )
 
         batch_dim, q_len, q_num_heads, head_dim = q_shape
         k_len = k_shape[1]
@@ -485,18 +516,7 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
             )
             _ensure_value_metadata(ctx, attn_out)
 
-            out_name = getattr(out_spec, "name", None) or ctx.fresh_name("dpa_out")
-            result = builder.Transpose(
-                attn_out,
-                _outputs=[out_name],
-                perm=[0, 2, 1, 3],
-            )
-            result.type = ir.TensorType(_dtype_enum_from_value(v_val))
-            _stamp_type_and_shape(
-                result, (batch_dim_i, q_len_i, q_num_heads_i, v_head_dim_i)
-            )
-            _ensure_value_metadata(ctx, result)
-            ctx.bind_value_for_var(out_var, result)
+            _bind_attended(ctx, out_var, attn_out)
             return
 
         q_t = builder.Transpose(
@@ -689,18 +709,7 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
         )
         _ensure_value_metadata(ctx, out_t)
 
-        out_name = getattr(out_spec, "name", None) or ctx.fresh_name("dpa_out")
-        result = builder.Transpose(
-            out_t,
-            _outputs=[out_name],
-            perm=[0, 2, 1, 3],
-        )
-        result.type = ir.TensorType(_dtype_enum_from_value(v_val))
-        _stamp_type_and_shape(
-            result, (batch_dim_i, q_len_i, q_num_heads_i, v_head_dim_i)
-        )
-        _ensure_value_metadata(ctx, result)
-        ctx.bind_value_for_var(out_var, result)
+        _bind_attended(ctx, out_var, out_t)
 
     @classmethod
     def binding_specs(cls) -> list[AssignSpec | MonkeyPatchSpec]:
@@ -710,31 +719,51 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
             cls._ORIG_CALL = orig
 
             def patched(
-                q: Any,
-                k: Any,
-                v: Any,
-                mask: Any | None = None,
+                query: Any,
+                key: Any,
+                value: Any,
                 bias: Any | None = None,
-                **kwargs: Any,
+                mask: Any | None = None,
+                *,
+                broadcast_dropout: bool = True,
+                dropout_rate: float = 0.0,
+                deterministic: Any = False,
+                dtype: Any | None = None,
+                dropout_rng: Any | None = None,
             ) -> Any:
-                operands = [q, k, v]
+                # Arguments missing above (is_causal, precision, module, ...)
+                # make the caller trace Flax's own implementation.
+                if query.ndim != 4 or key.shape[-2] != value.shape[-2]:
+                    raise NotImplementedError("Only one batch axis is fused")
+                query, key, value = nnx_dtypes.promote_dtype(
+                    (query, key, value), dtype=dtype
+                )
+                operands = [query, key, value]
                 has_mask = mask is not None
                 has_bias = bias is not None
                 if has_mask:
                     operands.append(mask)
                 if has_bias:
                     operands.append(bias)
-                safe_kwargs = {}
-                for key, value in kwargs.items():
-                    if hasattr(value, "aval"):
-                        safe_kwargs[key] = _DynamicParamWrapper(value)
-                    else:
-                        safe_kwargs[key] = value
+                static_kwargs = {
+                    "broadcast_dropout": broadcast_dropout,
+                    "dropout_rate": dropout_rate,
+                    "deterministic": deterministic,
+                    "dropout_rng": dropout_rng,
+                }
                 return cls._PRIM.bind(
                     *operands,
                     has_mask=has_mask,
                     has_bias=has_bias,
-                    **safe_kwargs,
+                    **{
+                        name: (
+                            _DynamicParamWrapper(argument)
+                            if hasattr(argument, "aval")
+                            else argument
+                        )
+                        for name, argument in static_kwargs.items()
+                        if argument is not None
+                    },
                 )
 
             return patched

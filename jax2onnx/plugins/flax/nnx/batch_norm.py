@@ -23,6 +23,8 @@ from jax2onnx.plugins.plugin_system import (
     with_rng_seed,
 )
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
+from jax2onnx.plugins.flax._axes import is_last_axis
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import (
     _stamp_type_and_shape,
@@ -291,6 +293,10 @@ class BatchNormPlugin(PrimitiveLeafPlugin):
 
     # ---------------- lowering (IR) ----------------
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
+        if len(eqn.invars[0].aval.shape) < 2:
+            # BatchNormalization needs a batch axis.
+            lower_decomposition(ctx, eqn, _impl, **eqn.params)
+            return
         builder = _require_builder(ctx)
         x_var, scale_var, bias_var, mean_var, var_var = eqn.invars[:5]
         y_var = eqn.outvars[0]
@@ -464,7 +470,12 @@ class BatchNormPlugin(PrimitiveLeafPlugin):
             *,
             mask: Any | None = None,
         ) -> Any:
-            if self.promote_dtype is not nnx_dtypes.promote_dtype:
+            if (
+                # ONNX normalizes the second axis, where the lowering expects
+                # the last axis of the input.
+                not is_last_axis(self.axis, x.ndim)
+                or self.promote_dtype is not nnx_dtypes.promote_dtype
+            ):
                 # Promotion hooks can also change values. Let the framework
                 # execute a custom hook once, with its original operands.
                 return orig_fn(
