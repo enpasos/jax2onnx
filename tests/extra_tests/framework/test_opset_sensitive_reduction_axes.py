@@ -59,12 +59,12 @@ _REDUCTION_CASES: tuple[tuple[str, str, ReductionFn], ...] = (
     ),
     (
         "jaxnn_logsumexp",
-        "ReduceLogSumExp",
+        "ReduceLogSum",
         lambda x: jax.nn.logsumexp(x, axis=1),
     ),
     (
         "jaxnn_logmeanexp",
-        "ReduceLogSumExp",
+        "ReduceLogSum",
         lambda x: jax.nn.logmeanexp(x, axis=1),
     ),
 )

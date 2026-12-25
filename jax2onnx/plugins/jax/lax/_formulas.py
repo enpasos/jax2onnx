@@ -4,8 +4,9 @@
 
 ONNX has no operator for some functions of newer JAX versions, and ONNX Runtime
 has no float64 kernel for the inverse and error functions. ``erfc`` as
-``1 - Erf(x)`` would lose the digits of small results. ``lower_decomposition``
-exports the formulas below instead.
+``1 - Erf(x)`` would lose the digits of small results, and ``ReduceLogSumExp``
+those of small probabilities. ``lower_decomposition`` exports the formulas below
+instead.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 import functools
 import math
-from typing import Final
+from typing import Any, Final
 
 import jax
 import jax.numpy as jnp
@@ -226,14 +227,14 @@ def _in_full_precision(
     """Compute half precision in float32, as JAX does."""
 
     @functools.wraps(function)
-    def wrapper(*operands: jax.Array) -> jax.Array:
+    def wrapper(*operands: jax.Array, **params: Any) -> jax.Array:
         # An axis of a primitive's operand can have the size 1 instead.
         operands = tuple(jnp.broadcast_arrays(*operands))
         dtype = operands[0].dtype
         if dtype in (jnp.float32, jnp.float64):
-            return function(*operands)
+            return function(*operands, **params)
         wide = (lax.convert_element_type(x, jnp.float32) for x in operands)
-        return lax.convert_element_type(function(*wide), dtype)
+        return lax.convert_element_type(function(*wide, **params), dtype)
 
     return wrapper
 
@@ -288,7 +289,8 @@ def acosh(x: jax.Array) -> jax.Array:
     return lax.select(
         large,
         lax.log(x) + math.log(2),
-        lax.log1p(excess + lax.sqrt(excess * (excess + 2))),
+        # The product of two negative numbers would hide that x < 1 has no result.
+        lax.log1p(excess + lax.sqrt(excess) * lax.sqrt(excess + 2)),
     )
 
 
@@ -428,6 +430,31 @@ def tan(x: jax.Array) -> jax.Array:
     sin, cos = lax.sin(angle), lax.cos(angle)
     odd = reduced & (turns != 2 * jnp.floor(turns / 2))
     return jnp.where(odd, -cos, sin) / jnp.where(odd, sin, cos)
+
+
+@_in_full_precision
+def squareplus(x: jax.Array, b: jax.Array) -> jax.Array:
+    """Return ``(x + sqrt(x**2 + b)) / 2`` without cancellation for ``x < 0``."""
+    total = lax.abs(x) + lax.sqrt(x * x + b)
+    return lax.select(x < 0, b / total, total) * 0.5
+
+
+@_in_full_precision
+def logsumexp(
+    x: jax.Array, *, axes: tuple[int, ...] | None, keepdims: bool
+) -> jax.Array:
+    """Sum relative to the largest entry, so that no exponential leaves its range.
+
+    ONNX does not require this of ``ReduceLogSumExp``. The kernel of ONNX Runtime
+    leaves it out if the first entry is ``-inf``.
+    """
+    axes = tuple(range(x.ndim)) if axes is None else tuple(a % x.ndim for a in axes)
+    limits = jnp.finfo(x.dtype)
+    # A finite number: an infinite entry already gives an infinite sum.
+    largest = lax.clamp(limits.min, lax.reduce_max(x, axes), limits.max)
+    total = jnp.sum(lax.exp(x - lax.expand_dims(largest, axes)), axis=axes)
+    result = lax.log(total) + largest
+    return lax.expand_dims(result, axes) if keepdims else result
 
 
 def _split(x: jax.Array) -> tuple[jax.Array, jax.Array]:

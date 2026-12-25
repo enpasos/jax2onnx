@@ -98,6 +98,7 @@ replace it.
 | No `GlobalLpPool` in its version from opset 22 | 1.24.1, 1.32.0 | `jnp.linalg.norm` | `ReduceL2` or `ReduceL1` |
 | No kernel for `Swish`. The runtime replaces the operator by its definition, but only in models of opset 24 | 1.24.1, 1.32.0 | `jax.nn.silu` | `Swish` in opset 24, `Sigmoid` and `Mul` in all others |
 | Float32 `Erf` of NaN is 1 | 1.24.1; correct on 1.32.0 | `jax.scipy.special.erf` and `ndtr` of a float32 NaN | None |
+| `ReduceLogSumExp` along one of several axes adds the exponentials without scaling them if the first number is `-inf`. If all others are below about -104 in float32, or -745 in float64, the result is `-inf` | 1.24.1, 1.32.0 | `jax.nn.logsumexp`, `jax.nn.logmeanexp` | The formula of JAX, which subtracts the largest number first |
 | Integer `ReduceMin` and `ReduceMax` return 0 for an empty axis | 1.24.1; correct on 1.32.0 | `jnp.all`, `jnp.any`; `lax.reduce_min` and `lax.reduce_max` of integers | `jnp.all` uses `ReduceProd` and `jnp.any` uses `ReduceSum`. None for the other two. |
 | No float64 `GlobalMaxPool` in its version from opset 22 | 1.24.1, 1.32.0 | float64 `max_pool` over a whole image | `MaxPool` with the size of the image |
 | `HannWindow`, `HammingWindow` and `BlackmanWindow` return NaN for the length 1 and reject the length 0, and their float64 results have errors near 1e-8 | 1.24.1, 1.32.0 | `jnp.hanning`, `jnp.hamming` and `jnp.blackman` | The model stores the numbers that JAX computes. |

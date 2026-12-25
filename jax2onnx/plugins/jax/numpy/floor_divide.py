@@ -21,6 +21,7 @@ from jax2onnx.plugins._ir_shapes import _ensure_value_metadata
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax._batching_utils import broadcast_batcher_compat
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.lax._integer_division import truncated_quotient
 from jax2onnx.plugins.jax.numpy._common import (
     abstract_eval_via_jax,
@@ -66,9 +67,11 @@ def _cast_to_dtype(
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.numpy.floor_divide.html",
     onnx=[
         {"component": "Div", "doc": "https://onnx.ai/onnx/operators/onnx__Div.html"},
+        {"component": "Mod", "doc": "https://onnx.ai/onnx/operators/onnx__Mod.html"},
+        {"component": "Sub", "doc": "https://onnx.ai/onnx/operators/onnx__Sub.html"},
         {
-            "component": "Floor",
-            "doc": "https://onnx.ai/onnx/operators/onnx__Floor.html",
+            "component": "Round",
+            "doc": "https://onnx.ai/onnx/operators/onnx__Round.html",
         },
         {
             "component": "Where",
@@ -87,9 +90,14 @@ def _cast_to_dtype(
                 np.array([2.0, 2.0, 2.0, 2.0, 2.0], dtype=np.float32),
             ],
             "post_check_onnx_graph": EG(
-                ["Div:5 -> Floor:5"],
+                ["Mod:5 -> Sub:5 -> Where:5 -> Div:5", "Round:5"],
                 no_unused_inputs=True,
             ),
+        },
+        {
+            "testcase": "jnp_floor_divide_rounded_quotient",
+            "callable": lambda x: jnp.floor_divide(x, 0.1),
+            "input_values": [np.arange(-50, 50, dtype=np.float32) / 10],
         },
         {
             "testcase": "jnp_floor_divide_int_neg",
@@ -111,7 +119,7 @@ def _cast_to_dtype(
             "input_shapes": [(2, 1), (1, 3)],
             "expected_output_shapes": [(2, 3)],
             "post_check_onnx_graph": EG(
-                ["Div:2x3 -> Floor:2x3"],
+                ["Mod:2x3 -> Sub:2x3 -> Where:2x3 -> Div:2x3", "Round:2x3"],
                 no_unused_inputs=True,
             ),
         },
@@ -147,6 +155,11 @@ class JnpFloorDividePlugin(PrimitiveLeafPlugin):
             raise NotImplementedError(
                 "jnp.floor_divide does not support complex dtypes"
             )
+        if jnp.issubdtype(out_dtype, np.floating):
+            # The rounded quotient x / y can reach the next integer: 1.0 // 0.1 is
+            # 9 for Python and JAX, which subtract the remainder first.
+            lower_decomposition(ctx, eqn, get_orig_impl(self._PRIM, self._FUNC_NAME))
+            return
 
         x_val = ctx.get_value_for_var(
             x_var, name_hint=ctx.fresh_name("jnp_floor_divide_x")
@@ -179,40 +192,19 @@ class JnpFloorDividePlugin(PrimitiveLeafPlugin):
         if callable(producer) and producer() is not None:
             desired_name = ctx.fresh_name("jnp_floor_divide_out")
 
-        is_zero: ir.Value | None = None
-        if jnp.issubdtype(out_dtype, np.integer):
-            div_val, is_zero = truncated_quotient(
-                ctx,
-                x_ready,
-                y_ready,
-                shape=tuple(out_var.aval.shape),
-                x_shape=tuple(x_var.aval.shape),
-                y_shape=tuple(y_var.aval.shape),
-                name_hint="jnp_floor_divide_div",
-            )
-            if jnp.issubdtype(out_dtype, np.unsignedinteger):
-                ctx.bind_value_for_var(out_var, div_val)
-                return
-        else:
-            div_val = ctx.builder.Div(
-                x_ready,
-                y_ready,
-                _outputs=[ctx.fresh_name("jnp_floor_divide_div")],
-            )
-            div_val.type = x_ready.type
-            div_val.shape = getattr(out_spec, "shape", None)
-            _ensure_value_metadata(ctx, div_val)
-
-        if jnp.issubdtype(out_dtype, np.floating):
-            result = ctx.builder.Floor(div_val, _outputs=[desired_name])
-            if getattr(out_spec, "type", None) is not None:
-                result.type = out_spec.type
-            if getattr(out_spec, "shape", None) is not None:
-                result.shape = out_spec.shape
-            ctx.bind_value_for_var(out_var, result)
+        div_val, is_zero = truncated_quotient(
+            ctx,
+            x_ready,
+            y_ready,
+            shape=tuple(out_var.aval.shape),
+            x_shape=tuple(x_var.aval.shape),
+            y_shape=tuple(y_var.aval.shape),
+            name_hint="jnp_floor_divide_div",
+        )
+        if jnp.issubdtype(out_dtype, np.unsignedinteger):
+            ctx.bind_value_for_var(out_var, div_val)
             return
 
-        # Integer path: floor_divide from truncated Div.
         mul_val = ctx.builder.Mul(
             div_val,
             y_ready,
