@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Callable, ClassVar, Final, TypeAlias
 
 import jax
@@ -21,8 +22,10 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins.jax.lax import _formulas
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
-from jax2onnx.plugins.jax.lax.cumprod import CUMPROD_MIN_OPSET, require_cumprod_opset
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
+from jax2onnx.plugins.jax.lax.cumprod import CUMPROD_MIN_OPSET
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -32,6 +35,13 @@ from jax2onnx.plugins.plugin_system import (
 
 _CUMPROD_PRIM: Final = make_jnp_primitive("jax.numpy.cumprod")
 _JAX_CUMPROD_ORIG: Final = jnp.cumprod
+
+
+def _cumprod_loop(x: jax.Array, *, axis: int | None, dtype: np.dtype[Any]) -> jax.Array:
+    if axis is None:
+        x, axis = jax.lax.collapse(x, 0) if x.ndim else x.reshape(1), 0
+    x = jax.lax.convert_element_type(x, dtype)
+    return _formulas.accumulate(jax.lax.mul, x, axis=axis % x.ndim, start=1)
 
 
 @register_native_primitive(
@@ -111,15 +121,19 @@ class JnpCumProdPlugin(PrimitiveLeafPlugin):
         out_dtype = np.dtype(dtype) if dtype is not None else np.dtype(x.dtype)
         out_shape = tuple(x.shape)
         if axis is None:
-            if all(isinstance(d, (int, np.integer)) for d in out_shape):
-                size = int(np.prod([int(d) for d in out_shape], dtype=np.int64))
-                out_shape = (size,)
-            else:
-                out_shape = (None,)
+            out_shape = (math.prod(out_shape),)
         return ShapedArray(out_shape, out_dtype)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
-        require_cumprod_opset(ctx, "jnp.cumprod")
+        if ctx.opset < CUMPROD_MIN_OPSET:
+            lower_decomposition(
+                ctx,
+                eqn,
+                _cumprod_loop,
+                axis=eqn.params.get("axis"),
+                dtype=np.dtype(eqn.outvars[0].aval.dtype),
+            )
+            return
         (operand_var,) = eqn.invars
         (out_var,) = eqn.outvars
 
@@ -220,8 +234,11 @@ class JnpCumProdPlugin(PrimitiveLeafPlugin):
                         "jnp.cumprod with 'out' is not supported for ONNX export"
                     )
                 axis_arg = None if axis is None else int(axis)
+                operand = jnp.asarray(a)
+                if dtype is None and operand.dtype == jnp.bool_:
+                    raise NotImplementedError("jnp.cumprod of booleans counts in int32")
                 return cls._PRIM.bind(
-                    jnp.asarray(a),
+                    operand,
                     axis=axis_arg,
                     dtype=dtype,
                 )

@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-import re
 from typing import Any
 
 import equinox as eqx
@@ -36,30 +35,31 @@ def _node(model: onnx.ModelProto, op_type: str) -> onnx.NodeProto:
     return node
 
 
+@pytest.mark.parametrize("reverse", [False, True], ids=["forward", "reverse"])
 @pytest.mark.parametrize(
-    ("name", "fn"),
+    "fn",
     [
-        ("jnp.cumprod", lambda v: jnp.cumprod(v, axis=1)),
-        ("lax.cumprod", lambda v: jax.lax.cumprod(v, axis=1)),
+        lambda v, reverse: (
+            jnp.cumprod(v[:, ::-1], axis=1)[:, ::-1]
+            if reverse
+            else jnp.cumprod(v, axis=1)
+        ),
+        lambda v, reverse: jax.lax.cumprod(v, axis=1, reverse=reverse),
     ],
     ids=["jnp", "lax"],
 )
-def test_cumprod_requires_the_opset_that_introduced_it(
-    name: str, fn: Callable[[jax.Array], jax.Array]
+def test_cumprod_uses_the_operator_from_the_opset_that_introduced_it(
+    fn: Callable[[jax.Array, bool], jax.Array], reverse: bool
 ) -> None:
-    # ONNX introduced CumProd in opset 26. Below it the export raises instead of
-    # writing a file that the checker and ONNX Runtime reject.
+    # ONNX introduced CumProd in opset 26; earlier opsets need other operators.
     x = np.arange(1, 9, dtype=np.float32).reshape(2, 4)
+    expected = np.asarray(fn(jnp.asarray(x), reverse))
 
-    with pytest.raises(
-        NotImplementedError,
-        match=rf"{re.escape(name)} .*opset >= 26; got opset 23",
-    ):
-        to_onnx(fn, [jnp.asarray(x)])
-
-    model = to_onnx(fn, [jnp.asarray(x)], opset=26)
-    assert _node(model, "CumProd").op_type == "CumProd"
-    np.testing.assert_array_equal(_run(model, x)[0], np.asarray(fn(jnp.asarray(x))))
+    for opset in (21, 23, 25, 26):
+        model = to_onnx(lambda v: fn(v, reverse), [jnp.asarray(x)], opset=opset)
+        uses_operator = "CumProd" in {node.op_type for node in model.graph.node}
+        assert uses_operator == (opset >= 26)
+        np.testing.assert_array_equal(_run(model, x)[0], expected)
 
 
 def test_hard_swish_is_decomposed_before_opset_14() -> None:
@@ -130,3 +130,18 @@ def test_random_exports_run_on_onnx_runtime_at_opset_21(name: str) -> None:
     (sample,) = _run(to_onnx(fn, [], opset=21))
 
     assert sample.shape == (64,) and sample.dtype == dtype
+
+
+@pytest.mark.parametrize("dtype", [np.float16, np.float32, np.float64])
+def test_silu_uses_swish_only_where_onnx_runtime_loads_it(dtype: type) -> None:
+    # ONNX Runtime has no kernel for Swish and expands it in opset 24 only.
+    x = np.linspace(-4.0, 4.0, 9, dtype=dtype)
+    with jax.enable_x64(dtype is np.float64):
+        for opset in (23, 24, 25):
+            model = to_onnx(lambda v: jax.nn.silu(v), [jnp.asarray(x)], opset=opset)
+            assert ("Swish" in {n.op_type for n in model.graph.node}) == (opset == 24)
+            (actual,) = _run(model, x)
+            expected = np.asarray(jax.nn.silu(jnp.asarray(x)))
+            assert actual.dtype == expected.dtype
+            tolerance = 8 * float(np.finfo(dtype).eps)
+            np.testing.assert_allclose(actual, expected, tolerance, tolerance)

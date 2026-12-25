@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, ClassVar, Final
+from typing import ClassVar, Final
 
 import jax
 from jax2onnx._compat.jax import (
@@ -53,7 +53,7 @@ _TAN_PRIM: Final = make_jnp_primitive("jax.numpy.tan")
             "callable": lambda x: jnp.tan(x),
             "input_shapes": [(3,)],
             "post_check_onnx_graph": EG(
-                ["Tan:3", "Add:3 -> Sin:3 -> Div:3"],
+                ["Tan:3", "Sin:3 -> Div:3"],
                 mode="any",
                 no_unused_inputs=True,
             ),
@@ -64,7 +64,7 @@ _TAN_PRIM: Final = make_jnp_primitive("jax.numpy.tan")
             "input_values": [np.array([0, 1, 2], dtype=np.int32)],
             "expected_output_dtypes": [np.float32],
             "post_check_onnx_graph": EG(
-                ["Cast:3 -> Tan:3", "Cast:3 -> Add:3 -> Sin:3 -> Div:3"],
+                ["Cast:3 -> Tan:3", "Cast:3 -> Sin:3 -> Div:3"],
                 mode="any",
                 no_unused_inputs=True,
             ),
@@ -89,10 +89,9 @@ class JnpTanPlugin(PrimitiveLeafPlugin):
 
     @staticmethod
     def abstract_eval(x: AbstractValue) -> ShapedArray:
+        # ONNX Runtime has no float64 kernel for Tan.
         return abstract_eval_via_orig_unary(
-            JnpTanPlugin._PRIM,
-            JnpTanPlugin._FUNC_NAME,
-            x,
+            JnpTanPlugin._PRIM, JnpTanPlugin._FUNC_NAME, x, float64=False
         )
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
@@ -112,46 +111,12 @@ class JnpTanPlugin(PrimitiveLeafPlugin):
             output_hint="jnp_tan",
         )
 
-        out_dtype: np.dtype[Any] = np.dtype(
-            getattr(getattr(out_var, "aval", None), "dtype", np.float32)
-        )
         desired_name = getattr(out_spec, "name", None) or ctx.fresh_name("jnp_tan_out")
         producer = getattr(out_spec, "producer", None)
         if callable(producer) and producer() is not None:
             desired_name = ctx.fresh_name("jnp_tan_out")
 
-        # The native FP32 kernel avoids rounding the phase shift used by the
-        # wider fallback, which loses accuracy even for small integer inputs.
-        if jnp.issubdtype(out_dtype, np.floating) and out_dtype != np.dtype(np.float32):
-            sin_x = ctx.builder.Sin(
-                op_input,
-                _outputs=[ctx.fresh_name("jnp_tan_sin")],
-            )
-            sin_x.type = op_input.type
-            sin_x.shape = op_input.shape
-
-            pi_over_two = ctx.bind_const_for_var(
-                object(),
-                np.asarray(np.pi / 2, dtype=out_dtype),
-            )
-            shifted = ctx.builder.Add(
-                op_input,
-                pi_over_two,
-                _outputs=[ctx.fresh_name("jnp_tan_shifted")],
-            )
-            shifted.type = op_input.type
-            shifted.shape = op_input.shape
-
-            cos_like = ctx.builder.Sin(
-                shifted,
-                _outputs=[ctx.fresh_name("jnp_tan_cos_like")],
-            )
-            cos_like.type = op_input.type
-            cos_like.shape = op_input.shape
-
-            result = ctx.builder.Div(sin_x, cos_like, _outputs=[desired_name])
-        else:
-            result = ctx.builder.Tan(op_input, _outputs=[desired_name])
+        result = ctx.builder.Tan(op_input, _outputs=[desired_name])
 
         if getattr(out_spec, "type", None) is not None:
             result.type = out_spec.type

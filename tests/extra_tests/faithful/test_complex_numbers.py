@@ -31,7 +31,7 @@ _UNARY: dict[str, Callable[[jax.Array], Any]] = {
     **{
         name: (lambda name: lambda z: getattr(jnp, name)(z))(name)
         for name in (
-            "negative conjugate real imag abs angle sign exp exp2 expm1 log log1p "
+            "negative conjugate real imag abs angle sign exp exp2 expm1 log log1p log2 "
             "log10 sqrt square reciprocal sin cos tan sinh cosh tanh isnan isfinite "
             "sum prod mean var cumsum cumprod sort argsort any count_nonzero ravel "
             "flip trace diag tril triu zeros_like ones_like nan_to_num"

@@ -28,10 +28,20 @@ def abstract_eval_via_orig_unary(
     prim: Primitive,
     func_name: str,
     x: AbstractValue,
+    *,
+    float64: bool = True,
 ) -> ShapedArray:
-    """Mirror JAX dtype/shape semantics by delegating to the original jnp impl."""
+    """Mirror JAX dtype/shape semantics by delegating to the original jnp impl.
+
+    ``float64=False`` states that ONNX Runtime has no float64 kernel for the
+    operator. The export then traces the original function, whose ``lax``
+    primitives have a float64 form.
+    """
     orig = get_orig_impl(prim, func_name)
-    return abstract_eval_via_jax(orig, x)
+    result = abstract_eval_via_jax(orig, x)
+    if result.dtype == np.float64 and not float64:
+        raise NotImplementedError(f"jnp.{func_name} of float64 values")
+    return result
 
 
 def lower_unary_elementwise_with_optional_cast(

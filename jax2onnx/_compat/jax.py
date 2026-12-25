@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import partial
@@ -213,6 +214,23 @@ def promised_indices_can_be_invalid(params: Any) -> bool:
     )
 
 
+def lax_special_function(name: str) -> Callable[..., jax.Array] | None:
+    """Return the ``lax`` operations with which JAX computes a special function.
+
+    JAX compiles primitives such as ``igamma`` from Python implementations that
+    are not public. The result computes half precision in float32, as JAX does.
+    It is None if this JAX version leaves the function to the compiler.
+    """
+    from jax._src.lax import special
+
+    implementation = getattr(special, f"{name}_impl", None)
+    if implementation is None:
+        return None
+    if "dtype" in inspect.signature(implementation).parameters:
+        implementation = special._up_and_broadcast(implementation)
+    return cast(Callable[..., jax.Array], implementation)
+
+
 def as_weakly_typed(value: Any) -> Any:
     """Return the array ``value`` with a dtype that yields to other dtypes."""
     primitive = jax_primitives.convert_element_type_p
@@ -388,6 +406,7 @@ __all__ = [
     "jax_core",
     "jax_core_ext",
     "jaxpr_as_fun",
+    "lax_special_function",
     "new_jaxpr_eqn",
     "polynomial_decomposition",
     "preserve_precision_globals",
