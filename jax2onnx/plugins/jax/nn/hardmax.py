@@ -18,7 +18,11 @@ from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
-from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins._post_check_onnx_graph import (
+    expect_by_precision,
+    expect_graph as EG,
+)
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -68,38 +72,38 @@ def _hardmax_bind(x: ArrayLike, axis: int = -1) -> Any:
             "testcase": "jaxnn_hardmax_default_axis",
             "callable": lambda x: _hardmax_bind(x),
             "input_shapes": [(2, 5)],
-            "run_only_f32_variant": True,
-            "post_check_onnx_graph": EG(
-                ["Hardmax:2x5"],
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                EG(["Hardmax:2x5"], no_unused_inputs=True),
+                EG(["ArgMax:2"], must_absent=["Hardmax"], no_unused_inputs=True),
             ),
         },
         {
             "testcase": "jaxnn_hardmax_axis0",
             "callable": lambda x: _hardmax_bind(x, axis=0),
             "input_shapes": [(3, 4)],
-            "run_only_f32_variant": True,
-            "post_check_onnx_graph": EG(
-                ["Hardmax:3x4"],
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                EG(["Hardmax:3x4"], no_unused_inputs=True),
+                EG(["ArgMax:4"], must_absent=["Hardmax"], no_unused_inputs=True),
             ),
         },
         {
             "testcase": "jaxnn_hardmax_dynamic",
             "callable": lambda x: _hardmax_bind(x, axis=-1),
             "input_shapes": [("B", 3, 4)],
-            "run_only_f32_variant": True,
-            "post_check_onnx_graph": EG(
-                ["Hardmax:Bx3x4"],
-                symbols={"B": None},
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                EG(["Hardmax:Bx3x4"], symbols={"B": None}, no_unused_inputs=True),
+                EG(
+                    ["ArgMax:Bx3"],
+                    symbols={"B": None},
+                    must_absent=["Hardmax"],
+                    no_unused_inputs=True,
+                ),
             ),
         },
         {
             "testcase": "jaxnn_hardmax_vmap_batching",
             "callable": lambda x: jax.vmap(lambda y: _hardmax_bind(y, axis=-1))(x),
             "input_shapes": [(3, 4)],
-            "run_only_f32_variant": True,
         },
     ],
 )
@@ -125,6 +129,11 @@ class HardmaxPlugin(PrimitiveLeafPlugin):
 
         x_shape = tuple(getattr(getattr(x_var, "aval", None), "shape", ()))
         axis_norm = _normalize_axis(axis, len(x_shape))
+
+        if x_var.aval.dtype == jnp.float64:
+            # ONNX Runtime has no float64 kernel for Hardmax.
+            lower_decomposition(ctx, eqn, _hardmax_fallback, axis=axis_norm)
+            return
 
         x_val = ctx.get_value_for_var(
             x_var,

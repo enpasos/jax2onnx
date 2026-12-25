@@ -3,20 +3,26 @@
 from __future__ import annotations
 from typing import Any, Callable, ClassVar, Final, Optional, Sequence, cast
 import numpy as np
-import jax
-import jax.numpy as jnp
 from flax import nnx
 import onnx_ir as ir
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx._compat.jax import JaxprEqn, Primitive, ShapedArray
+from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
 )
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
+from jax2onnx.plugins.flax._pooling import (
+    PoolPadding,
+    is_valid_padding,
+    lowers_as_onnx_pool,
+    normalized_padding,
+    padding_attributes,
+    pooled_aval,
+)
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx.plugins._ir_shapes import (
     _stamp_type_and_shape,
     is_shape_all_unknown,
@@ -221,54 +227,17 @@ class AvgPoolPlugin(PrimitiveLeafPlugin):
         *,
         window_shape: Sequence[int],
         strides: Optional[Sequence[int]],
-        padding: str,
+        padding: PoolPadding,
         count_include_pad: bool,
     ) -> ShapedArray:
-        # Prefer original nnx.avg_pool if we captured it, else shape math.
-        actual_strides = (
-            tuple(strides) if strides is not None else (1,) * len(window_shape)
+        return pooled_aval(
+            AvgPoolPlugin._ORIG_CALL,
+            x,
+            window_shape=tuple(window_shape),
+            strides=strides,
+            padding=padding,
+            count_include_pad=count_include_pad,
         )
-
-        orig_call = AvgPoolPlugin._ORIG_CALL
-        if orig_call is None:
-            # Basic shape math for NHWC rank>=3; keep dtype.
-            # Compute H/W according to VALID/SAME (ceil for SAME, floor for VALID).
-
-            rank = x.ndim
-            if rank < 3:
-                return ShapedArray(x.shape, x.dtype)
-            H, W, C = x.shape[-3], x.shape[-2], x.shape[-1]
-            kH, kW = window_shape
-            sH, sW = actual_strides
-
-            def _dim_out(
-                length: object, window: int, stride: int, mode: str
-            ) -> int | None:
-                if isinstance(length, (int, np.integer)):
-                    if mode.upper() == "SAME":
-                        return int(np.ceil(length / stride))
-                    return int(np.floor((length - window) / stride) + 1)
-                # symbolic: leave unknown
-                return None
-
-            oH = _dim_out(H, kH, sH, padding)
-            oW = _dim_out(W, kW, sW, padding)
-            out_shape = (*x.shape[:-3], oH, oW, C)
-            return ShapedArray(out_shape, x.dtype)
-
-        x_spec = jax.ShapeDtypeStruct(x.shape, x.dtype)
-
-        def _helper(v: Any) -> Any:
-            return orig_call(
-                v,
-                window_shape=tuple(window_shape),
-                strides=actual_strides,
-                padding=padding,
-                count_include_pad=bool(count_include_pad),
-            )
-
-        out = jax.eval_shape(_helper, x_spec)
-        return ShapedArray(out.shape, out.dtype)
 
     # ---------------- lowering (IR) ----------------
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
@@ -276,7 +245,7 @@ class AvgPoolPlugin(PrimitiveLeafPlugin):
         y_var = eqn.outvars[0]
         window_shape = tuple(int(v) for v in eqn.params["window_shape"])
         strides = cast(Optional[Sequence[int]], eqn.params.get("strides"))
-        padding = str(eqn.params.get("padding", "VALID"))
+        padding = cast(PoolPadding, eqn.params.get("padding", "VALID"))
         count_include_pad = bool(eqn.params.get("count_include_pad", True))
 
         actual_strides = (
@@ -345,7 +314,7 @@ class AvgPoolPlugin(PrimitiveLeafPlugin):
         spatial_out = y_shape[1:-1]
         use_global_average_pool = (
             need_layout_convert
-            and padding.upper() == "VALID"
+            and is_valid_padding(padding)
             and len(window_shape) == len(spatial_in)
             and len(actual_strides) == len(window_shape)
             and all(int(s) == 1 for s in actual_strides)
@@ -376,8 +345,8 @@ class AvgPoolPlugin(PrimitiveLeafPlugin):
                     _outputs=[ctx.fresh_name("AveragePool")],
                     kernel_shape=tuple(int(v) for v in window_shape),
                     strides=tuple(int(v) for v in actual_strides),
-                    auto_pad="SAME_UPPER" if padding.upper() == "SAME" else "VALID",
                     count_include_pad=1 if count_include_pad else 0,
+                    **padding_attributes(padding),
                 ),
             )
 
@@ -426,60 +395,6 @@ class AvgPoolPlugin(PrimitiveLeafPlugin):
         ctx.bind_value_for_var(y_var, final)
 
     # ---------------- eager impl (for tests) ----------------
-    @staticmethod
-    def _call_avg_pool_eager(
-        x: Any,
-        *,
-        window_shape: Sequence[int],
-        strides: Optional[Sequence[int]],
-        padding: str,
-        count_include_pad: bool,
-    ) -> Any:
-        if AvgPoolPlugin._ORIG_CALL is not None:
-            # Call the captured original nnx.avg_pool (pre-patch)
-            return AvgPoolPlugin._ORIG_CALL(
-                x,
-                window_shape=tuple(window_shape),
-                strides=tuple(strides) if strides is not None else None,
-                padding=padding,
-                count_include_pad=bool(count_include_pad),
-            )
-        # Fallback: simple reduce-window average in NHWC
-        pads = padding.upper()
-        ws = tuple(window_shape)
-        st = tuple(strides) if strides is not None else (1,) * len(ws)
-        rank = x.ndim
-        if rank != 4:
-            # Keep it simple; tests use NHWC 4D
-            return x
-        # Implement via jax.lax.reduce_window on NHWC using SAME/VALID
-        jnp.array(0, dtype=x.dtype)
-        ones = jnp.ones(ws + (1,), dtype=x.dtype)
-        from jax import lax
-
-        y_sum = lax.conv_general_dilated(
-            x,
-            ones,
-            window_strides=st,
-            padding=pads,
-            dimension_numbers=("NHWC", "HWOI", "NHWC"),
-        )
-        # Compute divisor per window (count_include_pad controls padding effect)
-        if pads == "SAME" and not count_include_pad:
-            # divisor counts only valid elements (no padded)
-            ones_img = jnp.ones_like(x[..., :1])
-            win = lax.conv_general_dilated(
-                ones_img,
-                ones,
-                window_strides=st,
-                padding=pads,
-                dimension_numbers=("NHWC", "HWOI", "NHWC"),
-            )
-            return y_sum / win
-        else:
-            div = float(np.prod(ws))
-            return y_sum / div
-
     # ---------------- monkey-patch ----------------
     @staticmethod
     def get_monkey_patch(orig_fn: Callable[..., Any] | None) -> Callable[..., Any]:
@@ -490,9 +405,19 @@ class AvgPoolPlugin(PrimitiveLeafPlugin):
             *,
             window_shape: Sequence[int],
             strides: Optional[Sequence[int]] = None,
-            padding: str = "VALID",
+            padding: PoolPadding = "VALID",
             count_include_pad: bool = True,
         ) -> Any:
+            if orig_fn is not None and not lowers_as_onnx_pool(
+                inputs, window_shape, padding, float64=False
+            ):
+                return orig_fn(
+                    inputs,
+                    window_shape,
+                    strides=strides,
+                    padding=padding,
+                    count_include_pad=count_include_pad,
+                )
             actual_strides = (
                 tuple(strides) if strides is not None else (1,) * len(window_shape)
             )
@@ -500,7 +425,7 @@ class AvgPoolPlugin(PrimitiveLeafPlugin):
                 inputs,
                 window_shape=tuple(window_shape),
                 strides=actual_strides,
-                padding=str(padding),
+                padding=normalized_padding(padding),
                 count_include_pad=bool(count_include_pad),
             )
 
@@ -531,10 +456,11 @@ def _impl(
     *,
     window_shape: Sequence[int],
     strides: Optional[Sequence[int]],
-    padding: str,
+    padding: PoolPadding,
     count_include_pad: bool,
 ) -> Any:
-    return AvgPoolPlugin._call_avg_pool_eager(
+    assert AvgPoolPlugin._ORIG_CALL is not None
+    return AvgPoolPlugin._ORIG_CALL(
         x,
         window_shape=window_shape,
         strides=strides,

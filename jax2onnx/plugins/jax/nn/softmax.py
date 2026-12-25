@@ -84,6 +84,17 @@ def _normalize_axis(axis: int, rank: int) -> int:
             ),
         },
         {
+            # ONNX Softmax takes one axis, so the definition of JAX is exported.
+            "testcase": "softmax_two_axes",
+            "callable": lambda x: jax.nn.softmax(x, axis=(0, 2)),
+            "input_shapes": [(2, 3, 4)],
+            "post_check_onnx_graph": EG(
+                ["Exp:2x3x4 -> ReduceSum"],
+                must_absent=["Softmax"],
+                search_functions=True,
+            ),
+        },
+        {
             "testcase": "softmax_mask_where",
             "callable": lambda x, m: jax.nn.softmax(x, where=m),
             "input_shapes": [(2, 4), (2, 4)],
@@ -352,11 +363,17 @@ class SoftmaxPlugin(PrimitiveLeafPlugin):
                 raise RuntimeError("Original jax.nn.softmax not found")
 
             def _patched(
-                x: ArrayLike, axis: int = -1, where: ArrayLike | None = None
+                x: ArrayLike,
+                axis: int | tuple[int, ...] = -1,
+                where: ArrayLike | None = None,
             ) -> ArrayLike:
-                # ONNX Softmax takes floats only. JAX promotes other inputs,
-                # to a dtype that also depends on `where`, so let it compute.
-                if not jnp.issubdtype(jnp.result_type(x), jnp.floating):
+                # ONNX Softmax takes floats and one axis only. JAX promotes
+                # other inputs, to a dtype that also depends on `where`.
+                if isinstance(axis, (tuple, list)) and len(axis) == 1:
+                    axis = axis[0]
+                if not jnp.issubdtype(
+                    jnp.result_type(x), jnp.floating
+                ) or not isinstance(axis, (int, np.integer)):
                     return orig(x, axis=axis, where=where)
                 if where is None:
                     return cls._PRIM.bind(x, axis=axis, has_where=False)

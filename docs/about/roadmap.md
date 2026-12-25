@@ -146,6 +146,27 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 * **`avg_pool` with `count_include_pad=False` accepts float16 and bfloat16.** Flax returns
   float32 for them, and so does the export now. It failed before.
 
+#### Kernels and optimizations of ONNX Runtime
+
+* **`1 % y` of integers returns the result of JAX.** ONNX Runtime turns
+  `(1 / y) * z` into `z / y`, which is another number for integers. In a default
+  session, `1 % y`, `jnp.fmod(1, y)`, `jnp.divmod(1, y)` and `(1 // y) * z` returned
+  wrong values without an error.
+* **float16 products after a change of the first axis no longer end the process.**
+  An example is `jnp.swapaxes(x, 0, 1) @ w` with a constant `w`. ONNX Runtime crashed
+  while it loaded the model.
+* **float64 layers and activations load.** ONNX Runtime has no float64 kernels for
+  convolutions, average pools, `Elu`, `Softplus`, `Gelu` and similar operators. The
+  export now uses operators that have one.
+* **Convolutions and average pools of integers export.**
+* **The largest and smallest of int64 numbers are exact.** ONNX Runtime before 1.32
+  orders numbers wrongly if they differ only in their lower 32 bits. This affected
+  `jnp.maximum`, `jnp.clip`, `jnp.max` and others.
+* **Powers of integers wrap around.** `x ** 7` stopped at the smallest int32 number on
+  overflow. For int8, int16 and unsigned numbers, even `x ** 2` gave an invalid model.
+* **`jnp.mean` of integers loads.** It gave an invalid model. float16 numbers are now
+  added in float32, as in JAX, so that a long axis does not overflow.
+
 #### Derivatives inside the model
 
 * **`jax.grad` reaches into `jax.jit`, `lax.scan`, `lax.cond` and `jax.checkpoint`.**

@@ -19,12 +19,15 @@ from jax2onnx.plugins._ir_shapes import (
     _is_static_int,
 )
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.lax._index_utils import (
     _builder_op,
     _const_i64,
     _gather_int_scalar,
     _shape_of,
 )
+from jax2onnx.plugins.jax.lax._window_layout import WindowLayout, moving_axes
+from jax2onnx.plugins.jax.lax._windows import window_sum
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -255,6 +258,21 @@ class ReduceWindowSumPlugin(PrimitiveLeafPlugin):
             params.get("window_dilation", (1,) * len(window_dims)), "window_dilation"
         )
 
+        dtype = operand_var.aval.dtype
+        if dtype == np.float64 or jnp.issubdtype(dtype, np.complexfloating):
+            # ONNX Runtime has no float64 Conv and no float64 LpPool.
+            lower_decomposition(
+                ctx,
+                eqn,
+                window_sum,
+                window_dimensions=window_dims,
+                window_strides=window_strides,
+                padding=padding_pairs,
+                base_dilation=base_dilation,
+                window_dilation=window_dilation,
+            )
+            return
+
         operand_val = ctx.get_value_for_var(
             operand_var, name_hint=ctx.fresh_name("reduce_window_sum_in")
         )
@@ -322,35 +340,18 @@ class ReduceWindowSumPlugin(PrimitiveLeafPlugin):
         operand_shape = dilated_shape
         working_val = dilated_val
 
-        unsq0_axes = _const_i64(
-            ctx, np.asarray([0], dtype=np.int64), "rw_sum_unsq0_axes"
+        # Without a moving axis the window copies elements; slide over the last one.
+        moving = moving_axes(window_dims, window_strides, padding_pairs) or (
+            len(window_dims) - 1,
         )
-        unsq0 = cast(
-            ir.Value,
-            ctx.builder.Unsqueeze(
-                working_val,
-                unsq0_axes,
-                _outputs=[ctx.fresh_name("reduce_window_sum_unsq0")],
-            ),
+        layout = WindowLayout(
+            ctx, operand_shape, moving, name="reduce_window_sum", channels=False
         )
-        unsq0.type = ir.TensorType(conv_dtype_enum)
-        _stamp_type_and_shape(unsq0, (1,) + operand_shape)
-        _ensure_value_metadata(ctx, unsq0)
-
-        unsq1_axes = _const_i64(
-            ctx, np.asarray([1], dtype=np.int64), "rw_sum_unsq1_axes"
-        )
-        unsq1 = cast(
-            ir.Value,
-            ctx.builder.Unsqueeze(
-                unsq0,
-                unsq1_axes,
-                _outputs=[ctx.fresh_name("reduce_window_sum_unsq1")],
-            ),
-        )
-        unsq1.type = ir.TensorType(conv_dtype_enum)
-        _stamp_type_and_shape(unsq1, (1, 1) + operand_shape)
-        _ensure_value_metadata(ctx, unsq1)
+        lifted = layout.enter(working_val)
+        window_dims = tuple(window_dims[a] for a in moving)
+        window_strides = tuple(window_strides[a] for a in moving)
+        window_dilation = tuple(window_dilation[a] for a in moving)
+        padding_pairs = tuple(padding_pairs[a] for a in moving)
 
         kernel_shape = (1, 1) + tuple(window_dims)
         conv_kwargs: dict[str, object] = {
@@ -376,7 +377,7 @@ class ReduceWindowSumPlugin(PrimitiveLeafPlugin):
             conv_out = cast(
                 ir.Value,
                 ctx.builder.LpPool(
-                    unsq1,
+                    lifted,
                     _outputs=[ctx.fresh_name("reduce_window_sum_lppool")],
                     **lppool_kwargs,
                 ),
@@ -393,35 +394,18 @@ class ReduceWindowSumPlugin(PrimitiveLeafPlugin):
             conv_out = cast(
                 ir.Value,
                 ctx.builder.Conv(
-                    unsq1,
+                    lifted,
                     kernel_val,
                     _outputs=[ctx.fresh_name("reduce_window_sum_conv")],
                     **conv_kwargs,
                 ),
             )
         conv_out.type = ir.TensorType(conv_dtype_enum)
-        _stamp_type_and_shape(conv_out, (1, 1) + out_shape)
+        _stamp_type_and_shape(
+            conv_out, (*layout.shape[:2], *(out_shape[a] for a in moving))
+        )
         _ensure_value_metadata(ctx, conv_out)
-
-        squeeze_axes = _const_i64(
-            ctx, np.asarray([0, 1], dtype=np.int64), "rw_sum_squeeze_axes"
-        )
-        squeezed = cast(
-            ir.Value,
-            ctx.builder.Squeeze(
-                conv_out,
-                squeeze_axes,
-                _outputs=[
-                    getattr(out_val, "name", None)
-                    or ctx.fresh_name("reduce_window_sum")
-                ],
-            ),
-        )
-        squeezed.type = ir.TensorType(conv_dtype_enum)
-        _stamp_type_and_shape(squeezed, out_shape)
-        _ensure_value_metadata(ctx, squeezed)
-
-        ctx.bind_value_for_var(out_var, squeezed)
+        ctx.bind_value_for_var(out_var, layout.leave(conv_out, out_shape, out_val))
 
     def _lower_integer_sum(
         self,

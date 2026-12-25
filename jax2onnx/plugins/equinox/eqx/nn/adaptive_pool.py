@@ -6,7 +6,6 @@ from itertools import product
 from typing import Any, Callable, ClassVar, Final, Sequence
 
 import equinox as eqx
-from equinox.nn import _pool as eqx_pool
 import jax
 import jax.core as jax_core
 import jax.numpy as jnp
@@ -16,12 +15,14 @@ from jax.core import ShapedArray
 from jax.extend.core import Primitive
 from jax.interpreters import batching
 
+from jax2onnx._compat.equinox import adaptive_pool1d
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.jax.lax._opset_utils import builder_reduce_with_axes
+from jax2onnx.plugins.jax.nn._builder_utils import floating_like
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -62,7 +63,7 @@ def _adaptive_pool_unbatched(
 
     out = arr
     for i in range(1, out.ndim):
-        op = jax.vmap(eqx_pool._adaptive_pool1d, (0, None, None), 0)
+        op = jax.vmap(adaptive_pool1d, (0, None, None), 0)
         for j in range(1, out.ndim):
             if i == j:
                 continue
@@ -100,7 +101,7 @@ def _adaptive_pool_forward(
             )
         )(arr)
 
-    raise ValueError(
+    raise NotImplementedError(
         f"AdaptivePool expects rank {spatial_rank + 1} (no batch) or "
         f"{spatial_rank + 2} (batched); got {arr.ndim}."
     )
@@ -176,9 +177,7 @@ def _adaptive_pool_forward(
             "expected_output_shapes": [(4, 9)],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": expect_graph(
-                [
-                    "Unsqueeze -> Slice -> ReduceMean -> Unsqueeze -> Concat -> Reshape -> Squeeze"
-                ],
+                ["Unsqueeze -> Slice -> ReduceMean -> Unsqueeze -> Concat -> Squeeze"],
                 no_unused_inputs=True,
             ),
         },
@@ -198,13 +197,14 @@ class AdaptivePoolPlugin(PrimitiveLeafPlugin):
     ) -> ShapedArray:
         if op not in _SUPPORTED_OPS:
             raise NotImplementedError(f"Unsupported adaptive pool op '{op}'.")
+        floating_like(x, float64=op != "avg")
 
         x_shape = tuple(x.shape)
         rank = len(x_shape)
         spatial_rank = len(target_shape)
 
         if rank not in {spatial_rank + 1, spatial_rank + 2}:
-            raise ValueError(
+            raise NotImplementedError(
                 f"AdaptivePool expected rank {spatial_rank + 1} or "
                 f"{spatial_rank + 2}; got {rank}."
             )

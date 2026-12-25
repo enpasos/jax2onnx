@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from itertools import product
-from typing import Any, Final, Sequence, cast
+from typing import Any, Callable, Sequence, cast
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
 
@@ -14,20 +15,18 @@ from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._complex_utils import (
     COMPLEX_DTYPES,
-    _base_dtype_for_complex,
     cast_real_tensor,
-    ensure_packed_real_pair,
-    is_packed_complex_tensor,
-    pack_real_imag_pair,
-    split_packed_real_imag,
 )
 from jax2onnx.plugins._ir_shapes import (
     _ensure_value_metadata,
     _is_static_int,
     _stamp_type_and_shape,
 )
+from jax2onnx.plugins._post_check_onnx_graph import expect_by_precision
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.lax._index_utils import _builder_op, _const_i64
+from jax2onnx.plugins.jax.lax._windows import convolve
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -45,52 +44,20 @@ def _require_dtype(value: ir.Value, *, context: str) -> ir.DataType:
     return dtype
 
 
-_LAYOUT_MAP: Final[dict[tuple[int, ...] | str, str]] = {
-    (0, 1, 2): "NCW",
-    (0, 2, 1): "NWC",
-    (0, 1, 2, 3): "NCHW",
-    (0, 3, 1, 2): "NHWC",
-    "NCW": "NCW",
-    "NWC": "NWC",
-    "NCHW": "NCHW",
-    "NHWC": "NHWC",
-}
-_FILTER_LAYOUT_MAP: Final[dict[tuple[int, ...] | str, str]] = {
-    (0, 1, 2): "OIW",
-    (2, 1, 0): "WIO",
-    (0, 1, 2, 3): "OIHW",
-    (3, 2, 0, 1): "HWIO",
-    "OIW": "OIW",
-    "WIO": "WIO",
-    "OIHW": "OIHW",
-    "HWIO": "HWIO",
-}
-_OUTPUT_LAYOUT_MAP: Final[dict[tuple[int, ...] | str, str]] = {
-    (0, 1, 2): "NCW",
-    (0, 2, 1): "NWC",
-    (0, 1, 2, 3): "NCHW",
-    (0, 3, 1, 2): "NHWC",
-    "NCW": "NCW",
-    "NWC": "NWC",
-    "NCHW": "NCHW",
-    "NHWC": "NHWC",
-}
+def _layout(spec: Sequence[int], leading: str) -> str:
+    """Name the axes of an array from the axis numbers in ``spec``.
+
+    ``leading`` names the first two entries: ``NC`` for data, ``OI`` for a kernel.
+    The spatial axes follow as ``W``, ``HW`` or ``DHW``.
+    """
+    layout = [""] * len(spec)
+    for name, axis in zip(leading + _spatial_names(len(spec)), spec, strict=True):
+        layout[axis] = name
+    return "".join(layout)
 
 
-def _layout_from_spec(
-    spec: object, mapping: dict[tuple[int, ...] | str, str]
-) -> str | None:
-    key: tuple[int, ...] | str | object = spec
-    if isinstance(spec, str):
-        key = spec.upper()
-    elif isinstance(spec, Sequence):
-        try:
-            key = tuple(int(v) for v in spec)
-        except (TypeError, ValueError):
-            key = spec
-    if isinstance(key, tuple | str):
-        return mapping.get(key)
-    return None
+def _spatial_names(rank: int) -> str:
+    return "DHW"[5 - rank :]
 
 
 def _perm(src_layout: str, dst_layout: str) -> list[int]:
@@ -104,13 +71,11 @@ def _flatten_padding(pads: Sequence[Sequence[int]]) -> list[int]:
 
 
 def _canonical_input_layout(layout: str) -> str:
-    return "NCW" if len(layout) == 3 else "NCHW"
+    return "NC" + _spatial_names(len(layout))
 
 
 def _canonical_kernel_layout(layout: str, *, is_transpose: bool) -> str:
-    if len(layout) == 3:
-        return "IOW" if is_transpose else "OIW"
-    return "IOHW" if is_transpose else "OIHW"
+    return ("IO" if is_transpose else "OI") + _spatial_names(len(layout))
 
 
 def _flip_spatial_dims(
@@ -178,6 +143,72 @@ def _transpose_kernel(
     _stamp_type_and_shape(out, shape)
     _ensure_value_metadata(ctx, out)
     return out
+
+
+def _geometry(eqn: Any) -> dict[str, Any]:
+    """The parameters of the convolution that decide which elements it combines."""
+    params = eqn.params
+    spatial = len(params["window_strides"])
+    dilation = tuple(params["rhs_dilation"] or (1,) * spatial)
+    kernel_shape = eqn.invars[1].aval.shape
+    kernel_axes = params["dimension_numbers"][1][2:]
+    return {
+        "dimension_numbers": params["dimension_numbers"],
+        "window_strides": tuple(params["window_strides"]),
+        "padding": tuple(tuple(pair) for pair in params["padding"]),
+        "lhs_dilation": tuple(params["lhs_dilation"] or (1,) * spatial),
+        # There is nothing to spread along an axis on which the kernel has one element.
+        "rhs_dilation": tuple(
+            1 if kernel_shape[axis] == 1 else size
+            for axis, size in zip(kernel_axes, dilation, strict=True)
+        ),
+        "feature_group_count": params["feature_group_count"],
+        "batch_group_count": params["batch_group_count"],
+    }
+
+
+def _crop_and_convolve(lhs: Any, rhs: Any, **geometry: Any) -> Any:
+    """Remove the elements that negative padding removes, then convolve.
+
+    The ``pads`` of an ONNX ``Conv`` cannot be negative.
+    """
+    config = [(0, 0, 0)] * lhs.ndim
+    spatial_axes = geometry["dimension_numbers"][0][2:]
+    for axis, (low, high) in zip(spatial_axes, geometry["padding"], strict=True):
+        config[axis] = (min(low, 0), min(high, 0), 0)
+    lhs = jax.lax.pad(lhs, jnp.zeros((), lhs.dtype), config)
+    padding = tuple((max(low, 0), max(high, 0)) for low, high in geometry["padding"])
+    return jax.lax.conv_general_dilated(lhs, rhs, **{**geometry, "padding": padding})
+
+
+def _decomposition(eqn: Any) -> Callable[..., Any] | None:
+    """The formula for a convolution that has no ONNX operator, or no kernel for it."""
+    geometry = _geometry(eqn)
+    kernel_shape = eqn.invars[1].aval.shape
+    spatial = [kernel_shape[axis] for axis in geometry["dimension_numbers"][1][2:]]
+    dilated = any(size != 1 for size in geometry["lhs_dilation"])
+    strided = any(size != 1 for size in geometry["window_strides"])
+    # Without spatial steps a convolution is an Einsum, see _maybe_pointwise_double_conv.
+    is_pointwise = (
+        0 < len(spatial) < 3
+        and all(size == 1 for size in spatial)
+        and not (strided or dilated)
+        and not any(any(pair) for pair in geometry["padding"])
+        and isinstance(geometry["feature_group_count"], int)
+        and geometry["batch_group_count"] == 1
+    )
+    dtype = eqn.outvars[0].aval.dtype
+    if (
+        not 1 <= len(spatial) <= 3
+        or geometry["batch_group_count"] != 1
+        or (dilated and strided)
+        or not jnp.issubdtype(dtype, jnp.floating)
+        or (dtype == jnp.float64 and not is_pointwise)
+    ):
+        return convolve
+    if not dilated and any(min(pair) < 0 for pair in geometry["padding"]):
+        return _crop_and_convolve
+    return None
 
 
 def _maybe_pointwise_double_conv(
@@ -1014,16 +1045,24 @@ def _conv_transpose_kernel(
             )(x, kernels),
             "input_shapes": [("B", 4, 6, 6), ("B", 3, 3, 1, 4)],
             "run_only_dynamic": True,
-            "post_check_onnx_graph": EG(
-                [
-                    {
-                        "path": "Pad -> Slice -> Mul -> Sum",
-                        "counts": {"Slice": 18, "Sum": 1},
-                    }
-                ],
-                symbols={"B": None},
-                must_absent=["Conv"],
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                EG(
+                    [
+                        {
+                            "path": "Pad -> Slice -> Mul -> Sum",
+                            "counts": {"Slice": 18, "Sum": 1},
+                        }
+                    ],
+                    symbols={"B": None},
+                    must_absent=["Conv"],
+                    no_unused_inputs=True,
+                ),
+                EG(
+                    ["Pad -> Gather -> Pad -> Gather -> Einsum"],
+                    symbols={"B": None},
+                    must_absent=["Conv"],
+                    no_unused_inputs=True,
+                ),
             ),
         },
         {
@@ -1041,16 +1080,24 @@ def _conv_transpose_kernel(
             )(x, kernels),
             "input_shapes": [("B", 7, 8, 3), ("B", 3, 1, 2, 3)],
             "run_only_dynamic": True,
-            "post_check_onnx_graph": EG(
-                [
-                    {
-                        "path": "Pad -> Slice -> Mul -> Sum",
-                        "counts": {"Slice": 12, "Sum": 1},
-                    }
-                ],
-                symbols={"B": None},
-                must_absent=["Conv"],
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                EG(
+                    [
+                        {
+                            "path": "Pad -> Slice -> Mul -> Sum",
+                            "counts": {"Slice": 12, "Sum": 1},
+                        }
+                    ],
+                    symbols={"B": None},
+                    must_absent=["Conv"],
+                    no_unused_inputs=True,
+                ),
+                EG(
+                    ["Pad -> Gather -> Pad -> Gather -> Einsum"],
+                    symbols={"B": None},
+                    must_absent=["Conv"],
+                    no_unused_inputs=True,
+                ),
             ),
         },
     ],
@@ -1068,14 +1115,15 @@ class ConvGeneralDilatedPlugin(PrimitiveLeafPlugin):
         if dimension_numbers is None:
             raise ValueError("conv_general_dilated missing dimension_numbers")
 
+        decomposition = _decomposition(eqn)
+        if decomposition is not None:
+            lower_decomposition(ctx, eqn, decomposition, **_geometry(eqn))
+            return
+
         lhs_spec, rhs_spec, out_spec = dimension_numbers
-        lhs_layout = _layout_from_spec(lhs_spec, _LAYOUT_MAP)
-        rhs_layout = _layout_from_spec(rhs_spec, _FILTER_LAYOUT_MAP)
-        out_layout = _layout_from_spec(out_spec, _OUTPUT_LAYOUT_MAP)
-        if lhs_layout is None or rhs_layout is None or out_layout is None:
-            raise NotImplementedError(
-                f"Unsupported conv layouts: lhs={lhs_spec}, rhs={rhs_spec}, out={out_spec}"
-            )
+        lhs_layout = _layout(lhs_spec, "NC")
+        rhs_layout = _layout(rhs_spec, "OI")
+        out_layout = _layout(out_spec, "NC")
 
         lhs_val = ctx.get_value_for_var(lhs_var, name_hint=ctx.fresh_name("conv_lhs"))
         rhs_val = ctx.get_value_for_var(rhs_var, name_hint=ctx.fresh_name("conv_rhs"))
@@ -1085,25 +1133,11 @@ class ConvGeneralDilatedPlugin(PrimitiveLeafPlugin):
         rhs_shape = tuple(getattr(rhs_var.aval, "shape", ()))
         out_shape = tuple(getattr(out_var.aval, "shape", ()))
 
-        batch_group_count = int(params.get("batch_group_count", 1))
-        if batch_group_count != 1:
-            raise NotImplementedError(
-                "conv_general_dilated with batch_group_count="
-                f"{batch_group_count} is not supported in ONNX lowering."
-            )
-
         strides = [int(s) for s in params.get("window_strides", (1, 1))]
         lhs_dilation = [int(d) for d in params.get("lhs_dilation") or ()]
         # lhs (input) dilation is a transposed convolution: ONNX ConvTranspose
-        # strides are the input dilation, and the window stride must be 1.
+        # strides are the input dilation, and the window stride is 1.
         is_transpose = any(d != 1 for d in lhs_dilation)
-        if is_transpose and any(s != 1 for s in strides):
-            raise NotImplementedError(
-                f"conv_general_dilated with lhs_dilation={tuple(lhs_dilation)} and "
-                f"window_strides={tuple(strides)} has no ONNX ConvTranspose "
-                "equivalent; only unit window strides are supported with input "
-                "dilation."
-            )
         op_type = "ConvTranspose" if is_transpose else "Conv"
         target_input_layout = _canonical_input_layout(lhs_layout)
         target_kernel_layout = _canonical_kernel_layout(
@@ -1113,9 +1147,8 @@ class ConvGeneralDilatedPlugin(PrimitiveLeafPlugin):
         conv_kwargs: dict[str, object] = {
             "strides": lhs_dilation if is_transpose else strides
         }
-        rhs_dilation = [int(d) for d in params.get("rhs_dilation") or ()]
-        if rhs_dilation:
-            conv_kwargs["dilations"] = rhs_dilation
+        rhs_dilation = [int(d) for d in _geometry(eqn)["rhs_dilation"]]
+        conv_kwargs["dilations"] = rhs_dilation
         feature_group_count = params.get("feature_group_count", 1)
         if not _is_static_int(feature_group_count):
             _lower_depthwise_with_symbolic_groups(
@@ -1182,27 +1215,6 @@ class ConvGeneralDilatedPlugin(PrimitiveLeafPlugin):
                 conv_kwargs["pads"] = _flatten_padding(pad_pairs)
 
         conv_dtype_enum = numpy_dtype_to_ir(out_var.aval.dtype)
-
-        if self._maybe_lower_complex(
-            ctx,
-            lhs_var,
-            rhs_var,
-            lhs_val,
-            rhs_val,
-            out_var,
-            out_spec,
-            lhs_shape,
-            rhs_shape,
-            out_shape,
-            lhs_layout,
-            rhs_layout,
-            out_layout,
-            conv_kwargs,
-            op_type,
-            target_input_layout,
-            target_kernel_layout,
-        ):
-            return
 
         canonical_input = lhs_val
         if lhs_layout != target_input_layout:
@@ -1341,228 +1353,3 @@ class ConvGeneralDilatedPlugin(PrimitiveLeafPlugin):
             ctx.bind_value_for_var(out_var, final_val)
         else:
             ctx.bind_value_for_var(out_var, conv_result)
-
-    def _maybe_lower_complex(
-        self,
-        ctx: LoweringContextProtocol,
-        lhs_var: Any,
-        rhs_var: Any,
-        lhs_val: ir.Value,
-        rhs_val: ir.Value,
-        out_var: Any,
-        out_spec: ir.Value,
-        lhs_shape: tuple[int, ...],
-        rhs_shape: tuple[int, ...],
-        out_shape: tuple[int, ...],
-        lhs_layout: str,
-        rhs_layout: str,
-        out_layout: str,
-        conv_kwargs: dict[str, object],
-        op_type: str,
-        target_input_layout: str,
-        target_kernel_layout: str,
-    ) -> bool:
-        def _is_complex_var(var: Any) -> bool:
-            aval_dtype = getattr(getattr(var, "aval", None), "dtype", None)
-            if aval_dtype is None:
-                return False
-            try:
-                return np.issubdtype(np.dtype(aval_dtype), np.complexfloating)
-            except TypeError:
-                return False
-
-        lhs_dtype = getattr(lhs_val, "dtype", None)
-        rhs_dtype = getattr(rhs_val, "dtype", None)
-        complex_hint = (
-            lhs_dtype in COMPLEX_DTYPES
-            or rhs_dtype in COMPLEX_DTYPES
-            or _is_complex_var(lhs_var)
-            or _is_complex_var(rhs_var)
-            or _is_complex_var(out_var)
-        )
-        packed_hint = False
-        if complex_hint:
-            packed_hint = is_packed_complex_tensor(lhs_val) or is_packed_complex_tensor(
-                rhs_val
-            )
-        if not (complex_hint or packed_hint):
-            return False
-        if op_type == "ConvTranspose":
-            raise NotImplementedError(
-                "Complex transposed convolution (lhs_dilation > 1) is not supported "
-                "in ONNX lowering."
-            )
-
-        lhs_packed, _ = ensure_packed_real_pair(ctx, lhs_val, name_hint="conv_lhs_pack")
-        rhs_packed, _ = ensure_packed_real_pair(ctx, rhs_val, name_hint="conv_rhs_pack")
-        target_dtype = _base_dtype_for_complex(numpy_dtype_to_ir(out_var.aval.dtype))
-
-        lhs_ready = (
-            lhs_packed
-            if lhs_packed.dtype == target_dtype
-            else cast_real_tensor(
-                ctx, lhs_packed, target_dtype, name_hint="conv_lhs_cast"
-            )
-        )
-        rhs_ready = (
-            rhs_packed
-            if rhs_packed.dtype == target_dtype
-            else cast_real_tensor(
-                ctx, rhs_packed, target_dtype, name_hint="conv_rhs_cast"
-            )
-        )
-
-        lhs_real, lhs_imag = split_packed_real_imag(
-            ctx, lhs_ready, target_dtype, prefix="conv_lhs"
-        )
-        rhs_real, rhs_imag = split_packed_real_imag(
-            ctx, rhs_ready, target_dtype, prefix="conv_rhs"
-        )
-
-        perm_input = (
-            _perm(lhs_layout, target_input_layout)
-            if lhs_layout != target_input_layout
-            else None
-        )
-        perm_kernel = (
-            _perm(rhs_layout, target_kernel_layout)
-            if rhs_layout != target_kernel_layout
-            else None
-        )
-        need_output_transpose = out_layout != target_input_layout
-        perm_to_nchw: Sequence[int] | None = (
-            _perm(out_layout, target_input_layout) if need_output_transpose else None
-        )
-        perm_back: Sequence[int] | None = (
-            _perm(target_input_layout, out_layout) if need_output_transpose else None
-        )
-        conv_shape_nchw = (
-            tuple(out_shape[i] for i in perm_to_nchw)
-            if perm_to_nchw is not None
-            else tuple(out_shape)
-        )
-
-        def _transpose_to_layout(
-            value: ir.Value,
-            perm: Sequence[int] | None,
-            shape: tuple[int, ...],
-            name_hint: str,
-        ) -> ir.Value:
-            if not perm:
-                return value
-            transposed = _as_value(
-                ctx.builder.Transpose(
-                    value,
-                    _outputs=[ctx.fresh_name(name_hint)],
-                    perm=list(perm),
-                )
-            )
-            perm_shape = tuple(shape[i] for i in perm)
-            _stamp_type_and_shape(transposed, perm_shape)
-            transposed.type = ir.TensorType(
-                getattr(value, "dtype", None) or target_dtype
-            )
-            _ensure_value_metadata(ctx, transposed)
-            return transposed
-
-        lhs_real_canon = _transpose_to_layout(
-            lhs_real, perm_input, lhs_shape, "conv_lhs_real_nchw"
-        )
-        lhs_imag_canon = _transpose_to_layout(
-            lhs_imag, perm_input, lhs_shape, "conv_lhs_imag_nchw"
-        )
-        rhs_real_canon = _transpose_to_layout(
-            rhs_real, perm_kernel, rhs_shape, "conv_rhs_real_oihw"
-        )
-        rhs_imag_canon = _transpose_to_layout(
-            rhs_imag, perm_kernel, rhs_shape, "conv_rhs_imag_oihw"
-        )
-
-        def _conv_op(lhs: ir.Value, rhs: ir.Value, name_hint: str) -> ir.Value:
-            pointwise = _maybe_pointwise_double_conv(
-                ctx, lhs, rhs, conv_kwargs, name_hint
-            )
-            if pointwise is not None:
-                return pointwise
-            conv = _as_value(
-                ctx.builder.Conv(
-                    lhs,
-                    rhs,
-                    _outputs=[ctx.fresh_name(name_hint)],
-                    **conv_kwargs,
-                )
-            )
-            conv.type = ir.TensorType(target_dtype)
-            _stamp_type_and_shape(conv, conv_shape_nchw)
-            _ensure_value_metadata(ctx, conv)
-            return conv
-
-        ar_br = _conv_op(lhs_real_canon, rhs_real_canon, "conv_ar_br")
-        ai_bi = _conv_op(lhs_imag_canon, rhs_imag_canon, "conv_ai_bi")
-        ar_bi = _conv_op(lhs_real_canon, rhs_imag_canon, "conv_ar_bi")
-        ai_br = _conv_op(lhs_imag_canon, rhs_real_canon, "conv_ai_br")
-
-        real_part = _as_value(
-            ctx.builder.Sub(
-                ar_br,
-                ai_bi,
-                _outputs=[ctx.fresh_name("conv_real_part")],
-            )
-        )
-        real_part.type = ir.TensorType(target_dtype)
-        _stamp_type_and_shape(real_part, conv_shape_nchw)
-        _ensure_value_metadata(ctx, real_part)
-
-        imag_part = _as_value(
-            ctx.builder.Add(
-                ar_bi,
-                ai_br,
-                _outputs=[ctx.fresh_name("conv_imag_part")],
-            )
-        )
-        imag_part.type = ir.TensorType(target_dtype)
-        _stamp_type_and_shape(imag_part, conv_shape_nchw)
-        _ensure_value_metadata(ctx, imag_part)
-
-        def _from_nchw(
-            value: ir.Value,
-            perm: Sequence[int] | None,
-            name_hint: str,
-        ) -> ir.Value:
-            if not perm:
-                _stamp_type_and_shape(value, out_shape)
-                value.type = ir.TensorType(target_dtype)
-                _ensure_value_metadata(ctx, value)
-                return value
-            transposed = _as_value(
-                ctx.builder.Transpose(
-                    value,
-                    _outputs=[ctx.fresh_name(name_hint)],
-                    perm=list(perm),
-                )
-            )
-            _stamp_type_and_shape(transposed, out_shape)
-            transposed.type = ir.TensorType(target_dtype)
-            _ensure_value_metadata(ctx, transposed)
-            return transposed
-
-        real_final = _from_nchw(real_part, perm_back, "conv_real_out")
-        imag_final = _from_nchw(imag_part, perm_back, "conv_imag_out")
-
-        output_name = getattr(out_spec, "name", None) or ctx.fresh_name("conv_out")
-        packed = pack_real_imag_pair(
-            ctx,
-            real_final,
-            imag_final,
-            target_dtype,
-            name_hint="conv_output",
-            output_name=output_name,
-        )
-
-        out_spec.type = ir.TensorType(target_dtype)
-        out_spec.dtype = target_dtype
-        if getattr(packed, "shape", None) is not None:
-            out_spec.shape = packed.shape
-        _ensure_value_metadata(ctx, packed)
-        ctx.bind_value_for_var(out_var, packed)
-        return True

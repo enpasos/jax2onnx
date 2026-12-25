@@ -18,7 +18,10 @@ from numpy.typing import ArrayLike
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
-from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins._post_check_onnx_graph import (
+    expect_by_precision,
+    expect_graph as EG,
+)
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -47,10 +50,9 @@ _LINALG_DET_PRIM: Final = make_jnp_primitive("jax.numpy.linalg.det")
             "callable": lambda x: jnp.linalg.det(x),
             "input_values": [np.asarray([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32)],
             "expected_output_shapes": [()],
-            "run_only_f32_variant": True,
-            "post_check_onnx_graph": EG(
-                ["Det"],
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                EG(["Det"], no_unused_inputs=True),
+                EG(["Mul -> Mul"], must_absent=["Det"], no_unused_inputs=True),
             ),
         },
         {
@@ -66,10 +68,9 @@ _LINALG_DET_PRIM: Final = make_jnp_primitive("jax.numpy.linalg.det")
                 )
             ],
             "expected_output_shapes": [(2,)],
-            "run_only_f32_variant": True,
-            "post_check_onnx_graph": EG(
-                ["Det:2"],
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                EG(["Det:2"], no_unused_inputs=True),
+                EG(["Mul:2 -> Mul:2"], must_absent=["Det"], no_unused_inputs=True),
             ),
         },
     ],
@@ -144,7 +145,12 @@ class JnpLinalgDetPlugin(PrimitiveLeafPlugin):
                     or int(shape[-1]) != int(shape[-2])
                 ):
                     return orig(a)
-                return cls._PRIM.bind(jnp.asarray(a))
+                # JAX computes the determinant of integers with floats.
+                dtype = jax.eval_shape(orig, a).dtype
+                if dtype == jnp.float64 or not jnp.issubdtype(dtype, jnp.floating):
+                    # ONNX Runtime has no float64 kernel for Det.
+                    return orig(a)
+                return cls._PRIM.bind(jnp.asarray(a, dtype))
 
             return _patched
 

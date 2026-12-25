@@ -15,7 +15,11 @@ from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
-from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins._post_check_onnx_graph import (
+    expect_by_precision,
+    expect_graph as EG,
+)
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.nn._builder_utils import register_unary_elementwise_batch_rule
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -54,21 +58,26 @@ def _thresholded_relu_bind(x: ArrayLike, threshold: float = 1.0) -> Any:
             "testcase": "jaxnn_thresholded_relu_default",
             "callable": lambda x: _thresholded_relu_bind(x),
             "input_shapes": [(2, 5)],
-            "run_only_f32_variant": True,
-            "post_check_onnx_graph": EG(
-                ["ThresholdedRelu:2x5"],
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                EG(["ThresholdedRelu:2x5"], no_unused_inputs=True),
+                EG(["Greater:2x5 -> Where:2x5"], no_unused_inputs=True),
             ),
         },
         {
             "testcase": "jaxnn_thresholded_relu_custom",
             "callable": lambda x: _thresholded_relu_bind(x, threshold=0.2),
             "input_shapes": [("B", 3, 4)],
-            "run_only_f32_variant": True,
-            "post_check_onnx_graph": EG(
-                ["ThresholdedRelu:Bx3x4"],
-                symbols={"B": None},
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                EG(
+                    ["ThresholdedRelu:Bx3x4"],
+                    symbols={"B": None},
+                    no_unused_inputs=True,
+                ),
+                EG(
+                    ["Greater:Bx3x4 -> Where:Bx3x4"],
+                    symbols={"B": None},
+                    no_unused_inputs=True,
+                ),
             ),
         },
     ],
@@ -91,6 +100,13 @@ class ThresholdedReluPlugin(PrimitiveLeafPlugin):
         threshold = float(eqn.params.get("threshold", 1.0))
         x_var = eqn.invars[0]
         out_var = eqn.outvars[0]
+
+        if x_var.aval.dtype == jnp.float64:
+            # ONNX Runtime has no float64 kernel for ThresholdedRelu.
+            lower_decomposition(
+                ctx, eqn, _thresholded_relu_fallback, threshold=threshold
+            )
+            return
 
         x_val = ctx.get_value_for_var(
             x_var,

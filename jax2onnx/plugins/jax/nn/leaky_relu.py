@@ -107,7 +107,7 @@ class LeakyReluPlugin(PrimitiveLeafPlugin):
     @staticmethod
     def abstract_eval(x: AbstractValue, negative_slope: float = 0.01) -> ShapedArray:
         del negative_slope
-        return floating_like(x)
+        return floating_like(x, float64=False)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         negative_slope = float(eqn.params.get("negative_slope", 0.01))

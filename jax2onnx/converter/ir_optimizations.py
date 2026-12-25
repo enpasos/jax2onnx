@@ -38,6 +38,7 @@ from .optimizer_graph_utils import (
     _v_name,
 )
 from .conv_transpose_bias_folding import fold_conv_transpose_constant_bias
+from .value_metadata import complete_value_metadata
 from .sub_byte_loop_state import carry_sub_byte_loop_state_as_bytes
 from .dequantize_placement import (
     move_dequantize_below_layout_ops,
@@ -2710,6 +2711,7 @@ _OPTIMIZER_PASSES: tuple[_OptimizerPass, ...] = (
     _graph_pass("propagate_elementwise_shapes", propagate_elementwise_shapes_ir),
     _graph_pass("propagate_unary_shapes", propagate_unary_shapes_ir),
     _graph_pass("remove_redundant_casts_after_propagation", remove_redundant_casts_ir),
+    _graph_pass("complete_value_metadata", complete_value_metadata),
     _model_pass("remove_dead_nodes", remove_dead_nodes_ir),
     _graph_pass("remove_orphan_transposes", remove_orphan_transposes_ir),
     _graph_pass(

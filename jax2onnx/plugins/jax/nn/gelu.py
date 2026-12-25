@@ -222,7 +222,7 @@ class GeluPlugin(PrimitiveLeafPlugin):
     @staticmethod
     def abstract_eval(x: AbstractValue, approximate: bool = True) -> ShapedArray:
         del approximate
-        return floating_like(x)
+        return floating_like(x, float64=False)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         lower_gelu(ctx, eqn, approximate=bool(eqn.params.get("approximate", True)))

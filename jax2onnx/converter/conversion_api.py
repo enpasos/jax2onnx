@@ -50,6 +50,8 @@ from .branch_outputs import separate_branch_outputs
 from .ir_versions import raise_ir_version_for_dtypes
 from .ir_optimizations import optimize_graph
 from .runtime_types import use_supported_types
+from .int64_extrema import compare_int64_exactly
+from .unsupported_fusions import avoid_unsupported_fusions
 from .state_inputs import StateInputs
 from .function_scope import FunctionRegistry
 from . import lowering_dispatch as _lowering_dispatch
@@ -449,6 +451,8 @@ def _build_and_finalize_ir_model(
     # leaving a model that the target opset rejects.
     legalize_bfloat16_operators(ir_model)
     use_supported_types(ir_model)
+    compare_int64_exactly(ir_model)
+    avoid_unsupported_fusions(ir_model)
     separate_branch_outputs(ir_model)
 
     try:

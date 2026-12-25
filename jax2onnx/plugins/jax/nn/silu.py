@@ -16,6 +16,7 @@ from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
+from jax2onnx.plugins._post_check_onnx_graph import expect_by_precision
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax.nn._builder_utils import (
     floating_like,
@@ -57,28 +58,47 @@ _JAX_SILU_ORIG: Final = jax.nn.silu
             "testcase": "jaxnn_silu",
             "callable": lambda x: jax.nn.silu(x),
             "input_shapes": [(2, 5)],
-            "post_check_onnx_graph": EG(
-                ["Sigmoid:2x5 -> Mul:2x5"],
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                EG(
+                    ["Sigmoid:2x5 -> Mul:2x5"],
+                    no_unused_inputs=True,
+                ),
+                EG(
+                    ["Neg:2x5 -> Exp:2x5 -> Add:2x5 -> Reciprocal:2x5 -> Mul:2x5"],
+                    no_unused_inputs=True,
+                ),
             ),
         },
         {
             "testcase": "jaxnn_silu_dynamic",
             "callable": lambda x: jax.nn.silu(x),
             "input_shapes": [("B", 4)],
-            "post_check_onnx_graph": EG(
-                ["Sigmoid:Bx4 -> Mul:Bx4"],
-                symbols={"B": None},
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                EG(
+                    ["Sigmoid:Bx4 -> Mul:Bx4"],
+                    symbols={"B": None},
+                    no_unused_inputs=True,
+                ),
+                EG(
+                    ["Neg:Bx4 -> Exp:Bx4 -> Add:Bx4 -> Reciprocal:Bx4 -> Mul:Bx4"],
+                    symbols={"B": None},
+                    no_unused_inputs=True,
+                ),
             ),
         },
         {
             "testcase": "jaxnn_swish_alias",
             "callable": lambda x: jax.nn.swish(x),
             "input_shapes": [(3, 4)],
-            "post_check_onnx_graph": EG(
-                ["Sigmoid:3x4 -> Mul:3x4"],
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                EG(
+                    ["Sigmoid:3x4 -> Mul:3x4"],
+                    no_unused_inputs=True,
+                ),
+                EG(
+                    ["Neg:3x4 -> Exp:3x4 -> Add:3x4 -> Reciprocal:3x4 -> Mul:3x4"],
+                    no_unused_inputs=True,
+                ),
             ),
         },
         {
@@ -90,7 +110,7 @@ _JAX_SILU_ORIG: Final = jax.nn.silu
     ],
 )
 class SiluPlugin(PrimitiveLeafPlugin):
-    """Lower ``jax.nn.silu``/``jax.nn.swish`` to ONNX ``Swish`` or ``Sigmoid`` + ``Mul``."""
+    """Lower ``jax.nn.silu``/``jax.nn.swish`` to ``Sigmoid`` and ``Mul``."""
 
     _PRIM: ClassVar[Primitive] = _SILU_PRIM
     _ABSTRACT_EVAL_BOUND: ClassVar[bool] = False
@@ -113,25 +133,19 @@ class SiluPlugin(PrimitiveLeafPlugin):
         if callable(producer) and producer() is not None:
             desired_name = ctx.fresh_name("silu_out")
 
-        opset = int(getattr(ctx.builder, "opset", 0) or 0)
-        if opset >= 24:
-            result = ctx.builder.Swish(
-                x_val,
-                _outputs=[desired_name],
-            )
-        else:
-            sigmoid_val = ctx.builder.Sigmoid(
-                x_val,
-                _outputs=[ctx.fresh_name("silu_sigmoid")],
-            )
-            if x_type is not None:
-                sigmoid_val.type = x_type
-            sigmoid_val.shape = getattr(x_val, "shape", None)
-            result = ctx.builder.Mul(
-                x_val,
-                sigmoid_val,
-                _outputs=[desired_name],
-            )
+        sigmoid_val = ctx.builder.Sigmoid(
+            x_val,
+            _outputs=[ctx.fresh_name("silu_sigmoid")],
+        )
+        if x_type is not None:
+            sigmoid_val.type = x_type
+        sigmoid_val.shape = getattr(x_val, "shape", None)
+        # The optimizer combines the two nodes to Swish where runtimes accept it.
+        result = ctx.builder.Mul(
+            x_val,
+            sigmoid_val,
+            _outputs=[desired_name],
+        )
         if getattr(out_spec, "type", None) is not None:
             result.type = out_spec.type
         else:

@@ -17,6 +17,7 @@ from jax2onnx.plugins.plugin_system import (
     register_native_primitive,
 )
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
+from jax2onnx.plugins.flax._pooling import lowers_as_onnx_pool
 from jax2onnx.plugins._ir_shapes import (
     _stamp_type_and_shape,
     _dim_label_from_value_or_aval,
@@ -433,11 +434,14 @@ class PoolPlugin(PrimitiveLeafPlugin):
             strides: Optional[Sequence[int]],
             padding: object,
         ) -> Any:
-            if not isinstance(padding, str):
-                raise NotImplementedError(
-                    "linen.pool only supports padding='SAME' or 'VALID'."
-                )
             reduce_key = PoolPlugin._reduce_fn_key(reduce_fn)
+            if not isinstance(padding, str) or not lowers_as_onnx_pool(
+                inputs, window_shape, padding, float64=reduce_key != "add"
+            ):
+                raise NotImplementedError(
+                    "linen.pool is fused for one batch axis and padding='SAME' or "
+                    "'VALID' only."
+                )
             init_val = PoolPlugin._init_scalar(init)
             PoolPlugin._validate_init(reduce_key, init_val)
             actual_strides = PoolPlugin._normalize_stride(strides, window_shape)
