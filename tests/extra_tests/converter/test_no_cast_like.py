@@ -158,23 +158,25 @@ def test_context_cast_like_needs_a_known_dtype(opset: int) -> None:
     assert not list(ctx.builder.graph)
 
 
+@pytest.mark.parametrize("calculation", [None, "same"])
 @pytest.mark.parametrize("dtype", [jnp.bfloat16, jnp.float16])
 @pytest.mark.parametrize("opset", [13, 14])
 def test_layer_norm_with_float32_parameters_is_valid_below_opset_15(
-    opset: int, dtype: type
+    opset: int, dtype: type, calculation: str | None
 ) -> None:
-    # The float32 scale and bias are adapted to the half-precision input.
-    module = linen.LayerNorm()
-    variables = module.init(jax.random.PRNGKey(0), jnp.zeros((2, 6), jnp.float32))
+    # A layer without a type of its own returns the float32 of its parameters.
+    module = linen.LayerNorm(dtype=None if calculation is None else dtype)
+    x = jnp.zeros((2, 6), dtype)
+    variables = module.init(jax.random.PRNGKey(0), x)
 
-    model = to_onnx(
-        lambda x: module.apply(variables, x), [jnp.zeros((2, 6), dtype)], opset=opset
-    )
+    model = to_onnx(lambda x: module.apply(variables, x), [x], opset=opset)
 
     onnx.checker.check_model(model, full_check=True)
     assert "CastLike" not in _op_types(model.graph)
+    expected = module.apply(variables, x).dtype
+    assert expected == (jnp.float32 if calculation is None else dtype)
     assert model.graph.output[0].type.tensor_type.elem_type == (
-        onnx.TensorProto.BFLOAT16 if dtype is jnp.bfloat16 else onnx.TensorProto.FLOAT16
+        ir.DataType.from_numpy(expected)
     )
 
 

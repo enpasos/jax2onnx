@@ -45,14 +45,19 @@ def _expect_linen_rgr(*, dynamic: bool = False) -> Callable[[Any], bool]:
 def _expect_linen_gemm_reshape() -> Callable[[Any], bool]:
     """Rank-2 inputs feed Gemm directly; only its result is reshaped."""
 
-    def graph_check(cast_count: int, *extra: str) -> Callable[[Any], bool]:
-        counts = {"Gemm": 1, "Reshape": 1, "Cast": cast_count}
+    def graph_check(
+        cast_count: int, reshape_count: int, *extra: str
+    ) -> Callable[[Any], bool]:
+        counts = {"Gemm": 1, "Reshape": reshape_count, "Cast": cast_count}
         return EG(
             [("Gemm -> Reshape:3x8x32", {"counts": counts}), *extra],
             no_unused_inputs=True,
         )
 
-    return _check_by_input_dtype(graph_check(0), graph_check(2, "Cast -> Gemm"))
+    # Flax converts single-precision parameters before the layer uses them.
+    return _check_by_input_dtype(
+        graph_check(0, 1), graph_check(2, 3, "Cast -> Reshape -> Gemm")
+    )
 
 
 def _check_by_input_dtype(
@@ -284,6 +289,9 @@ class DenseGeneralPlugin(nnx_linear_general.LinearGeneralPlugin):
 
             use_bias = bool(getattr(self, "use_bias", True))
             bias = params.get("bias") if use_bias else None
+            inputs, kernel, bias = self.promote_dtype(
+                inputs, kernel, bias, dtype=self.dtype
+            )
             if bias is None:
                 bias = jnp.zeros(features, dtype=inputs.dtype)
 

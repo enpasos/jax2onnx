@@ -48,6 +48,24 @@ def lowers_as_onnx_pool(
     )
 
 
+def lowers_as_average_pool(
+    x: Any,
+    window_shape: Sequence[int],
+    padding: str | Sequence[Sequence[int]],
+    count_include_pad: bool,
+) -> bool:
+    """Whether ONNX ``AveragePool`` computes the same as Flax for this call.
+
+    If the padding does not count, Flax divides by an array in the default type
+    of JAX. With x64 enabled, the result of a float32 pool is then float64, for
+    which ONNX Runtime has no kernel.
+    """
+    counts = x.dtype if count_include_pad else jnp.result_type(float)
+    return counts != jnp.float64 and lowers_as_onnx_pool(
+        x, window_shape, padding, float64=False
+    )
+
+
 def is_valid_padding(padding: PoolPadding) -> bool:
     """Whether ``padding`` adds nothing."""
     if isinstance(padding, str):

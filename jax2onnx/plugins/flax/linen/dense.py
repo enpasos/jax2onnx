@@ -296,7 +296,7 @@ class DensePlugin(PrimitiveLeafPlugin):
         in_features = int(k_shape[0])
         out_features = int(k_shape[1])
 
-        need_flatten = len(x_shape) > 2
+        need_flatten = len(x_shape) != 2
         gemm_input = x_val
         batch_dim_vals: list[Any] = []
         all_batch_static = True
@@ -450,6 +450,13 @@ class DensePlugin(PrimitiveLeafPlugin):
             return orig_fn(self, x)
 
         def patched(self: Any, x: Any) -> Any:
+            if any(
+                getattr(self, name, None) is not None
+                for name in ("dot_general", "dot_general_cls")
+            ):
+                # A caller-supplied contraction can compute anything.
+                return call_orig(self, x)
+
             # Access pre-initialized parameters directly from the module's scope
             # This avoids calling self.param() which would try to compute shapes
             # from traced inputs during JAX tracing.

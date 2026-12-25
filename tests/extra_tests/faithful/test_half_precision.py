@@ -54,12 +54,19 @@ def test_bfloat16_matches_jax(function: Callable[..., jax.Array]) -> None:
     np.testing.assert_array_equal(actual, program(jnp.asarray(_X), jnp.asarray(_Y)))
 
 
+@pytest.mark.parametrize("x64", [False, True])
+@pytest.mark.parametrize("dtype", [np.float16, np.float32])
 @pytest.mark.parametrize("library", [nn, nnx])
-def test_mean_without_padding_has_the_type_of_flax(library: Any) -> None:
-    # Flax divides the float16 sums by float32 counts.
-    x = np.random.default_rng(0).normal(size=(1, 5, 5, 2)).astype(np.float16)
-    assert_matches_jax(
-        lambda x: library.avg_pool(x, (3, 3), (1, 1), "SAME", count_include_pad=False),
-        x,
-        atol=2e-3,
-    )
+def test_mean_without_padding_has_the_type_of_flax(
+    library: Any, dtype: Any, x64: bool
+) -> None:
+    # Flax divides the sums by counts in the default type of JAX.
+    x = np.random.default_rng(0).normal(size=(1, 5, 5, 2)).astype(dtype)
+    with jax.enable_x64(x64):
+        assert_matches_jax(
+            lambda x: library.avg_pool(
+                x, (3, 3), (1, 1), "SAME", count_include_pad=False
+            ),
+            x,
+            atol=2e-3 if dtype == np.float16 else 1e-6,
+        )

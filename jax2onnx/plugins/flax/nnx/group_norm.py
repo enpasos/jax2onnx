@@ -283,8 +283,8 @@ class GroupNormPlugin(GroupNormLowering):
     @classmethod
     def _patch_call(cls, orig: Callable[..., Any]) -> Callable[..., Any]:
         def wrapped(self: nnx.GroupNorm, x: Any, *, mask: Any | None = None) -> Any:
-            if mask is not None:
-                # Fall back to original implementation when masks are involved.
+            if mask is not None or x.ndim < 2:
+                # GroupNormalization has no mask and needs a batch axis.
                 return orig(self, x, mask=mask)
             if (
                 getattr(self, "reduction_axes", None) is not None

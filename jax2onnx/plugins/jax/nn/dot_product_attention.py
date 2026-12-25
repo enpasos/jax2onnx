@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import (
     Any,
     Callable,
@@ -10,7 +11,6 @@ from typing import (
     Final,
     Optional,
     Tuple,
-    TypeAlias,
     Union,
     cast,
 )
@@ -31,22 +31,19 @@ from numpy.typing import ArrayLike
 
 from jax2onnx.plugins._attention_utils import expand_grouped_kv_heads
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins._ir_shapes import (
-    _ensure_value_metadata,
-    _stamp_type_and_shape,
-    _to_ir_dim_for_shape,
-)
+from jax2onnx.plugins._ir_shapes import _stamp_type_and_shape, _to_ir_dim_for_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
 )
+from jax2onnx.plugins._ir_shapes import _ensure_value_metadata
 from jax2onnx.plugins.jax.lax._index_utils import (
+    _builder_op,
     _gather_int_scalar,
     _scalar_i64,
     _shape_of,
 )
-from jax2onnx.plugins.jax.lax._index_utils import _builder_op
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 
@@ -1578,142 +1575,48 @@ def _impl(*args: Any, **kwargs: Any) -> ArrayLike:
     )
 
 
-BatchDim: TypeAlias = int | None
-
-
-def _flatten_first_two_dims(x: jax.Array) -> jax.Array:
-    if x.ndim < 2:
-        raise NotImplementedError(
-            "dot_product_attention batching rule expected at least rank-2 operands"
-        )
-    return jnp.reshape(x, (x.shape[0] * x.shape[1],) + x.shape[2:])
-
-
 def _dpa_batch_rule(
-    batched_args: tuple[object, ...],
-    batch_dims: tuple[BatchDim, ...],
-    *,
-    is_causal: bool = False,
-    scale: float | None = None,
-    local_window_size: tuple[int, int] | None = None,
-    implementation: str | None = None,
-    has_bias: bool = False,
-    has_mask: bool = False,
-    has_query_lengths: bool = False,
-    has_key_value_lengths: bool = False,
-) -> tuple[jax.Array, BatchDim]:
-    axis_size: int | None = None
-    for arg, bdim in zip(batched_args, batch_dims):
-        if bdim is None:
-            continue
-        shape = getattr(arg, "shape", None)
-        if shape is None or bdim >= len(shape):
-            continue
-        axis_size = shape[bdim]
-        break
-
-    params = {
-        "is_causal": bool(is_causal),
-        "scale": scale,
-        "local_window_size": local_window_size,
-        "implementation": implementation,
-        "has_bias": bool(has_bias),
-        "has_mask": bool(has_mask),
-        "has_query_lengths": bool(has_query_lengths),
-        "has_key_value_lengths": bool(has_key_value_lengths),
-    }
-
-    if axis_size is None:
-        out = DotProductAttentionPlugin._PRIM.bind(*batched_args, **params)
-        return out, None
-
-    prepared_args = [
-        batching.bdim_at_front(arg, bdim, axis_size)
-        for arg, bdim in zip(batched_args, batch_dims)
-    ]
-
-    q = prepared_args[0]
-    k = prepared_args[1]
-    v = prepared_args[2]
-
-    if not (hasattr(q, "ndim") and hasattr(k, "ndim") and hasattr(v, "ndim")):
-        raise NotImplementedError(
-            "dot_product_attention batching rule requires array-like operands"
-        )
-
-    if q.ndim == 4 and k.ndim == 4 and v.ndim == 4:
-        out = DotProductAttentionPlugin._PRIM.bind(*prepared_args, **params)
-        return out, 0
-
-    if q.ndim != 5 or k.ndim != 5 or v.ndim != 5:
-        raise NotImplementedError(
-            "dot_product_attention batching currently supports rank-4 inputs "
-            "under a single vmap level"
-        )
-
-    mapped_size = q.shape[0]
-    inner_batch = q.shape[1]
-
-    merged_args: list[jax.Array] = [
-        _flatten_first_two_dims(q),
-        _flatten_first_two_dims(k),
-        _flatten_first_two_dims(v),
-    ]
-
-    idx = 3
-    if has_bias:
-        bias_val = prepared_args[idx]
-        idx += 1
-        if not hasattr(bias_val, "ndim"):
-            raise NotImplementedError(
-                "dot_product_attention batching requires array-like bias values"
-            )
-        if bias_val.ndim >= 5:
-            merged_args.append(_flatten_first_two_dims(bias_val))
-        else:
-            merged_args.append(bias_val)
-
-    if has_mask:
-        mask_val = prepared_args[idx]
-        idx += 1
-        if not hasattr(mask_val, "ndim"):
-            raise NotImplementedError(
-                "dot_product_attention batching requires array-like mask values"
-            )
-        if mask_val.ndim >= 5:
-            merged_args.append(_flatten_first_two_dims(mask_val))
-        else:
-            merged_args.append(mask_val)
-
-    if has_query_lengths:
-        q_len_val = prepared_args[idx]
-        idx += 1
-        if not hasattr(q_len_val, "ndim"):
-            raise NotImplementedError(
-                "dot_product_attention batching requires array-like query lengths"
-            )
-        if q_len_val.ndim >= 2:
-            merged_args.append(_flatten_first_two_dims(q_len_val))
-        else:
-            merged_args.append(q_len_val)
-
-    if has_key_value_lengths:
-        kv_len_val = prepared_args[idx]
-        if not hasattr(kv_len_val, "ndim"):
-            raise NotImplementedError(
-                "dot_product_attention batching requires array-like key/value lengths"
-            )
-        if kv_len_val.ndim >= 2:
-            merged_args.append(_flatten_first_two_dims(kv_len_val))
-        else:
-            merged_args.append(kv_len_val)
-
-    merged_out = DotProductAttentionPlugin._PRIM.bind(*merged_args, **params)
-    out = jnp.reshape(
-        merged_out,
-        (mapped_size, inner_batch) + tuple(merged_out.shape[1:]),
+    operands: Sequence[jax.Array],
+    axes: Sequence[int | None],
+    **params: Any,
+) -> tuple[jax.Array, int]:
+    """Make the mapped axis a part of the batch axis, or the batch axis itself."""
+    size = next(
+        operand.shape[axis]
+        for operand, axis in zip(operands, axes, strict=True)
+        if axis is not None
     )
-    return out, 0
+    has_batch = operands[0].ndim - (axes[0] is not None) == 4
+
+    def at_front(operand: jax.Array, axis: int | None) -> jax.Array:
+        return batching.bdim_at_front(operand, axis, size)
+
+    def join(operand: jax.Array) -> jax.Array:
+        if not has_batch:
+            return operand
+        return jnp.reshape(operand, (size * operand.shape[1], *operand.shape[2:]))
+
+    query = at_front(operands[0], axes[0])
+    joined = [join(query)]
+    for index, (operand, axis) in enumerate(zip(operands, axes, strict=True)):
+        if index == 0:
+            continue
+        # The bias and the mask broadcast to the shape of the weights.
+        broadcasts = 3 <= index < 3 + params["has_bias"] + params["has_mask"]
+        if broadcasts and axis is None and not has_batch:
+            joined.append(operand[None])
+        elif broadcasts and axis is None and operand.shape[0] == 1:
+            joined.append(operand)
+        else:
+            operand = at_front(operand, axis)
+            if broadcasts and has_batch and operand.shape[1] == 1:
+                shape = (size, query.shape[1], *operand.shape[2:])
+                operand = jnp.broadcast_to(operand, shape)
+            joined.append(join(operand))
+    result = DotProductAttentionPlugin._PRIM.bind(*joined, **params)
+    if not has_batch:
+        return result, 0
+    return jnp.reshape(result, (size, query.shape[1], *result.shape[1:])), 0
 
 
 batching.primitive_batchers[DotProductAttentionPlugin._PRIM] = _dpa_batch_rule
