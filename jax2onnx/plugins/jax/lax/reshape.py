@@ -489,7 +489,7 @@ class ReshapePlugin(PrimitiveLeafPlugin):
                 shape_parts.append(gathered)
                 if debug:
                     print("    dynamic gather from input axis", axis_idx)
-            elif hasattr(dim, "dtype") and np.issubdtype(
+            elif hasattr(dim, "dtype") and jnp.issubdtype(
                 getattr(dim, "dtype", None), np.integer
             ):
                 # runtime scalar integer

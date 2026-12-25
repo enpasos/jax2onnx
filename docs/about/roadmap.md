@@ -140,6 +140,11 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   raised a `TypeError` for the rest of the process. For that reason, `jnp.cumsum` no
   longer accepts `reverse` and `exclusive`, which JAX does not have.
   `jax.lax.cumsum` accepts `reverse`.
+* **bfloat16 follows the rules of the other floating-point types.** `jnp.floor_divide`
+  did not round down, and `jnp.nancumprod` kept NaN. `jnp.fmod`, `lax.rem`, `x % y` and
+  `lax.reduce_precision` failed.
+* **`avg_pool` with `count_include_pad=False` accepts float16 and bfloat16.** Flax returns
+  float32 for them, and so does the export now. It failed before.
 
 #### Other fixes
 

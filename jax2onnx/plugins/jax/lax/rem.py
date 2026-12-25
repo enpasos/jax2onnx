@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
 
@@ -120,7 +121,7 @@ class RemPlugin(PrimitiveLeafPlugin):
         if callable(producer) and producer() is not None:
             desired_name = ctx.fresh_name("rem_out")
 
-        if np.issubdtype(dtype, np.floating):
+        if jnp.issubdtype(dtype, np.floating):
             result = cast(
                 ir.Value,
                 ctx.builder.Mod(

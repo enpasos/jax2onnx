@@ -93,7 +93,9 @@ Read the relevant guide before editing a subsystem:
   canonical bindings. Convert dtypes with `Cast` through
   `cast_value_to_dtype(...)`, `cast_param_like(...)` or `ctx.cast_like(...)`;
   a policy test rejects `CastLike`, which ONNX Runtime before 1.30 cannot load
-  on a float16 constant. Preserve integer arithmetic and overflow semantics.
+  on a float16 constant. Ask `jnp.issubdtype` for the kind of a type; NumPy does
+  not know bfloat16 and the 4-bit integers, and a policy test rejects it.
+  Preserve integer arithmetic and overflow semantics.
   Check low-precision changes with caller-owned x64 both disabled and enabled.
 - **Emit Q/DQ nodes through `plugins/_qdq_utils.py`.** Keep the explicit zero
   point on both nodes and dequantize in the scale's precision before casting;

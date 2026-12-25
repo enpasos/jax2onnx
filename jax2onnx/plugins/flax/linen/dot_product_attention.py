@@ -161,7 +161,7 @@ class DotProductAttentionWeightsPlugin(PrimitiveLeafPlugin):
                     bias = bias.astype(dtype)
 
             q_dtype = np.dtype(query.dtype)
-            if not np.issubdtype(q_dtype, np.floating):
+            if not jnp.issubdtype(q_dtype, np.floating):
                 return orig_fn(query, key, *args, **kwargs)
 
             logits = jnp.einsum(

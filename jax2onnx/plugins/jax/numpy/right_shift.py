@@ -43,7 +43,7 @@ def lower_right_shift_core(
         ctx,
         eqn,
         direction="RIGHT",
-        arithmetic=not np.issubdtype(out_var.aval.dtype, np.unsignedinteger),
+        arithmetic=not jnp.issubdtype(out_var.aval.dtype, np.unsignedinteger),
         prefix=prefix,
     )
 

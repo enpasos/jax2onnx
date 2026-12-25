@@ -509,7 +509,7 @@ class JnpLinspacePlugin(PrimitiveLeafPlugin):
                 # flooring. Trace that source calculation instead of the real
                 # floating shortcut, including when x64 changes locally.
                 integer_output = dtype is not None and (
-                    np.issubdtype(np.dtype(dtype), np.integer)
+                    jnp.issubdtype(np.dtype(dtype), np.integer)
                     or np.dtype(dtype) == np.dtype(np.bool_)
                 )
                 if retstep or integer_output:

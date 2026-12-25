@@ -66,27 +66,27 @@ def _is_identity_init(reducer: str, init_arr: np.ndarray, dtype: np.dtype) -> bo
     if reducer == "mul":
         return bool(np.asarray(val == 1))
     if reducer == "max":
-        if np.issubdtype(dtype, np.floating):
+        if jnp.issubdtype(dtype, np.floating):
             return bool(np.isneginf(val))
-        if np.issubdtype(dtype, np.integer):
+        if jnp.issubdtype(dtype, np.integer):
             return int(val) == np.iinfo(dtype).min
         return False
     if reducer == "min":
-        if np.issubdtype(dtype, np.floating):
+        if jnp.issubdtype(dtype, np.floating):
             return bool(np.isposinf(val))
-        if np.issubdtype(dtype, np.integer):
+        if jnp.issubdtype(dtype, np.integer):
             return int(val) == np.iinfo(dtype).max
         return False
     if reducer == "and":
         if np.issubdtype(dtype, np.bool_):
             return bool(val is True)
-        if np.issubdtype(dtype, np.integer):
+        if jnp.issubdtype(dtype, np.integer):
             return int(val) == np.iinfo(dtype).max
         return False
     if reducer in {"or", "xor"}:
         if np.issubdtype(dtype, np.bool_):
             return bool(val is False)
-        if np.issubdtype(dtype, np.integer):
+        if jnp.issubdtype(dtype, np.integer):
             return int(val) == 0
         return False
     return False

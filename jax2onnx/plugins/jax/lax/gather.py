@@ -98,7 +98,7 @@ def _ensure_constant_folders_registered(ctx: LoweringContextProtocol) -> None:
 
 def _is_integer_dtype(dtype: Any) -> bool:
     try:
-        return np.issubdtype(np.dtype(dtype), np.integer)
+        return jnp.issubdtype(np.dtype(dtype), np.integer)
     except TypeError:
         return False
 
@@ -132,16 +132,16 @@ def _mode_name(mode: Any) -> str:
 
 def _default_fill_value(dtype: ir.DataType) -> np.ndarray[Any, np.dtype[Any]]:
     np_dtype = ir_dtype_to_numpy(dtype, default=np.dtype(np.float32))
-    if np.issubdtype(np_dtype, np.floating):
+    if jnp.issubdtype(np_dtype, np.floating):
         return cast(np.ndarray[Any, np.dtype[Any]], np.asarray(np.nan, dtype=np_dtype))
     if np.issubdtype(np_dtype, np.bool_):
         return cast(np.ndarray[Any, np.dtype[Any]], np.asarray(True, dtype=np_dtype))
-    if np.issubdtype(np_dtype, np.signedinteger):
+    if jnp.issubdtype(np_dtype, np.signedinteger):
         return cast(
             np.ndarray[Any, np.dtype[Any]],
             np.asarray(np.iinfo(np_dtype).min, dtype=np_dtype),
         )
-    if np.issubdtype(np_dtype, np.unsignedinteger):
+    if jnp.issubdtype(np_dtype, np.unsignedinteger):
         return cast(
             np.ndarray[Any, np.dtype[Any]],
             np.asarray(np.iinfo(np_dtype).max, dtype=np_dtype),

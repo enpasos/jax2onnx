@@ -50,9 +50,9 @@ def _np_dtype(x: DTypeLike) -> np.dtype[Any]:
 
 
 def _dtype_min_max(dtype: np.dtype[Any]) -> tuple[ScalarBound, ScalarBound]:
-    if np.issubdtype(dtype, np.floating):
+    if jnp.issubdtype(dtype, np.floating):
         return -jnp.inf, jnp.inf
-    if np.issubdtype(dtype, np.integer):
+    if jnp.issubdtype(dtype, np.integer):
         info = np.iinfo(dtype)
         return info.min, info.max
     if dtype == np.bool_:

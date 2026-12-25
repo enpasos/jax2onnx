@@ -77,13 +77,13 @@ def _is_identity_init(
     if reducer == "max":
         if jnp.issubdtype(dtype, jnp.floating):
             return bool(np.isneginf(val))
-        if np.issubdtype(dtype, np.integer):
+        if jnp.issubdtype(dtype, np.integer):
             return int(val) == np.iinfo(dtype).min
         return False
     if reducer == "min":
         if jnp.issubdtype(dtype, jnp.floating):
             return bool(np.isposinf(val))
-        if np.issubdtype(dtype, np.integer):
+        if jnp.issubdtype(dtype, np.integer):
             return int(val) == np.iinfo(dtype).max
         return False
     return False

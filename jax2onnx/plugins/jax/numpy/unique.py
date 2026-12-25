@@ -160,7 +160,7 @@ class JnpUniquePlugin(PrimitiveLeafPlugin):
         out_enum = numpy_dtype_to_ir(x_dtype)
 
         needs_unique_cast = (x_dtype == np.bool_) or (
-            np.issubdtype(x_dtype, np.integer) and x_dtype != np.int64
+            jnp.issubdtype(x_dtype, np.integer) and x_dtype != np.int64
         )
         unique_in = x_val
         if needs_unique_cast:
