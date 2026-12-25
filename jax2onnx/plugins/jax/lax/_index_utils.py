@@ -9,7 +9,6 @@ from typing import Any, Dict, Sequence, cast
 import numpy as np
 import onnx_ir as ir
 
-from jax2onnx.converter.typing_support import SymbolicDimOrigin
 from jax2onnx.ir_utils import tensor_attr
 from jax2onnx.plugins._ir_shapes import (
     DimInput,
@@ -119,41 +118,6 @@ def _cast_to_i64(ctx: Any, tensor_val: ir.Value, name_hint: str) -> ir.Value:
     )
 
 
-def _infer_rank(value: ir.Value, axis_hint: int) -> int:
-    """Best-effort rank extraction with a fallback using the axis hint."""
-    rank = None
-    shape_obj = getattr(value, "shape", None)
-    if shape_obj is not None:
-        dims = getattr(shape_obj, "dims", None)
-        if dims is not None:
-            rank = len(dims)
-        else:
-            try:
-                rank = len(tuple(shape_obj))
-            except TypeError:
-                rank = None
-    if rank is None:
-        type_obj = getattr(value, "type", None)
-        if isinstance(type_obj, ir.TensorType):
-            type_shape = getattr(type_obj, "shape", None)
-            if type_shape is not None:
-                dims = getattr(type_shape, "dims", None)
-                if dims is not None:
-                    rank = len(dims)
-                else:
-                    try:
-                        rank = len(tuple(type_shape))
-                    except TypeError:
-                        rank = None
-    if rank is None:
-        aval = getattr(value, "aval", None)
-        if aval is not None:
-            rank = len(getattr(aval, "shape", ()) or ())
-    if rank is None:
-        rank = int(axis_hint) + 1
-    return rank
-
-
 def _builder_op(
     ctx: Any,
     op_type: str,
@@ -165,39 +129,18 @@ def _builder_op(
     attributes: Dict[str, Any] | None = None,
     output: ir.Value | None = None,
 ) -> ir.Value:
-    """Invoke a builder op while preserving optional dtype/shape metadata."""
-
-    builder = getattr(ctx, "builder", None)
-    if builder is None:
-        raise AttributeError("IR build context missing builder")
-
-    attrs = dict(attributes or {})
-    method = getattr(builder, op_type, None)
-
-    if output is not None:
-        if not getattr(output, "name", None):
-            ir.convenience.rename_values(output, ctx.fresh_name(name_hint))
-        result = builder.op(
-            op_type,
-            list(inputs),
-            attrs,
-            output=output,
-            name=output.name,
-        )
-    else:
-        out_name = ctx.fresh_name(name_hint)
-        if callable(method):
-            result = method(*inputs, _outputs=[out_name], **attrs)
-        else:
-            result = builder.op(op_type, list(inputs), attrs, name=out_name)
-
-    result_value = cast(ir.Value, result)
+    """Emit a node with one output, which can have a type and a shape."""
+    if output is None:
+        output = ir.Value(name=ctx.fresh_name(name_hint))
+    elif not output.name:
+        output.name = ctx.fresh_name(name_hint)
+    result: ir.Value = ctx.builder.op(op_type, list(inputs), attributes, output=output)
     if dtype is not None:
-        result_value.type = ir.TensorType(dtype)
+        result.type = ir.TensorType(dtype)
     if shape is not None:
-        _stamp_type_and_shape(result_value, tuple(shape))
-    _ensure_value_metadata(ctx, result_value)
-    return result_value
+        _stamp_type_and_shape(result, tuple(shape))
+    _ensure_value_metadata(ctx, result)
+    return result
 
 
 def _lower_i64_vector(
@@ -242,28 +185,6 @@ def _lower_i64_vector(
                 np.asarray([int(const_val)], dtype=np.int64),
                 f"{name_hint}_{idx}",
             )
-        elif (
-            origin := SymbolicDimOrigin.resolve(
-                getattr(ctx, "get_symbolic_dim_origin", None), value
-            )
-        ) is not None:
-            shape_val = _shape_of(
-                ctx, origin.value, f"{name_hint}_{idx}_shape_of_origin"
-            )
-            axis_idx = _const_i64(
-                ctx,
-                np.asarray([int(origin.axis)], dtype=np.int64),
-                f"{name_hint}_{idx}_axis",
-            )
-            part = _builder_op(
-                ctx,
-                "Gather",
-                [shape_val, axis_idx],
-                name_hint=f"{name_hint}_{idx}_origin_dim",
-                dtype=ir.DataType.INT64,
-                shape=(1,),
-                attributes={"axis": 0},
-            )
         elif is_dim_expr(value):
             part = dim_expr_lowerer([value])
         else:
@@ -297,7 +218,7 @@ def _lower_i64_vector(
 def _shape_of(ctx: Any, value: ir.Value, name_hint: str) -> ir.Value:
     """Materialize ``Shape`` for ``value`` via the builder."""
 
-    rank = _infer_rank(value, 0)
+    rank = None if value.shape is None else len(value.shape)
     return _builder_op(
         ctx,
         "Shape",
@@ -356,7 +277,6 @@ __all__ = [
     "_const_i64",
     "_scalar_i64",
     "_cast_to_i64",
-    "_infer_rank",
     "_builder_op",
     "_shape_of",
     "_gather_int_scalar",

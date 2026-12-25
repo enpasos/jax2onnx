@@ -13,7 +13,7 @@ from jax2onnx.plugins.jax.lax import cond as _cond_plugin  # noqa: F401
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax.lax.scatter_utils import lower_scatter_common
+from jax2onnx.plugins.jax.lax.scatter_utils import lower_scatter
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -112,7 +112,7 @@ from jax2onnx.plugins.plugin_system import (
             ],
             "run_only_f64_variant": True,
             "post_check_onnx_graph": EG(
-                ["ScatterND:5x208x1x1"],
+                ["Where -> ScatterElements:5x208x1x1"],
                 no_unused_inputs=True,
             ),
         },
@@ -135,7 +135,7 @@ from jax2onnx.plugins.plugin_system import (
             ],
             "run_only_f64_variant": True,
             "post_check_onnx_graph": EG(
-                ["ScatterND:3x150x1x1"],
+                ["Where -> ScatterElements:3x150x1x1"],
                 no_unused_inputs=True,
             ),
         },
@@ -158,7 +158,7 @@ from jax2onnx.plugins.plugin_system import (
             ],
             "run_only_f64_variant": True,
             "post_check_onnx_graph": EG(
-                ["ScatterND:8x50x1x1"],
+                ["Where -> ScatterElements:8x50x1x1"],
                 no_unused_inputs=True,
             ),
         },
@@ -181,7 +181,7 @@ from jax2onnx.plugins.plugin_system import (
             ],
             "run_only_f64_variant": True,
             "post_check_onnx_graph": EG(
-                ["ScatterND:5x208x1x1"],
+                ["Where -> ScatterElements:5x208x1x1"],
                 no_unused_inputs=True,
             ),
         },
@@ -221,4 +221,4 @@ class ScatterMulPlugin(PrimitiveLeafPlugin):
     """IR-first lowering for ``lax.scatter_mul`` (element-wise variant)."""
 
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
-        lower_scatter_common(ctx, eqn, reduction="mul")
+        lower_scatter(ctx, eqn, reduction="mul")

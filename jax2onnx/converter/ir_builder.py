@@ -79,6 +79,19 @@ _STACKTRACE_IGNORE_PATTERNS: Final[tuple[str, ...]] = (
 )
 
 
+def _python_value(value: Any) -> Any:
+    if isinstance(value, (np.generic, np.ndarray)):
+        return value.tolist()
+    if isinstance(value, (list, tuple)):
+        return [_python_value(item) for item in value]
+    return value
+
+
+def _python_attributes(attributes: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Convert NumPy numbers, which JAX uses for some axes and ONNX IR rejects."""
+    return {name: _python_value(value) for name, value in (attributes or {}).items()}
+
+
 class _DynamicTapeBuilder(Tape):
     """Preserve ``builder.Op(...)`` syntax on top of the public Tape API."""
 
@@ -113,7 +126,7 @@ class _DynamicTapeBuilder(Tape):
             value = super().op(
                 op_type,
                 inputs=inputs,
-                attributes=kwargs,
+                attributes=_python_attributes(kwargs),
                 domain=domain,
                 version=version,
             )
@@ -124,7 +137,7 @@ class _DynamicTapeBuilder(Tape):
         values = super().op_multi_out(
             op_type,
             inputs=inputs,
-            attributes=kwargs,
+            attributes=_python_attributes(kwargs),
             domain=domain,
             version=version,
             num_outputs=num_outputs,
@@ -723,7 +736,7 @@ class IRBuilder:
         result = self._tape_builder.op(
             op_type,
             inputs,
-            attributes,
+            _python_attributes(attributes),
             domain=domain,
             overload=overload,
             version=version,
@@ -756,7 +769,7 @@ class IRBuilder:
         result = self._tape_builder.op_multi_out(
             op_type,
             inputs,
-            attributes,
+            _python_attributes(attributes),
             num_outputs=num_outputs,
             outputs=outputs,
             domain=domain,
@@ -785,7 +798,7 @@ class IRBuilder:
         if attributes is None:
             attrs: Sequence[ir.Attr] = ()
         elif isinstance(attributes, Mapping):
-            attrs = ir.convenience.convert_attributes(attributes)
+            attrs = ir.convenience.convert_attributes(_python_attributes(attributes))
         else:
             attrs = list(attributes)
         n = ir.Node(

@@ -451,19 +451,20 @@ The diagnostic records the actual failing subset, including zero after a fix;
 it does not emulate the native behavior or qualify numerical parity for a
 failing pair. The minimum-JAX FP16 `rsqrt` failure remains a separate boundary.
 
-### Complex calculations
+### Complex numbers
 
-Complex values use packed real and imaginary components: `complex64` retains
-FP32 components and `complex128` retains FP64 components. Complex Gather
-supports ordinary in-bounds and clipped indexing. Its fill mode currently
-requires identical real/imaginary component bits; unequal components, including
-the default `NaN + 0j` fill, raise `NotImplementedError`. This is a lowering
-limitation, not an ONNX restriction.
+The exported model computes with real and imaginary parts: `complex64` uses
+FP32 and `complex128` FP64. Arithmetic, `exp`, `log`, powers, trigonometric and
+hyperbolic functions, indexing, sums, products, sorting, convolutions, control
+flow, Fourier transforms and their derivatives accept complex arrays.
 
-`lax.exp` and `jnp.exp` share the complex exponential lowering. Numerical checks
-cover the finite RoPE witnesses on the checked CPU stacks, including signed
-zero and small FP64 increments; other complex numerical domains and execution
-providers remain unqualified.
+Other operations raise `NotImplementedError` and name the JAX operation. Among
+them are:
+
+* `jnp.linalg.inv`, `solve`, `cholesky`, `eigh`, `svd`, `qr` and `pinv`
+* `jnp.max`, `jnp.min` and `jax.nn.softmax`
+* `jnp.arcsin`, `arccos`, `arctan` and their hyperbolic counterparts
+* `x.at[...].multiply(...)`
 
 ### Float64 cosine
 

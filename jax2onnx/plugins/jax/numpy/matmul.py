@@ -185,7 +185,7 @@ def _matmul_shape(
             ],
             "expected_output_dtypes": [np.float32],
             "post_check_onnx_graph": EG(
-                [{"path": "MatMul", "counts": {"MatMul": 4}}],
+                [{"path": "Gemm", "counts": {"Gemm": 4}}],
                 no_unused_inputs=True,
             ),
         },

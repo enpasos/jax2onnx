@@ -16,7 +16,6 @@ from jax2onnx.plugins._ir_shapes import (
     _ensure_value_metadata,
     _stamp_type_and_shape,
 )
-from jax2onnx.plugins._loop_extent_meta import propagate_axis0_override
 from jax2onnx.plugins._utils import cast_value_to_dtype
 
 
@@ -29,6 +28,9 @@ _BASE_TO_COMPLEX: Final[Dict[ir.DataType, ir.DataType]] = {
     ir.DataType.FLOAT: ir.DataType.COMPLEX64,
     ir.DataType.DOUBLE: ir.DataType.COMPLEX128,
 }
+
+# Metadata of a packed value: the two values that it was made from.
+_PARTS: Final[str] = "jax2onnx_complex_parts"
 
 COMPLEX_DTYPES: Final[frozenset[ir.DataType]] = frozenset(_COMPLEX_PAIR.keys())
 REAL_PAIR_DTYPES: Final[frozenset[ir.DataType]] = frozenset(
@@ -303,6 +305,8 @@ def split_packed_real_imag(
     """
     Extract real and imaginary channels from a packed tensor `[... , 2]`.
     """
+    if (known := value.meta.get(_PARTS)) is not None:
+        return cast(tuple[ir.Value, ir.Value], known)
     dims = _shape_tuple(value)
     if not dims:
         raise ValueError("Packed complex tensor must have rank >= 1")
@@ -391,7 +395,6 @@ def pack_known_real(
         name_hint=f"{name_hint}_pack",
         output_name=output_name,
     )
-    propagate_axis0_override(real, packed)
     return packed
 
 
@@ -458,6 +461,7 @@ def pack_real_imag_pair(
     packed_dims = coerce_dim_values(real_dims + (2,))
     _stamp_type_and_shape(packed, packed_dims)
     _ensure_value_metadata(ctx, packed)
+    packed.meta[_PARTS] = (real, imag)
     return packed
 
 

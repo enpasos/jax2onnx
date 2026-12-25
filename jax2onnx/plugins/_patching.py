@@ -12,6 +12,7 @@ from importlib import import_module
 from typing import Any, Callable, Final, Iterator, Tuple, Union
 
 import jax
+import numpy as np
 
 from jax2onnx._compat.jax import as_weakly_typed
 from jax2onnx.plugins._compile_time import computes_now, original_results
@@ -170,6 +171,17 @@ class _CallTranslator:
         return tuple(positional), values
 
 
+def _is_complex(value: Any) -> bool:
+    """Whether an argument is a complex number, array or data type."""
+    if isinstance(value, complex) or value is complex:
+        return True
+    if isinstance(value, str):
+        return value in {"complex", "complex64", "complex128"}
+    # jnp.complex64 has a dtype as well.
+    dtype = value if isinstance(value, np.dtype) else getattr(value, "dtype", None)
+    return isinstance(dtype, np.dtype) and dtype.kind == "c"
+
+
 def _needs_a_dtype_check(arguments: Any) -> bool:
     """Whether numbers or weakly typed arrays can decide the dtype of a result."""
     leaves = jax.tree.leaves(arguments)
@@ -238,7 +250,10 @@ def _wrap_patch(
         if translator is None:
             translator = _CallTranslator(original, patched)
         translated = translator.translate(args, kwargs)
-        if translated is not None:
+        # The operations of the original function have forms for complex numbers.
+        if translated is not None and not any(
+            _is_complex(leaf) for leaf in jax.tree.leaves(translated)
+        ):
             token = inside_a_patch.set(True)
             try:
                 result = patched(*translated[0], **translated[1])
