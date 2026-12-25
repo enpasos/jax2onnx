@@ -27,20 +27,14 @@ def _extract_inner_jaxpr(params: dict[str, Any]) -> Tuple[Any, Iterable[Any]]:
     return inner, params.get("consts", ())
 
 
-def _single_device_mesh() -> Mesh:
-    devices = np.array(jax.devices()).reshape((jax.device_count(),))
-    return Mesh(devices, ("d",))
-
-
 def _shard_map_inline_add(x: np.ndarray) -> np.ndarray:
-    mesh = _single_device_mesh()
+    mesh = Mesh(jax.devices(), ("d",))
 
     @jax.shard_map(mesh=mesh, in_specs=(P(),), out_specs=P())
     def inner(val: np.ndarray) -> np.ndarray:
         return val + 1
 
-    with mesh:
-        return cast(np.ndarray, inner(x))
+    return cast(np.ndarray, inner(x))
 
 
 @register_native_primitive(
