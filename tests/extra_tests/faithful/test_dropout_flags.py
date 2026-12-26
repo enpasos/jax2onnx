@@ -300,10 +300,17 @@ def test_a_function_returns_its_flag_as_a_python_value() -> None:
     assert 0 < np.count_nonzero(_run(model, _X, False) == 0) < _X.size
 
 
+class _LinenDraw(nn.Module):
+    @nn.compact
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return x + jax.random.normal(self.make_rng("noise"), x.shape)
+
+
 class _LinenNoise(nn.Module):
     @nn.compact
     def __call__(self, x: jax.Array, quiet: bool) -> jax.Array:
-        noise = jax.random.normal(self.make_rng("noise"), x.shape)
+        # The scopes of a module and of its submodules count the draws.
+        noise = _LinenDraw()(jax.random.normal(self.make_rng("noise"), x.shape))
         return x if quiet else x + noise
 
 
