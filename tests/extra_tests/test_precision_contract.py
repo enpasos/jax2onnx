@@ -131,9 +131,9 @@ def test_existing_full_linen_mlp_explicit_configuration(dtype, tmp_path):
             )
             state = jax.tree.map(
                 lambda x: x.astype(jnp.float64) if x.dtype == jnp.float32 else x,
-                nnx.state(original._model),
+                nnx.state(original.func),
             )
-            nnx.update(fn._model, state)
+            nnx.update(fn.func, state)
         else:
             fn = original
         values = original_inputs(
