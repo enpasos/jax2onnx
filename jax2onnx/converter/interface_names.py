@@ -1,6 +1,6 @@
 # jax2onnx/converter/interface_names.py
 
-"""Name the inputs and outputs of an exported model.
+"""Name the inputs and outputs of an exported model, and number its nodes.
 
 Programs feed and read a model through these names. The default names therefore follow
 from the signature of the exported function: ``in_0`` for the first argument, ``out_0``
@@ -19,7 +19,7 @@ import onnx_ir as ir
 
 from .branch_outputs import copy_output
 from .pytree_io import leaves_with_paths, path_name, unique_names
-from .work_types import FreshNames, attribute_graphs
+from .work_types import FreshNames, attribute_graphs, model_graphs
 
 
 def _paths(result: Any) -> list[tuple[Any, ...]]:
@@ -107,3 +107,28 @@ def name_interface(
                 name = fresh.fresh(name)
             names[value] = name
     ir.convenience.rename_values(list(names), list(names.values()))
+
+
+def number_nodes(model: ir.Model) -> None:
+    """Name every node after its scope and operator, for example ``encoder/Gemm_0``.
+
+    This is the last step of an export, because the optimizer removes nodes and changes
+    operators. A node that it adds has the name of a node or value in the same scope.
+    The call of an ONNX function keeps its name.
+    """
+    for graph, _ in model_graphs(model):
+        nodes: list[ir.Node] = []
+        calls: set[str | None] = set()
+        for node in graph.all_nodes():
+            if node.op_identifier() in model.functions:
+                calls.add(node.name)
+            else:
+                nodes.append(node)
+        counts: Counter[str] = Counter()
+        for node in nodes:
+            scope, separator, _ = (node.name or "").rpartition("/")
+            base = f"{scope}{separator}{node.op_type}"
+            while (name := f"{base}_{counts[base]}") in calls:
+                counts[base] += 1
+            counts[base] += 1
+            node.name = name

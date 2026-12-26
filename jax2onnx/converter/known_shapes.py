@@ -27,7 +27,7 @@ import numpy as np
 import onnx_ir as ir
 
 from .value_metadata import BROADCASTING_OPERATORS, broadcast_dimensions
-from .work_types import FreshNames, STANDARD_DOMAINS, model_graphs, name_beside
+from .work_types import FreshNames, STANDARD_DOMAINS, model_graphs
 
 # The number or the name of each size, or None for a size without a name.
 Sizes: TypeAlias = list[int | str | None]
@@ -120,8 +120,9 @@ def _store(
     if node.graph is None:
         return
     array: np.ndarray = np.asarray(numbers, np.int64)
+    scope, separator, _ = (node.name or "").rpartition("/")
     value: ir.Value = ir.Value(
-        name=names.fresh(name_beside(node, kind)),
+        name=names.fresh(f"{scope}{separator}{kind}"),
         shape=ir.Shape(array.shape),
         type=ir.TensorType(ir.DataType.INT64),
     )
@@ -133,7 +134,7 @@ def _store(
         [],
         [ir.AttrTensor("value", tensor)],
         outputs=[value],
-        name=names.fresh(name_beside(node, "Constant")),
+        name=node.name,
     )
     node.graph.insert_before(node, constant)
     node.resize_inputs(2)
@@ -150,9 +151,9 @@ def _use_target(node: ir.Node, target: list[int], names: FreshNames) -> None:
     node.attributes.pop("allowzero", None)
 
 
-def _become(node: ir.Node, op_type: str, names: FreshNames) -> None:
+def _become(node: ir.Node, op_type: str) -> None:
     if node.op_type != op_type:
-        names.change_operator(node, op_type)
+        node.op_type = op_type
         node.attributes.clear()
 
 
@@ -180,7 +181,7 @@ def _add_or_remove_ones(node: ir.Node, names: FreshNames) -> bool:
         ("Squeeze", _added_ones(result, source)),
     ):
         if axes:
-            _become(node, op_type, names)
+            _become(node, op_type)
             _store(node, axes, "axes", names)
             return True
     return False
@@ -240,7 +241,7 @@ def _change_layout(
     node.replace_input_with(0, source)
     if opset >= _AXES_ARE_AN_INPUT and _add_or_remove_ones(node, names):
         return
-    _become(node, "Reshape", names)
+    _become(node, "Reshape")
     _use_target(node, target, names)
 
 
@@ -378,7 +379,7 @@ def _read_with_gather(node: ir.Node, names: FreshNames) -> None:
     axis, position = found
     if result == before[:axis] + before[axis + 1 :]:
         node.replace_input_with(0, read.inputs[0])
-        _become(node, "Gather", names)
+        _become(node, "Gather")
         node.attributes["axis"] = ir.AttrInt64("axis", axis)
         _store(node, position, "index", names)
         _remove_if_unused(part)
@@ -402,7 +403,7 @@ def _empty_shape(value: ir.Value | None) -> list[int] | None:
 
 def store_empty_results(model: ir.Model) -> None:
     """Calculate no array without elements beside a constant without elements."""
-    names: FreshNames = FreshNames(model)
+    FreshNames(model)
     for graph, _ in model_graphs(model):
         for node in graph.all_nodes():
             if not _is_operator(node, _REMOVED_BESIDE_EMPTY_CONSTANTS):
@@ -415,7 +416,7 @@ def store_empty_results(model: ir.Model) -> None:
                     dtype=result.dtype,
                     name=result.name,
                 )
-                _become(node, "Constant", names)
+                _become(node, "Constant")
                 node.resize_inputs(0)
                 node.attributes.add(ir.AttrTensor("value", tensor))
                 result.const_value = tensor
@@ -427,7 +428,7 @@ def store_empty_results(model: ir.Model) -> None:
                 continue
             # Only a constant on the right of a subtraction counts as 0. The sizes of
             # the operand on the right are not all known, so it is no constant.
-            _become(node, "Sub", names)
+            _become(node, "Sub")
             node.replace_input_with(0, left)
             node.replace_input_with(1, right)
 
