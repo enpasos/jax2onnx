@@ -10,6 +10,7 @@ from flax import linen as nn
 
 from jax2onnx._compat.jax import Primitive, ShapedArray
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
+from jax2onnx.plugins.flax._attention_dropout import attention_layer, deciding_flag
 from jax2onnx.plugins.flax.test_utils import linen_to_nnx
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -187,7 +188,7 @@ class SelfAttentionPlugin(PrimitiveLeafPlugin):
                 det = deterministic
                 if det is None:
                     det = getattr(self, "deterministic", None)
-                if det is not True:
+                if det is not True or deciding_flag(deterministic) is not None:
                     return orig_fn(self, inputs, *args, **kwargs)
 
             attention_fn = getattr(self, "attention_fn", None)
@@ -289,4 +290,4 @@ class SelfAttentionPlugin(PrimitiveLeafPlugin):
             out = _project_output(attn_out, o_kernel, o_bias, precision=precision)
             return out
 
-        return patched
+        return attention_layer(patched, orig_fn)

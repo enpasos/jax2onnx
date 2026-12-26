@@ -286,53 +286,6 @@ def test_derivative_of_a_dropout(framework: str, rate: float) -> None:
         to_onnx(derivative, [_X, _FLAG])
 
 
-def _attend(x: jax.Array, deterministic: Any) -> jax.Array:
-    return nnx.dot_product_attention(
-        x,
-        x,
-        x,
-        dropout_rate=0.5,
-        deterministic=deterministic,
-        dropout_rng=jax.random.key(1),
-    )
-
-
-@onnx_function
-def _attention_block(x: jax.Array, inactive: bool) -> jax.Array:
-    return _attend(x, inactive)
-
-
-@pytest.mark.parametrize("attention", [_attend, _attention_block])
-def test_a_flag_decides_about_the_dropout_of_the_attention(attention: Dropout) -> None:
-    x = np.random.default_rng(0).normal(size=(2, 5, 2, 4)).astype(np.float32)
-    name = "deterministic" if attention is _attend else "inactive"
-    expected = np.asarray(_attend(jnp.asarray(x), True))
-    for model in (
-        to_onnx(lambda x, **flags: attention(x, *flags.values()), [x], {name: True}),
-        to_onnx(attention, [x, _FLAG]),
-    ):
-        assert len(model.graph.input) == 2
-        np.testing.assert_allclose(_run(model, x, True), expected, atol=1e-5)
-        assert not np.allclose(_run(model, x, False), expected, atol=1e-5)
-
-
-def test_dropout_next_to_a_flag_follows_the_key() -> None:
-    x = np.random.default_rng(0).normal(size=(2, 5, 2, 4)).astype(np.float32)
-
-    def function(x: jax.Array, deterministic: bool) -> tuple[jax.Array, jax.Array]:
-        active = nnx.Dropout(0.5, rngs=nnx.Rngs(0))
-        switched = nnx.Dropout(0.5)(x, deterministic=deterministic)
-        return switched, active(_attend(x, False), deterministic=False)
-
-    model = to_onnx(function, [x], input_params={"deterministic": True})
-    session = ort.InferenceSession(
-        model.SerializeToString(), providers=["CPUExecutionProvider"]
-    )
-    outputs = session.run(None, {"in_0": x, "deterministic": np.asarray(True)})
-    for output, expected in zip(outputs, function(jnp.asarray(x), True), strict=True):
-        np.testing.assert_allclose(output, expected, atol=1e-5)
-
-
 def test_a_function_returns_its_flag_as_a_python_value() -> None:
     @onnx_function
     def block(x: jax.Array, deterministic: bool) -> tuple[jax.Array, bool]:

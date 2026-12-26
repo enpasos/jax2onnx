@@ -141,7 +141,8 @@ By default, the same key gives the same random bits as in JAX.
 
 ## A flag that selects the mode at run time
 
-A flag in `input_params` becomes an input of the model if a dropout layer reads it:
+A flag in `input_params` becomes an input of the model if a dropout layer or an attention
+layer with dropout reads it:
 
 ```python
 dropout = nnx.Dropout(0.1, rngs=nnx.Rngs(0))

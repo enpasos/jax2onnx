@@ -18,11 +18,15 @@ from jax2onnx.plugins._ir_shapes import (
     _stamp_type_and_shape,
 )
 from jax2onnx.plugins._attention_utils import expand_grouped_kv_heads
-from jax2onnx.plugins._dropout import active_dropout, flag_value, require_inference
-from jax2onnx.plugins._runtime_flags import is_runtime_flag
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._utils import cast_param_like, cast_value_to_dtype
+from jax2onnx.plugins.flax._attention_dropout import (
+    attention_layer,
+    attention_weights,
+    deciding_flag,
+)
+from jax2onnx.plugins.flax.nnx.dropout import DropoutPlugin
 from jax2onnx.plugins.jax.lax._index_utils import _builder_op
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -302,13 +306,6 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
         mask_var = invars[idx] if has_mask else None
         idx += 1 if has_mask else 0
         bias_var = invars[idx] if has_bias else None
-        det_input = None
-        if params.get("has_flag", False):
-            det_input = flag_value(ctx, "deterministic", invars[-1])
-            if det_input is None and not ctx.try_evaluate_const(invars[-1]):
-                det_input = ctx.builder.add_initializer_from_scalar(
-                    name=ctx.fresh_name("deterministic"), value=np.asarray(False)
-                )
 
         q_val = ctx.get_value_for_var(q_var, name_hint=ctx.fresh_name("dpa_q"))
         k_val = ctx.get_value_for_var(k_var, name_hint=ctx.fresh_name("dpa_k"))
@@ -370,10 +367,8 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
         k_len_i: DimLike = k_len_v
         v_head_dim_i: DimLike = v_head_dim_v
 
-        use_native_attention = (
-            _builder_opset(builder) >= 23
-            and hasattr(builder, "Attention")
-            and det_input is None
+        use_native_attention = _builder_opset(builder) >= 23 and hasattr(
+            builder, "Attention"
         )
 
         if use_native_attention:
@@ -652,25 +647,6 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
         _stamp_type_and_shape(weights, (batch_dim_i, q_num_heads_i, q_len_i, k_len_i))
         _ensure_value_metadata(ctx, weights)
 
-        if det_input is not None:
-            training_mode = builder.Not(
-                det_input,
-                _outputs=[ctx.fresh_name("dpa_training_mode")],
-            )
-            training_mode.type = ir.TensorType(ir.DataType.BOOL)
-            _stamp_type_and_shape(training_mode, ())
-            _ensure_value_metadata(ctx, training_mode)
-            # Flax shares one mask among the batch and the heads by default.
-            shared = params["broadcast_dropout"]
-            weights = active_dropout(
-                ctx,
-                weights,
-                (batch_dim, q_num_heads_i, q_len, k_len),
-                rate=params["dropout_rate"],
-                training=training_mode,
-                broadcast_dims=(0, 1) if shared else (),
-            )
-
         v_expanded = expand_grouped_kv_heads(
             ctx,
             v_val,
@@ -727,11 +703,11 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
             ) -> Any:
                 # Arguments missing above (is_causal, precision, module, ...)
                 # make the caller trace Flax's own implementation.
-                has_flag = bool(dropout_rate) and is_runtime_flag(
-                    "deterministic", deterministic
-                )
-                if dropout_rate and not (has_flag or deterministic):
-                    raise NotImplementedError("Dropout follows the JAX key")
+                del broadcast_dropout, dropout_rng
+                if dropout_rate and (
+                    deciding_flag(deterministic) is not None or not deterministic
+                ):
+                    raise NotImplementedError("Flax applies dropout to the weights")
                 if query.ndim != 4 or key.shape[-2] != value.shape[-2]:
                     raise NotImplementedError("Only one batch axis is fused")
                 query, key, value = nnx_dtypes.promote_dtype(
@@ -744,19 +720,7 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
                     operands.append(mask)
                 if has_bias:
                     operands.append(bias)
-                dropout = {}
-                if has_flag:
-                    # The random numbers of the model do not follow the key.
-                    del dropout_rng
-                    operands.append(deterministic)
-                    dropout = {
-                        "has_flag": True,
-                        "dropout_rate": float(dropout_rate),
-                        "broadcast_dropout": bool(broadcast_dropout),
-                    }
-                return cls._PRIM.bind(
-                    *operands, has_mask=has_mask, has_bias=has_bias, **dropout
-                )
+                return cls._PRIM.bind(*operands, has_mask=has_mask, has_bias=has_bias)
 
             return patched
 
@@ -768,6 +732,18 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
                 target="flax.nnx",
                 attr="dot_product_attention",
                 make_value=_make_patch,
+                delete_if_missing=False,
+            ),
+            MonkeyPatchSpec(
+                target="flax.nnx.nn.attention",
+                attr="dot_product_attention_weights",
+                make_value=lambda orig: attention_weights(orig, DropoutPlugin._PRIM),
+                delete_if_missing=False,
+            ),
+            MonkeyPatchSpec(
+                target="flax.nnx.MultiHeadAttention",
+                attr="__call__",
+                make_value=lambda orig: attention_layer(orig, orig),
                 delete_if_missing=False,
             ),
         ]
@@ -787,14 +763,9 @@ def _dpa_impl(
     *extra: Any,
     has_mask: bool = False,
     has_bias: bool = False,
-    has_flag: bool = False,
-    dropout_rate: float = 0.0,
-    broadcast_dropout: bool = True,
 ) -> Any:
     if DotProductAttentionPlugin._ORIG_CALL is None:
         raise RuntimeError("Original nnx.dot_product_attention not captured")
-    if has_flag:
-        require_inference(dropout_rate, extra[-1])
     mask = extra[0] if has_mask else None
     bias = extra[int(has_mask)] if has_bias else None
     return DotProductAttentionPlugin._ORIG_CALL(q, k, v, mask=mask, bias=bias)

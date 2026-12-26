@@ -10,6 +10,7 @@ from flax import linen as nn
 
 from jax2onnx._compat.jax import Primitive, ShapedArray
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
+from jax2onnx.plugins.flax._attention_dropout import attention_layer, deciding_flag
 from jax2onnx.plugins.flax.test_utils import linen_to_nnx
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -146,7 +147,7 @@ def _make_mha_patch(orig_fn: Callable[..., Any]) -> Callable[..., Any]:
             det = deterministic
             if det is None:
                 det = getattr(self, "deterministic", None)
-            if det is not True:
+            if det is not True or deciding_flag(deterministic) is not None:
                 return _fallback()
             if dropout_rng is not None:
                 return _fallback()
@@ -242,7 +243,7 @@ def _make_mha_patch(orig_fn: Callable[..., Any]) -> Callable[..., Any]:
         out = _project_output(attn_out, o_kernel, o_bias, precision=precision)
         return out
 
-    return patched
+    return attention_layer(patched, orig_fn)
 
 
 @register_native_primitive(

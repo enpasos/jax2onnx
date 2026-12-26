@@ -73,7 +73,9 @@ section lists what else changes.
   `UnfaithfulExportError` names the operation, explains the difference and lists the ways
   to proceed.
 - **Dropout masks match JAX.** With `prng_mode="onnx"`, a layer draws a mask of its own.
-  Dropout in attention layers was left out before.
+  Dropout in attention layers was left out before. A
+  [flag of the model](../user_guide/faithful_inference.md#a-flag-that-selects-the-mode-at-run-time)
+  now decides about it, too.
 - **Every export uses its own `prng_mode`.** If a function with `jax.jit` was exported
   again with another mode, the new model still used the first one.
 - **Flax transformations keep their variables.** Models can use `nnx.jit`, `nnx.remat`,

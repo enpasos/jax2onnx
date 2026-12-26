@@ -37,8 +37,8 @@ def uses_onnx_dropout(flag_name: str, inference: object, *, call_time: bool) -> 
     return not threefry_enabled()
 
 
-def require_inference(rate: float, inference: Any) -> None:
-    """Raise an error if a dropout that can be active is evaluated during the export."""
+def _evaluate(x: jax.Array, inference: Any, *, rate: float, **params: Any) -> jax.Array:
+    """Evaluate a dropout primitive outside of the traced program."""
     traced = isinstance(inference, Tracer)
     if rate != 0 and (traced or not bool(inference)):
         raise NotImplementedError(
@@ -50,11 +50,6 @@ def require_inference(rate: float, inference: Any) -> None:
                 "compile-time calculation."
             )
         )
-
-
-def _evaluate(x: jax.Array, inference: Any, *, rate: float, **params: Any) -> jax.Array:
-    """Evaluate a dropout primitive outside of the traced program."""
-    require_inference(rate, inference)
     return x
 
 
@@ -96,7 +91,12 @@ def lower_dropout(
     x = ctx.get_value_for_var(x_var)
     shape = tuple(x_var.aval.shape)
     constant = ctx.try_evaluate_const(flag_var)
-    flag = flag_value(ctx, flag_name if call_time else "", flag_var)
+    if constant is None:
+        flag = ctx.get_value_for_var(flag_var)
+    elif call_time and _is_model_input(ctx, flag_name, bool(constant)):
+        flag = ctx.ensure_external_flag(flag_name, None)
+    else:
+        flag = None
     if flag is None:
         training = ctx.builder.add_initializer_from_scalar(
             name=ctx.fresh_name("training"),
@@ -116,7 +116,7 @@ def lower_dropout(
             shape=shape,
         )
     else:
-        result = active_dropout(
+        result = _active_dropout(
             ctx, x, shape, rate=rate, training=training, broadcast_dims=broadcast_dims
         )
     ctx.bind_value_for_var(eqn.outvars[0], result)
@@ -126,16 +126,6 @@ def _ratio(ctx: LoweringContextProtocol, rate: float) -> ir.Value:
     return ctx.builder.add_initializer_from_scalar(
         name=ctx.fresh_name("ratio"), value=np.asarray(rate, dtype=np.float32)
     )
-
-
-def flag_value(ctx: LoweringContextProtocol, name: str, var: Any) -> ir.Value | None:
-    """The value of a flag that the model decides about, or None if it is fixed."""
-    constant = ctx.try_evaluate_const(var)
-    if constant is None:
-        return ctx.get_value_for_var(var)
-    if _is_model_input(ctx, name, bool(constant)):
-        return ctx.ensure_external_flag(name, None)
-    return None
 
 
 def _is_model_input(ctx: LoweringContextProtocol, name: str, value: bool) -> bool:
@@ -152,7 +142,7 @@ def _is_model_input(ctx: LoweringContextProtocol, name: str, value: bool) -> boo
     )
 
 
-def active_dropout(
+def _active_dropout(
     ctx: LoweringContextProtocol,
     x: ir.Value,
     shape: Sequence[Any],

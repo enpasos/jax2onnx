@@ -76,7 +76,7 @@ in place, so export a copy made between two steps with `nnx.clone(model)`.
 | Option | Effect |
 | --- | --- |
 | `opset` | Target ONNX opset, 23 by default. Some functions need a [newer opset](known_limitations.md#minimum-opsets). |
-| `input_params` | Keyword arguments for the function, such as `{"deterministic": True}`. They are fixed at export. Only a [flag](faithful_inference.md#a-flag-that-selects-the-mode-at-run-time) that a dropout layer or an ONNX function receives becomes a graph input. |
+| `input_params` | Keyword arguments for the function, such as `{"deterministic": True}`. They are fixed at export. Only a [flag](faithful_inference.md#a-flag-that-selects-the-mode-at-run-time) that a dropout layer, an attention layer with dropout or an ONNX function receives becomes a graph input. |
 | `input_names`, `output_names` | Names of the graph inputs and outputs, instead of the [default names](#names-of-inputs-and-outputs). |
 | `inputs_as_nchw`, `outputs_as_nchw` | Use [NCHW layout](layout_optimization.md) for the listed inputs or outputs. |
 | `state`, `allow_unused_state` | Export weights as [named inputs](state_inputs.md). |
