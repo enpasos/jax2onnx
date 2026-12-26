@@ -89,11 +89,18 @@ class _NoState:
 
 
 def trace_call_state(
-    function: Callable[..., Any], objects: Callable[..., Any], *specs: Any
+    function: Callable[..., Any],
+    objects: Callable[..., Any],
+    *specs: Any,
+    flags: int = 0,
 ) -> tuple[ClosedJaxpr, CallState]:
-    """Trace a call that may change the modules that ``objects`` holds."""
+    """Trace a call that may change the modules that ``objects`` holds.
+
+    The last ``flags`` arguments are flags of the model. The trace fails if a module
+    stores one of them.
+    """
     if is_usable("flax"):
         from jax2onnx.plugins.flax import _module_state
 
-        return _module_state.trace_call_state(function, objects, *specs)
+        return _module_state.trace_call_state(function, objects, *specs, flags=flags)
     return jax.make_jaxpr(function)(*specs), _NoState()
