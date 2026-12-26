@@ -41,7 +41,11 @@ _BERNOULLI_PRIM.multiple_results = False
         {
             "component": "RandomUniform",
             "doc": "https://onnx.ai/onnx/operators/onnx__RandomUniform.html",
-        }
+        },
+        {
+            "component": "RandomUniformLike",
+            "doc": "https://onnx.ai/onnx/operators/onnx__RandomUniformLike.html",
+        },
     ],
     since="0.12.1",
     context="primitives.random",

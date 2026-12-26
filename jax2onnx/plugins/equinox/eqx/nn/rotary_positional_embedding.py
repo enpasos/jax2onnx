@@ -224,7 +224,7 @@ def lower_rotary_application(
     jax_doc="https://docs.kidger.site/equinox/api/nn/embedding/#rotary-positional-embedding",
     onnx=[
         {
-            "component": "Multiply",
+            "component": "Mul",
             "doc": "https://onnx.ai/onnx/operators/onnx__Mul.html",
         },
         {"component": "Add", "doc": "https://onnx.ai/onnx/operators/onnx__Add.html"},
