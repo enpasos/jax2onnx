@@ -27,7 +27,7 @@ import numpy as np
 import onnx_ir as ir
 
 from .value_metadata import BROADCASTING_OPERATORS, broadcast_dimensions
-from .work_types import FreshNames, STANDARD_DOMAINS, model_graphs
+from .work_types import FreshNames, STANDARD_DOMAINS, model_graphs, name_beside
 
 # The number or the name of each size, or None for a size without a name.
 Sizes: TypeAlias = list[int | str | None]
@@ -121,7 +121,7 @@ def _store(
         return
     array: np.ndarray = np.asarray(numbers, np.int64)
     value: ir.Value = ir.Value(
-        name=names.fresh(kind),
+        name=names.fresh(name_beside(node, kind)),
         shape=ir.Shape(array.shape),
         type=ir.TensorType(ir.DataType.INT64),
     )
@@ -133,7 +133,7 @@ def _store(
         [],
         [ir.AttrTensor("value", tensor)],
         outputs=[value],
-        name=names.fresh("Constant"),
+        name=names.fresh(name_beside(node, "Constant")),
     )
     node.graph.insert_before(node, constant)
     node.resize_inputs(2)
@@ -152,9 +152,7 @@ def _use_target(node: ir.Node, target: list[int], names: FreshNames) -> None:
 
 def _become(node: ir.Node, op_type: str, names: FreshNames) -> None:
     if node.op_type != op_type:
-        if node.name and node.op_type in node.name:
-            node.name = names.fresh(node.name.replace(node.op_type, op_type))
-        node.op_type = op_type
+        names.change_operator(node, op_type)
         node.attributes.clear()
 
 

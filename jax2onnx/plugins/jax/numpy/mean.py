@@ -258,7 +258,7 @@ class JnpMeanPlugin(PrimitiveLeafPlugin):
             inputs.append(axes_const)
 
         # Create output value
-        out_val = ctx.get_value_for_var(out_var)
+        out_val = ctx.get_value_for_var(out_var, name_hint=ctx.fresh_name("mean_out"))
 
         # Attributes
         attrs = {"keepdims": 1 if keepdims else 0}
