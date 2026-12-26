@@ -7,13 +7,20 @@ primarily intended to produce ONNX inference artifacts.
 
 ## Unsupported Primitives
 
-`jax2onnx` lowers traced JAXPR primitives through registered plugins.
+`jax2onnx` lowers traced JAXPR primitives through registered plugins. If a primitive has
+no plugin, but JAX computes it with other operations, the model contains those operations.
+Examples are `jax.lax.composite`, functions with `jax.custom_batching.custom_vmap`, the
+matrices of `jax.experimental.sparse`, and the primitives of libraries such as Lineax,
+Optimistix and Diffrax.
 
-If a traced callable uses a primitive without a registered lowering, conversion
-fails with an explicit error. In many cases, support can be added through the
-plugin system.
+For any other primitive, the conversion fails with an explicit error. In many cases,
+support can be added through the plugin system. See
+[Plugin System](../developer_guide/plugin_system.md) for extension details.
 
-See [Plugin System](../developer_guide/plugin_system.md) for extension details.
+### Calls of Python code
+
+An ONNX model cannot call Python code. [Calls into Python](faithful_inference.md#calls-into-python)
+explains what this means for `jax.debug.print`, `jax.pure_callback` and `eqx.error_if`.
 
 ## Dynamic Shapes
 
@@ -23,6 +30,51 @@ patterns.
 Not every JAX shape-polymorphic expression can necessarily be represented
 directly in ONNX. For validation and debugging, prefer starting with concrete
 input shapes and then introducing symbolic dimensions where needed.
+
+An axis of unknown size can have the size 0 when the model runs. ONNX does not
+define the mean of no numbers, so `jnp.mean` over such an axis can return 0
+instead of NaN. ONNX Runtime before 1.31 can also fail for an empty batch. The
+[table of kernel gaps](../about/dependencies.md#onnx-runtime-kernel-gaps) lists
+the operators.
+
+### Models that accept only some sizes
+
+JAX refuses to trace a program if it cannot decide whether a shape fits for every size.
+Examples are a model that flattens an image after `nnx.max_pool`, and a transformer with
+learned positions for 512 tokens. The error is an `InconclusiveDimensionOperation`, or it
+names shapes such as `floordiv(H, 2)` and `min(512, T)`.
+
+Name the sizes that the model accepts. `"2*H"` stands for a multiple of 2, and `"T + 7"`
+for a size of at least 8. For a largest size, `jax.export.symbolic_shape` takes
+constraints:
+
+```python
+import jax
+import jax.numpy as jnp
+from flax import nnx
+
+from jax2onnx import to_onnx
+
+positions = jnp.zeros((512, 8))
+
+
+def flatten(image: jax.Array) -> jax.Array:
+    small = nnx.max_pool(image, (2, 2), strides=(2, 2))
+    return small.reshape(small.shape[0], -1, small.shape[-1])
+
+
+def embed(tokens: jax.Array) -> jax.Array:
+    return tokens + positions[: tokens.shape[1]]
+
+
+model = to_onnx(flatten, [("B", "2*H", "2*W", 3)])
+
+shape = jax.export.symbolic_shape("B, T, 8", constraints=["T <= 512"])
+model = to_onnx(embed, [jax.ShapeDtypeStruct(shape, jnp.float32)])
+```
+
+The model does not check these sizes. For another size, it can stop with an error or
+return an array of another shape. Two axes with the same name have the same size.
 
 ### Resizing an axis of unknown size
 
@@ -92,6 +144,20 @@ that would lose a state update stops with an explanation; see
 which runtimes differ from JAX. Pass runtime flags as explicit inputs only when
 those flags should remain part of the ONNX model interface.
 
+### Positions outside of an array
+
+If a position in the array `i` lies outside of `x`, `x[i]` reads the nearest element, and
+`jnp.take(x, i)` returns NaN for it. An exported model does the same, with two exceptions.
+In these cases, ONNX Runtime stops with the error `indices element out of data bounds`:
+
+- An embedding layer, such as `nnx.Embed`, `nn.Embed` or `eqx.nn.Embedding`, reads a token
+  that does not exist.
+- `jnp.take` uses positions that the caller passes to the model, or constant positions on
+  an axis of unknown size.
+
+A check in the model would cost time for every embedding. If invalid tokens can occur, check
+them before you call the model, or limit them in the exported function with `jnp.clip`.
+
 ## Dtypes and Model Preparation
 
 Export follows the prepared JAX computation. Shape-only input specs default to
@@ -122,6 +188,16 @@ decoded output with the prepared JAX computation. See the
 [working raw-bit validation example](https://github.com/enpasos/jax2onnx/blob/main/tests/extra_tests/test_log1p_expm1_precision.py).
 Validate the provider and optimization settings used for deployment.
 
+### ONNX Tools
+
+Two tools of the `onnx` package damage some valid models. This was checked with version
+1.24.0 and models written by hand.
+
+- `onnx.version_converter` drops the [ONNX functions](onnx_functions.md) of a model. Export
+  with the `opset` that you need, or call `onnx.inliner.inline_local_functions` first.
+- `onnx.compose.add_prefix` does not rename weights that a branch or loop reads from the
+  surrounding graph. To connect two models, export one JAX function that calls both.
+
 ### BF16 Operators by Opset
 
 ONNX admitted BF16 one operator at a time: `Conv`, the pooling operators and
@@ -131,10 +207,9 @@ Inputs, outputs, constants and state inputs keep their BF16 type, and the file
 passes `onnx.checker.check_model(..., full_check=True)`. From the admitting
 opset on, the operator stays in BF16.
 
-Some cases cannot be fixed by casts and raise `NotImplementedError` with the
-required opset: BF16 `jax.random.normal` and `jnp.eye` before opset 22, and BF16
-values through `lax.cond`, `lax.scan` or `lax.while_loop` before opset 16.
-Raise the target opset, or produce the value in FP32 and convert it to BF16.
+BF16 values through `lax.cond`, `lax.scan` or `lax.while_loop` need opset 16.
+Casts cannot replace it, so the export raises `NotImplementedError` below it and
+names the required opset. Raise the target opset, or carry the value in FP32.
 
 A valid BF16 file does not have to load. CPU ONNX Runtime 1.32.0 has no BF16
 kernels for arithmetic such as `Add`, `Mul`, `MatMul` or `Conv`, so a BF16
@@ -151,9 +226,6 @@ CPU ONNX Runtime 1.32.0 has no kernels for the opset-22 versions of
 `prng_mode="onnx"` or `lax.rng_uniform`, are valid at the default opset 23 but
 fail to load there with `NOT_IMPLEMENTED`. Export them with `opset=21` to run on
 that runtime. The default `prng_mode="threefry"` uses none of these operators.
-
-With `prng_mode="onnx"`, `jax.vmap` over `normal`, `bernoulli` or `categorical`
-raises `NotImplementedError`.
 
 ### Key-faithful random numbers
 
@@ -188,7 +260,7 @@ model state, carry keys through `scan`, `fori_loop` and `cond`, pass keys to an
   as ONNX `Loop` nodes.
 * `multivariate_normal(method="eigh")` can return other samples of the same
   distribution, because the
-  [sign of an eigenvector](#eigenvectors) is arbitrary. The default method,
+  [sign of an eigenvector](#linear-algebra) is arbitrary. The default method,
   `"cholesky"`, returns the samples of JAX.
 * CPU ONNX Runtime 1.32.0 lacks bfloat16 arithmetic kernels, so it cannot load a
   model that draws bfloat16 samples.
@@ -364,14 +436,6 @@ that roundoff. Use strict parity checks on representative, nonconstant inputs;
 for degenerate normalization inputs, also check finiteness and apply a tolerance
 specific to the model, dtype, and runtime.
 
-### Eigenvectors
-
-If `v` is an eigenvector, so is `-v`. `jnp.linalg.eigh` in an exported model
-returns the same eigenvalues as JAX, but an eigenvector can have the opposite
-sign, and the vectors of equal eigenvalues can be another basis of the same
-space. Compare a result that does not depend on this choice, such as
-`v * w @ v.T`.
-
 ### FP16 arithmetic boundaries
 
 On the checked ONNX Runtime CPU versions, implicit half-kernel adaptations can
@@ -465,7 +529,8 @@ them are:
 * `jnp.linalg.eigh`, `svd`, `qr` and `pinv`
 * `jnp.max`, `jnp.min` and `jax.nn.softmax`
 * `jnp.arcsin`, `arccos`, `arctan` and their hyperbolic counterparts
-* `x.at[...].multiply(...)`
+* `x.at[i].multiply(y)` with an array of positions `i`, unless you pass
+  `unique_indices=True`
 
 `jnp.linalg.eigvals` and `jnp.roots` export for matrices up to 2 × 2, or
 polynomials up to degree 2. The order of the values can differ from JAX.

@@ -17,6 +17,7 @@ from jax2onnx.converter.ir_optimizations import (
     remove_redundant_reshape_pairs_ir,
 )
 from jax2onnx.converter.value_metadata import complete_value_metadata
+from tests.extra_tests.helpers.runtime import assert_matches_jax
 
 
 def _const_vector(name: str, values: list[int]) -> tuple[ir.Value, ir.Node]:
@@ -441,3 +442,35 @@ def test_public_export_preserves_observable_reshape_outputs(
 
     _assert_output_contract(model, x, expected)
     assert sum(node.op_type == "Reshape" for node in model.graph.node) == 2
+
+
+@pytest.mark.parametrize(
+    ("function", "sizes"),
+    [
+        (lambda x: x.ravel().reshape(4, -1), ("B", 4)),
+        (lambda x: jax.nn.relu(x.ravel()).reshape(4, -1), ("B", 4)),
+        (lambda x: x.reshape(-1, 3).reshape(3, 2, -1), ("B", 2, 3)),
+        (lambda x: x.ravel().reshape(x.shape[1], x.shape[0]), ("B", "N")),
+        (lambda x: x[:, :1].ravel()[None, :] * 2, ("B", 4)),
+        (lambda x: jnp.outer(x, x[:1]), ("B", "N")),
+        (lambda x: jnp.isin(x, x[:, :1]), ("B", 4)),
+    ],
+)
+def test_two_unknown_sizes_can_change_places(function, sizes) -> None:
+    """The shapes (B, 4) and (4, B) have as many elements, but they differ."""
+    known = {"B": 5, "N": 7}
+    shape = tuple(known.get(size, size) for size in sizes)
+    x = np.random.default_rng(0).normal(size=shape).astype(np.float32)
+    assert_matches_jax(function, x, specs=[jax.ShapeDtypeStruct(sizes, jnp.float32)])
+
+
+@pytest.mark.parametrize(
+    ("function", "sizes"),
+    [
+        (lambda x: jax.nn.relu(x.reshape(-1, 4)).reshape(x.shape), ("B", 2, 4)),
+        (lambda x: jax.nn.relu(x.ravel()).reshape(-1, 2, 4), ("B", 2, 4)),
+    ],
+)
+def test_reshape_folding_with_an_unknown_size(function, sizes) -> None:
+    model = to_onnx(function, [jax.ShapeDtypeStruct(sizes, jnp.float32)])
+    assert [node.op_type for node in model.graph.node] == ["Relu"]

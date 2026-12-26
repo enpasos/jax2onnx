@@ -11,7 +11,6 @@ from jax2onnx._compat.jax import (
     AbstractValue,
     JaxprEqn,
     ShapedArray,
-    ad,
 )
 import jax.numpy as jnp
 import numpy as np
@@ -160,7 +159,7 @@ class JnpSumPlugin(PrimitiveLeafPlugin):
 
         # Integer producers must retain their own wrapping before the exact
         # integer sum; fused floating reductions do not preserve that rule.
-        if dtype is None and not np.issubdtype(in_dtype, np.integer):
+        if dtype is None and not jnp.issubdtype(in_dtype, np.integer):
             operand_val = ctx.get_value_for_var(
                 operand_var, name_hint=ctx.fresh_name("jnp_sum_in")
             )
@@ -339,38 +338,3 @@ def _normalize_axes_for_rank(
     if axes is None:
         return tuple(range(rank))
     return tuple((int(ax) + rank) % rank for ax in axes)
-
-
-def _sum_transpose_rule(
-    ct: jax.Array | ad.Zero,
-    x: Any,
-    *,
-    axes: tuple[int, ...] | None = None,
-    axes_is_tuple: bool = False,
-    dtype: np.dtype[Any] | type | None = None,
-    keepdims: bool = False,
-    promote_integers: bool = True,
-) -> tuple[jax.Array | ad.Zero | None,]:
-    del axes_is_tuple, dtype, promote_integers
-    if not isinstance(x, ad.UndefinedPrimal):
-        return (None,)
-    if isinstance(ct, ad.Zero):
-        return (ad.Zero(x.aval),)
-
-    rank = len(x.aval.shape)
-    axes_norm = _normalize_axes_for_rank(axes, rank)
-    ct_val = ct
-    if not keepdims:
-        ct_val = jax.lax.expand_dims(ct_val, axes_norm)
-    tangent = jax.lax.broadcast_in_dim(
-        ct_val,
-        shape=x.aval.shape,
-        broadcast_dimensions=tuple(range(rank)),
-    )
-    input_dtype = getattr(x.aval, "dtype", None)
-    if input_dtype is not None and getattr(tangent, "dtype", None) != input_dtype:
-        tangent = jax.lax.convert_element_type(tangent, input_dtype)
-    return (tangent,)
-
-
-ad.primitive_transposes[JnpSumPlugin._PRIM] = _sum_transpose_rule

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import functools
 from typing import Any
 
 from flax import nnx
@@ -154,6 +155,15 @@ def test_modules_may_use_nnx_transforms(kind: Callable[..., Any], use: str) -> N
     np.testing.assert_allclose(_run(exported, x), np.asarray(fn(x)), atol=1e-6)
 
 
+@pytest.mark.parametrize("kind", [_Jit, _Functions, onnx_function(_Remat)])
+def test_an_export_leaks_no_traced_values(kind: Callable[..., Any]) -> None:
+    dropout = nnx.Dropout(0.5, rngs=nnx.Rngs(1))
+    model = nnx.Sequential(dropout, kind(rngs=nnx.Rngs(0)))
+    model.eval()
+    with jax.checking_leaks():
+        to_onnx(model, [(2, 3)])
+
+
 class _TrainingNorm(nnx.Module):
     def __init__(self, rngs: nnx.Rngs) -> None:
         self.norm = nnx.BatchNorm(3, rngs=rngs)
@@ -263,14 +273,28 @@ def test_state_may_come_from_an_input_and_return_as_an_output() -> None:
     np.testing.assert_allclose(result, updated * 2)
 
 
-def test_a_module_that_the_function_hides_is_explained() -> None:
+def test_a_module_in_a_python_object_keeps_its_state() -> None:
     model = _Jit(nnx.Rngs(0))
 
     class Holder:
-        __slots__ = ("model",)
+        __slots__ = ("_model",)
+
+        def predict(self, x: jax.Array) -> jax.Array:
+            return self._model(x)  # type: ignore[attr-defined, no-any-return]
 
     holder = Holder()
-    holder.model = model  # type: ignore[attr-defined]
+    holder._model = model  # type: ignore[attr-defined]
+    x = np.random.default_rng(0).normal(size=(2, 3)).astype(np.float32)
+    exported = to_onnx(holder.predict, [(2, 3)])
+    np.testing.assert_allclose(_run(exported, x), np.asarray(model(x)), rtol=1e-6)
+
+
+def test_a_module_that_the_function_hides_is_explained() -> None:
+    @functools.cache
+    def cached_model() -> _Jit:
+        return _Jit(nnx.Rngs(0))
+
+    cached_model()
     with pytest.raises(UnfaithfulExportError, match="does not own") as caught:
-        to_onnx(lambda x: holder.model(x), [(2, 3)])  # type: ignore[attr-defined]
+        to_onnx(lambda x: cached_model()(x), [(2, 3)])
     assert any("nnx.clone" in choice for choice in caught.value.choices)

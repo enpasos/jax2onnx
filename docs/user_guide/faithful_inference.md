@@ -139,11 +139,16 @@ the JAX key.
 
 ## Calls into Python
 
-An ONNX model cannot call back into Python. `jax.pure_callback` and
-`jax.experimental.io_callback` therefore stop the export, and so do
-`jax.debug.print` and `jax.debug.callback`, whose output would be missing.
-Remove a debugging call before the export; compute the result of the others with
-JAX operations, or export the parts before and after the call as separate models.
+An ONNX model cannot call back into Python:
+
+- `jax.debug.print` and `jax.debug.callback` are left out, with a warning. The
+  results do not depend on them.
+- `jax.pure_callback` and `jax.experimental.io_callback` stop the export. Compute
+  the result with JAX operations, or export the parts before and after the call as
+  separate models.
+- `eqx.error_if` uses such a call to raise its error. To export the model without
+  these checks, set the environment variable `EQX_ON_ERROR=off` before you import
+  Equinox.
 
 ## Values for which runtimes differ
 
@@ -155,10 +160,12 @@ follows:
 | --- | --- | --- |
 | NaN in `max`, `min`, `argmax`, `argmin` or max pooling | The result is NaN, or the position of the NaN | A NaN that is not the first value can be ignored |
 | A float outside the range of `int32`, `uint32` or `int64`, or NaN, in `astype` | Saturates; NaN gives 0 | Another integer, which depends on the CPU |
-| `x[i]` with an index outside the array that is only known at run time | Uses the nearest valid index | The run fails; `jnp.take(x, i, mode="clip")` exports the JAX behavior |
-| `jnp.take(x, i, axis=0)` or an embedding layer with an index outside the array that is only known at run time | Gives NaN, or the smallest integer | The run fails; `mode="fill"` exports the JAX behavior |
+| An embedding layer, or `jnp.take` with an input of the model as positions, for a [position outside of the array](known_limitations.md#positions-outside-of-an-array) | Gives NaN, or the smallest integer | The run fails; `jnp.take(x, i, axis=0, mode="fill")` exports the JAX behavior |
 | A float32 number below `1.2e-38`, or a float64 number below `2.2e-308`, as input or result | Counts as 0 | Keeps its value |
 | `jax.nn.sigmoid(x)` in float32 for `x` below about -10 | Accurate to 7 digits | Has an absolute error near 6e-8 and is 0 from -18 on, so its logarithm is `-inf`. `jax.nn.log_sigmoid` is accurate |
+| A float32 sum or mean over more than about 100,000 numbers | Adds them in groups, so the relative error stays near 1e-7 | Adds them one after the other. The relative error can reach 1e-4 for 100,000 numbers and 1 % for ten million. It stays small if each axis is summed on its own |
+| `0.0` and `-0.0` in `max`, `min`, `where`, `sign`, `relu`, `cumsum` and similar functions | The sign of the zero follows IEEE 754 | The zero can have the other sign, which matters for `1 / x` or `jnp.arctan2` |
+| `0.0` and `-0.0` in `lax.top_k` | `-0.0` comes after `0.0` | Both count as equal |
 
 Results of floating-point arithmetic can also differ by rounding; see
 [Numerical Differences](known_limitations.md#numerical-differences).

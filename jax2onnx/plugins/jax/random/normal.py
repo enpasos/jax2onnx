@@ -7,7 +7,6 @@ from typing import Any, Callable, ClassVar, Final
 import jax
 import jax.numpy as jnp
 import numpy as np
-import onnx_ir as ir
 from jax.typing import DTypeLike
 from numpy.typing import ArrayLike
 
@@ -21,7 +20,9 @@ from jax2onnx._compat.jax import (
     Primitive,
     ShapedArray,
 )
+from jax2onnx.plugins.jax.random._onnx_random import draw
 from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
+from jax2onnx.plugins.jax.random._threefry import normalized_shape
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -61,7 +62,7 @@ _RANDOM_NORMAL_PRIM.multiple_results = False
             "run_only_f32_variant": True,
             "skip_numeric_validation": True,
             "post_check_onnx_graph": EG(
-                ["RandomNormal:2x3 -> RandomNormalLike:2x3"],
+                ["RandomNormal:2x3"],
                 no_unused_inputs=True,
             ),
         },
@@ -83,7 +84,7 @@ _RANDOM_NORMAL_PRIM.multiple_results = False
     ],
 )
 class RandomNormalPlugin(PrimitiveLeafPlugin):
-    """Lower ``jax.random.normal`` to ONNX ``RandomNormalLike``."""
+    """Lower ``jax.random.normal`` to ONNX ``RandomNormal``."""
 
     _PRIM: ClassVar[Primitive] = _RANDOM_NORMAL_PRIM
     _ABSTRACT_EVAL_BOUND: ClassVar[bool] = False
@@ -92,63 +93,17 @@ class RandomNormalPlugin(PrimitiveLeafPlugin):
     def abstract_eval(
         key: AbstractValue,
         *,
-        shape: tuple[int, ...] = (),
+        shape: tuple[Any, ...] = (),
         dtype: np.dtype = np.dtype(np.float32),
     ) -> ShapedArray:
         del key
-        out_shape = tuple(int(dim) for dim in shape)
-        return ShapedArray(out_shape, np.dtype(dtype))
+        return ShapedArray(shape, np.dtype(dtype))
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
-        (key_var,) = eqn.invars
         (out_var,) = eqn.outvars
-
-        shape_param = tuple(int(dim) for dim in eqn.params.get("shape", ()))
-        out_dtype: np.dtype[Any] = np.dtype(out_var.aval.dtype)
-        dtype_enum = numpy_dtype_to_ir(out_dtype)
-
-        # Materialize key so RNG plumbing remains explicit in the graph build.
-        ctx.get_value_for_var(key_var, name_hint=ctx.fresh_name("random_normal_key"))
-        out_spec = ctx.get_value_for_var(
-            out_var, name_hint=ctx.fresh_name("random_normal_out")
-        )
-
-        desired_name = getattr(out_spec, "name", None) or ctx.fresh_name(
-            "random_normal_out"
-        )
-        producer = getattr(out_spec, "producer", None)
-        if callable(producer) and producer() is not None:
-            desired_name = ctx.fresh_name("random_normal_out")
-
-        template = ctx.builder.RandomNormal(
-            _outputs=[ctx.fresh_name("random_normal_template")],
-            dtype=int(dtype_enum.value),
-            shape=shape_param,
-            seed=0.0,
-        )
-        template.type = ir.TensorType(dtype_enum)
-        if getattr(out_spec, "shape", None) is not None:
-            template.shape = out_spec.shape
-        else:
-            template.shape = ir.Shape(shape_param)
-
-        result = ctx.builder.RandomNormalLike(
-            template,
-            _outputs=[desired_name],
-            dtype=int(dtype_enum.value),
-            mean=0.0,
-            scale=1.0,
-            seed=0.0,
-        )
-        if getattr(out_spec, "type", None) is not None:
-            result.type = out_spec.type
-        else:
-            result.type = template.type
-        if getattr(out_spec, "shape", None) is not None:
-            result.shape = out_spec.shape
-        else:
-            result.shape = template.shape
-        ctx.bind_value_for_var(out_var, result)
+        shape = normalized_shape(out_var.aval.shape)
+        dtype = numpy_dtype_to_ir(np.dtype(out_var.aval.dtype))
+        ctx.bind_value_for_var(out_var, draw(ctx, "RandomNormal", shape, dtype))
 
     @classmethod
     def ensure_abstract_eval_bound(cls) -> None:
@@ -172,14 +127,14 @@ class RandomNormalPlugin(PrimitiveLeafPlugin):
 
             def _patched(
                 key: ArrayLike,
-                shape: tuple[int, ...] | list[int] = (),
-                dtype: DTypeLike = jnp.float32,
+                shape: tuple[Any, ...] | list[Any] = (),
+                dtype: DTypeLike | None = None,
             ) -> ArrayLike:
-                shape_tuple = tuple(int(dim) for dim in shape)
+                requested = jnp.result_type(float if dtype is None else dtype)
+                if not jnp.issubdtype(requested, np.floating):
+                    raise NotImplementedError("JAX draws complex numbers in two parts")
                 return cls._PRIM.bind(
-                    key,
-                    shape=shape_tuple,
-                    dtype=np.dtype(dtype),
+                    key, shape=normalized_shape(shape), dtype=requested
                 )
 
             return _patched

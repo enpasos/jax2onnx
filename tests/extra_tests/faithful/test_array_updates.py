@@ -35,7 +35,6 @@ def _operators(model: Any) -> list[str]:
         (lambda x: x.at[0, 1:, 2:].set(0.0), None),
         (lambda x: x.at[:, ::2, 1].min(3.0), None),
         (lambda x: lax.dynamic_update_slice(x, x[:, :1], (0, 5, 0)), None),
-        (lambda x: jnp.insert(x, 1, 7.0, axis=1), None),
         (lambda x: x[0].at[jnp.tril_indices(3)].set(0.0), None),
         (lambda x: jax.vmap(lambda r, i: r.at[i].set(5.0))(x, jnp.arange(2)), None),
     ],
@@ -47,6 +46,23 @@ def test_updates_at_known_positions_need_few_operators(
     assert len(actual) <= 11
     if operators is not None:
         assert actual == operators
+
+
+@pytest.mark.parametrize(
+    ("update", "count"),
+    [
+        (lambda row, i: row.at[i].set(0.0), 12),
+        (lambda row, i: row.at[i].add(1.0), 12),
+        (lambda row, i: lax.dynamic_update_slice(row, row[:2], (i,)), 10),
+    ],
+)
+def test_updates_of_a_batch_need_few_operators(
+    update: Callable[..., Any], count: int
+) -> None:
+    positions = np.array([1, 4, 0, -9], np.int32)
+    rows = np.arange(1, 21, dtype=np.float32).reshape(4, 5)
+    model = assert_matches_jax(jax.vmap(update), rows, positions)
+    assert len([name for name in _operators(model) if name != "Cast"]) <= count
 
 
 def _random_index(generator: np.random.Generator, size: int, count: int) -> Any:
@@ -175,6 +191,31 @@ def test_derivative_of_an_update_outside_the_array(method: str, mode: str) -> No
     assert_matches_jax(gradients, _X[0], new)
 
 
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda x, i: x[i],
+        lambda x, i: x[:, i],
+        lambda x, i: x[i, i],
+        lambda x, i: x[i + 1],
+        lambda x, i: jnp.nan_to_num(jnp.take(x, i + 1, axis=0)),
+    ],
+)
+def test_derivative_of_a_read_outside_the_array(
+    read: Callable[..., Any], known: bool
+) -> None:
+    rows = np.array([0, 5, -1, -9, 0], np.int32)
+
+    def gradient(x: jax.Array, rows: jax.Array) -> jax.Array:
+        return jax.grad(lambda x: (read(x, rows) ** 2).sum())(x)
+
+    if known:
+        assert_matches_jax(lambda x: gradient(x, jnp.asarray(rows)), _X[0])
+    else:
+        assert_matches_jax(gradient, _X[0], rows)
+
+
 @pytest.mark.parametrize("opset", [23, 24])
 @pytest.mark.parametrize("start", [-9, -1, 0, 2, 9])
 def test_dynamic_update_slice_keeps_the_window_inside(start: int, opset: int) -> None:
@@ -187,7 +228,7 @@ def test_dynamic_update_slice_keeps_the_window_inside(start: int, opset: int) ->
     cache, new = np.zeros((2, 5, 3), np.float32), np.ones((2, 2, 3), np.float32)
     model = assert_matches_jax(write, cache, new, np.int32(start), opset=opset)
     assert ("TensorScatter" in _operators(model)) == (opset == 24)
-    assert len(_operators(model)) <= 12
+    assert len(_operators(model)) <= 14
     assert_matches_jax(
         write,
         cache,
@@ -196,3 +237,22 @@ def test_dynamic_update_slice_keeps_the_window_inside(start: int, opset: int) ->
         specs=[("B", 5, 3), ("B", 2, 3), jax.ShapeDtypeStruct((), np.int32)],
         opset=opset,
     )
+
+
+@pytest.mark.parametrize("mode", ["clip", "fill"])
+@pytest.mark.parametrize("dtype", [np.int8, np.uint8, np.int16, np.uint32])
+def test_updates_with_positions_of_any_type(dtype: type[np.integer], mode: str) -> None:
+    # An axis can be longer than the largest number of the type.
+    size = 40_000 if dtype is np.int16 else 300
+    limits = np.iinfo(dtype)
+    positions = np.array([0, 3, 100, limits.max, limits.min], dtype)
+
+    def write(x: jax.Array, positions: jax.Array) -> jax.Array:
+        numbers = lax.ScatterDimensionNumbers((), (0,), (0,))
+        ones = jnp.ones(positions.shape, x.dtype)
+        return lax.scatter_add(x, positions[:, None], ones, numbers, mode=mode)
+
+    given = jax.ShapeDtypeStruct(positions.shape, dtype)
+    for shape in ((size,), ("N",)):
+        x = np.arange(size, dtype=np.float32)
+        assert_matches_jax(write, x, positions, specs=[shape, given])

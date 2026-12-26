@@ -61,13 +61,16 @@ def given_output_names(result: Any, given: Sequence[str]) -> list[str]:
     return unique_names(_joined(given[path[0].idx], path[1:]) for path in paths)
 
 
-def _separate_outputs(graph: ir.Graph) -> None:
-    """Give every output a value of its own, so that it can have its own name."""
+def _separate_outputs(graph: ir.Graph, returned: Sequence[bool]) -> None:
+    """Give every output a value of its own, so that it can have its own name.
+
+    ``returned`` marks each input that is an output under its own name.
+    """
     seen: set[ir.Value] = set(graph.inputs)
     names = {node.name for node in graph}
     count = 0
     for index, value in enumerate(list(graph.outputs)):
-        if value not in seen:
+        if value not in seen or returned[index]:
             seen.add(value)
             continue
         while (name := f"Identity_{count}") in names:
@@ -104,16 +107,20 @@ def name_interface(
         names.update(zip(graph.inputs, input_names))
         if len(set(names.values())) != len(names):
             raise ValueError("Custom input/output names must be globally unique.")
-    if outputs_given:
-        shared = sorted(set(names.values()) & set(output_names))
-        if shared:
-            raise ValueError(
-                f"output_names collide with the names of inputs: {', '.join(shared)}."
-            )
-    else:
+    if not outputs_given:
         output_names = unique_names([*names.values(), *output_names])[len(names) :]
+    returned = [
+        names.get(value) == name
+        for value, name in zip(graph.outputs, output_names, strict=True)
+    ]
+    shared = {name for name, own in zip(output_names, returned) if not own}
+    shared &= set(names.values())
+    if shared:
+        raise ValueError(
+            f"output_names collide with the names of inputs: {', '.join(sorted(shared))}."
+        )
 
-    _separate_outputs(graph)
+    _separate_outputs(graph, returned)
     names.update(zip(graph.outputs, output_names, strict=True))
 
     interface = set(names.values())

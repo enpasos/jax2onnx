@@ -381,7 +381,7 @@ from jax2onnx.plugins.plugin_system import (
                 np.array([1.0, 2.0, 4.0], dtype=np.float32),
             ],
             "post_check_onnx_graph": EG(
-                ["Max -> Min -> ScatterND:5"],
+                ["Clip:3 -> Reshape:3x1 -> ScatterND:5"],
                 no_unused_inputs=True,
             ),
         },

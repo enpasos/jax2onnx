@@ -261,7 +261,7 @@ def _conditional_function_call(
     )
 
 
-def test_function_in_cond_keeps_definition_and_graph_local_inputs() -> None:
+def test_function_in_cond_keeps_definition_and_inputs() -> None:
     model = to_onnx(
         _conditional_function_call,
         [
@@ -280,7 +280,11 @@ def test_function_in_cond_keeps_definition_and_graph_local_inputs() -> None:
 
     assert call.domain == function.domain
     assert len(call.inputs) == len(function.inputs) == 2
-    assert all(value is not None and value.graph is branch for value in call.inputs)
+    # A branch reads the values of the surrounding graph directly.
+    assert all(
+        value is not None and value.graph in (branch, if_node.graph)
+        for value in call.inputs
+    )
     assert all(value.graph is function.graph for value in function.inputs)
     for node in function.graph:
         assert all(
@@ -365,7 +369,11 @@ def test_function_in_cond_captures_external_bool_parameter(
     assert not branch.inputs
     call = next(node for node in branch if node.op_type == function.name)
     assert len(call.inputs) == 2
-    assert all(value is not None and value.graph is branch for value in call.inputs)
+    # A branch reads the values of the surrounding graph directly.
+    assert all(
+        value is not None and value.graph in (branch, if_node.graph)
+        for value in call.inputs
+    )
     for node in function.graph:
         assert all(
             value is None or value.graph is function.graph for value in node.inputs

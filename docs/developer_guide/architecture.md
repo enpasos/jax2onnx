@@ -214,8 +214,8 @@ After graph outputs are bound, `IRBuilder.to_ir_model(...)` creates the
 - replaces types and float64 patterns that ONNX Runtime cannot run, with
   `use_supported_types` and `avoid_unsupported_fusions`, and INT64 extrema
   that older versions compute wrongly, with `compare_int64_exactly`;
-- gives each output of an `If` branch its own value with
-  `separate_branch_outputs`;
+- gives each output of an `If` branch or a function its own value with
+  `separate_outputs`;
 - normalizes value shapes so symbolic dimensions are represented as
   `ir.SymbolicDim` objects where needed.
 

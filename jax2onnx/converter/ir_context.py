@@ -16,26 +16,31 @@ from typing import (
     Literal,
 )
 from typing import overload
-from collections.abc import MutableSequence
+from collections.abc import Mapping, MutableSequence
 from contextlib import contextmanager
 import os
+import jax
 import numpy as np
 import onnx_ir as ir
 from jax2onnx.ir_utils import (
     ir_shape_from_dims,
     maybe_numpy_dtype,
     numpy_dtype_to_ir,
+    same_payload,
     tensor_attr,
 )
 from .ir_builder import IRBuilder
 from .index_calculations import (
     MAX_INDEX_ENTRIES,
+    Steps,
     calculate,
     calculate_sizes,
+    calculate_steps,
     is_index_calculation,
+    steps_of_constant,
 )
 from .lower_dimexpr import LowerDimExpr
-from .name_scopes import NameScope
+from .name_scopes import NameScope, without_collection
 from .source_names import SourceNames
 from .state_inputs import StateInputs
 from .typing_support import ConverterContext, SymbolicDimOrigin
@@ -238,7 +243,9 @@ class IRContext:
         self._source_names: SourceNames | None = None
         # Path of the module that a function body belongs to; names are relative.
         self._module_path: str = ""
-        self._captured_values: dict[str, ir.Value] = {}
+        # The scope that this module enters itself. Only Flax Linen modules do that.
+        self._own_scope: str | None = None
+        self._captured_values: dict[str, list[ir.Value]] = {}
         self._captured_paths: dict[ir.Value, str] = {}
         self._named_values: set[ir.Value] = set()
         self._function_mode: bool = False
@@ -262,6 +269,7 @@ class IRContext:
         self._constants: dict[ir.Value, np.ndarray] = {}
         # Integers that are calculated from the sizes of symbolic axes.
         self._sizes: dict[ir.Value, tuple[Any, ...]] = {}
+        self._steps: dict[ir.Value, tuple[Steps, ...]] = {}
         self._current_eqn: JaxprEqn | None = None
         self._primitive_call_records: list[RecordedPrimitiveCallLog] = []
         self._lowering_record_depth: int = 0
@@ -298,22 +306,55 @@ class IRContext:
     def known_integers(self, var: Any) -> tuple[Any, ...] | None:
         """The entries of ``var``: numbers, or expressions of symbolic sizes.
 
-        The result is None if they depend on more than the sizes of the inputs.
+        ``var`` can also be a value of the graph. The result is None if the entries
+        depend on more than the sizes of the inputs.
         """
+        if isinstance(var, ir.Value):
+            return self._sizes.get(var)
         constant = self.try_evaluate_const(var)
         if constant is None:
             value = self.lookup_value_for_var(var)
             return None if value is None else self._sizes.get(value)
-        if constant.dtype.kind not in "iu" or constant.size > MAX_INDEX_ENTRIES:
+        if constant.dtype.kind not in "biu" or constant.size > MAX_INDEX_ENTRIES:
             return None
         return tuple(constant.reshape(-1).tolist())
+
+    def known_steps(self, var: Any) -> tuple[Steps, ...] | None:
+        """How the entries of ``var`` grow, if they do so evenly along an axis.
+
+        The result has one entry for the whole array, or one for each entry of its last
+        axis. ``var`` can also be a value of the graph.
+        """
+        if isinstance(var, _LITERAL_TYPES):
+            return None
+        value = var if isinstance(var, ir.Value) else self.lookup_value_for_var(var)
+        if value is None:
+            return None
+        constant = self._constants.get(value)
+        return (
+            self._steps.get(value) if constant is None else steps_of_constant(constant)
+        )
 
     def _note_size_calculation(self, eqn: JaxprEqn) -> None:
         """Remember a result that depends only on the sizes of symbolic axes."""
         sizes = calculate_sizes(eqn, self.known_integers)
-        value = None if sizes is None else self.lookup_value_for_var(eqn.outvars[0])
-        if sizes is not None and value is not None:
+        steps = (
+            calculate_steps(eqn, self.known_steps, self.known_integers)
+            if sizes is None
+            else None
+        )
+        if sizes is None and steps is None:
+            return
+        value, result = self.lookup_value_for_var(eqn.outvars[0]), eqn.outvars[0].aval
+        if value is None:
+            return
+        if sizes is not None and all(isinstance(size, int) for size in sizes):
+            array = np.asarray(sizes, np.int64).astype(result.dtype)
+            self._constants[value] = array.reshape(result.shape)
+        elif sizes is not None:
             self._sizes[value] = sizes
+        elif steps is not None:
+            self._steps[value] = steps
 
     @property
     def opset(self) -> int:
@@ -375,6 +416,7 @@ class IRContext:
 
         if scope == "control_flow":
             child._module_path = self._module_path
+            child._own_scope = self._own_scope
             # Local function definitions still belong to the enclosing model.
             child._ir_functions = self._ir_functions
             child._sym_origin = dict(self._sym_origin)
@@ -404,6 +446,8 @@ class IRContext:
         ]
         previous = self._name_scope
         scopes = (*named_scopes(eqn), *called_function(eqn))
+        if scopes and scopes[0] == self._own_scope:
+            scopes = scopes[1:]
         self._set_name_scope(previous.enter(scopes, paths))
         try:
             yield
@@ -617,27 +661,40 @@ class IRContext:
             if self._state_inputs is not None:
                 self._state_inputs.reject_captured(array)
             payload = np.asarray(array)
-            path = self._source_path(array)
+            # JAX 0.8 captures a NumPy array in an object of its own.
+            path = self._source_path(array if isinstance(array, jax.Array) else payload)
             if path is None:
                 self.bind_const_for_var(var, payload)
                 continue
-            known = self._captured_values.get(path)
-            if known is not None and known.dtype == numpy_dtype_to_ir(payload.dtype):
-                self.bind_value_for_var(var, known)
+            # Different arrays can have the same path, for example global variables
+            # of two files.
+            stored = self._captured_values.setdefault(path, [])
+            known = [value for value in stored if self._holds(value, payload)]
+            if known:
+                self.bind_value_for_var(var, known[0])
                 continue
             value = self.bind_const_for_var(
                 var, payload, name=self.builder.reserve_name(path)
             )
-            self._captured_values[path] = value
+            stored.append(value)
             self._captured_paths[value] = path
 
-    def captured_indices(self, indices: np.ndarray) -> ir.Value | None:
-        """The named array of the exported callable that holds ``indices``, if any."""
+    def _holds(self, value: ir.Value, payload: np.ndarray) -> bool:
+        array = self._constants.get(value)
+        return array is not None and same_payload(array, payload)
+
+    def captured_indices(
+        self, indices: np.ndarray, types: tuple[type[np.integer[Any]], ...]
+    ) -> ir.Value | None:
+        """The named array of the exported callable that holds ``indices``, if any.
+
+        ``types`` are the types that the operator accepts.
+        """
         for value in self._captured_paths:
             array = self._constants.get(value)
             if (
                 array is not None
-                and array.dtype in (np.int32, np.int64)
+                and array.dtype in types
                 and array.shape == indices.shape
                 and np.array_equal(array, indices)
             ):
@@ -687,27 +744,30 @@ class IRContext:
         if path is not None:
             self._captured_paths[value] = path
 
-    def enter_module(self, module: object) -> None:
-        """Name the arrays of this function body relative to ``module``."""
-        if self._source_names is not None:
-            self._module_path = self._source_names.path(module) or self._module_path
+    def enter_module(self, path: str | None, own_scope: str | None) -> None:
+        """Name the parts of this function body relative to the module at ``path``.
 
-    def module_name(self, module: object) -> str | None:
-        """Unique name for a call of ``module`` in this graph, if its path is known."""
-        path = self._source_path(module)
+        A Flax Linen module enters its ``own_scope``, which adds nothing here.
+        """
+        self._module_path = path or self._module_path
+        self._own_scope = own_scope
+
+    def call_name(self, path: str | None, function: str) -> str:
+        """Unique name for a call of the module or function at ``path``."""
         if path is None:
-            return None
-        # Calls run in a scope with the name of the module.
-        return self.builder.reserve_name(self._name_scope.prefix or path)
+            return self.fresh_name(function)
+        scope = self._name_scope.call(self._relative_path(path))
+        return self.builder.reserve_name(scope.prefix)
 
     def _source_path(self, value: object) -> str | None:
-        """Path of an array or module, relative to the module of this function."""
-        if self._source_names is None:
-            return None
-        path = self._source_names.path(value)
-        if path is not None and self._module_path:
-            path = path.removeprefix(f"{self._module_path}.")
-        return path
+        """Path of an array, relative to the module of this function."""
+        path = None if self._source_names is None else self._source_names.path(value)
+        return None if path is None else self._relative_path(path)
+
+    def _relative_path(self, path: str) -> str:
+        if self._own_scope is not None:
+            path = without_collection(path)
+        return path.removeprefix(f"{self._module_path}.") if self._module_path else path
 
     # Bind an existing IR Value to a JAX var (no new Value created).
     # Used by FunctionPlugin to tie function-scope inputs to inner jaxpr invars.
@@ -798,6 +858,10 @@ class IRContext:
         if dim in self._sym_origin:
             return self._sym_origin[dim]
         return self._sym_origin_str.get(str(dim))
+
+    def symbolic_dim_origins(self) -> Mapping[str, SymbolicDimOrigin]:
+        """All sizes that an axis of a value has, such as ``B`` or ``4*H``."""
+        return self._sym_origin_str
 
     def _bind_literal_value_for_var(
         self,

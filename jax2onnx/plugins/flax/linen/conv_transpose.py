@@ -50,12 +50,6 @@ def _maybe_broadcast(x: int | Sequence[int] | None, rank: int) -> tuple[int, ...
     return tuple(int(v) for v in x)
 
 
-def _flatten_padding(pads: Sequence[Sequence[int]]) -> list[int]:
-    befores = [int(before) for before, _ in pads]
-    afters = [int(after) for _, after in pads]
-    return befores + afters
-
-
 def _normalize_padding(
     padding: str | Sequence[Sequence[int]],
     kernel_spatial: Sequence[int],
@@ -74,6 +68,24 @@ def _normalize_padding(
             pairs.append(_conv_transpose_padding(k_eff, s, padding))
         return tuple(pairs)
     return tuple((int(lo), int(hi)) for lo, hi in padding)
+
+
+def _onnx_pads(
+    padding: str | Sequence[Sequence[int]],
+    kernel_spatial: Sequence[int],
+    strides: Sequence[int],
+    dilations: Sequence[int],
+) -> list[int]:
+    """What ONNX removes from the full output, where JAX pads the dilated input.
+
+    A negative number means that JAX pads beyond the reach of the kernel.
+    """
+    pairs = _normalize_padding(padding, kernel_spatial, strides, dilations)
+    reach = [(int(k) - 1) * int(d) for k, d in zip(kernel_spatial, dilations)]
+    return [
+        *(size - low for size, (low, _) in zip(reach, pairs)),
+        *(size - high for size, (_, high) in zip(reach, pairs)),
+    ]
 
 
 def _transpose_value(
@@ -261,19 +273,7 @@ class ConvTransposePlugin(PrimitiveLeafPlugin):
         strides = _maybe_broadcast(strides, spatial_dims)
         kernel_dilation = _maybe_broadcast(kernel_dilation, spatial_dims)
         kernel_spatial = tuple(int(k) for k in k_shape[:spatial_dims])
-        padding_pairs = _normalize_padding(
-            padding, kernel_spatial, strides, kernel_dilation
-        )
-        pads_jax = [int(v) for v in _flatten_padding(padding_pairs)]
-        pads_jax_starts = pads_jax[:spatial_dims]
-        pads_jax_ends = pads_jax[spatial_dims:]
-        kernel_effective = [
-            (k - 1) * d + 1 for k, d in zip(kernel_spatial, kernel_dilation)
-        ]
-        pads_onnx_starts = [
-            k - 1 - p for k, p in zip(kernel_effective, pads_jax_starts)
-        ]
-        pads_onnx_ends = [k - 1 - p for k, p in zip(kernel_effective, pads_jax_ends)]
+        pads = _onnx_pads(padding, kernel_spatial, strides, kernel_dilation)
 
         x_val = ctx.get_value_for_var(x_var, name_hint=ctx.fresh_name("conv_x"))
         k_val = ctx.get_value_for_var(k_var, name_hint=ctx.fresh_name("conv_kernel"))
@@ -320,7 +320,7 @@ class ConvTransposePlugin(PrimitiveLeafPlugin):
 
         conv_kwargs = {
             "strides": list(strides),
-            "pads": pads_onnx_starts + pads_onnx_ends,
+            "pads": pads,
         }
         if any(d != 1 for d in kernel_dilation):
             conv_kwargs["dilations"] = list(kernel_dilation)
@@ -387,6 +387,12 @@ class ConvTransposePlugin(PrimitiveLeafPlugin):
             if padding_lax == "CIRCULAR":
                 raise NotImplementedError(
                     "linen.ConvTranspose with CIRCULAR padding is not supported yet."
+                )
+            if not isinstance(padding_lax, str):
+                padding_lax = tuple((int(low), int(high)) for low, high in padding_lax)
+            if min(_onnx_pads(padding_lax, kernel_size, strides, kernel_dilation)) < 0:
+                raise NotImplementedError(
+                    "The operator cannot pad beyond the reach of the kernel."
                 )
 
             scope = getattr(self, "scope", None)

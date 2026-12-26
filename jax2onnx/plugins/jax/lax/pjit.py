@@ -7,8 +7,7 @@ from typing import Any, Iterable, Tuple, cast
 from functools import partial
 import numpy as np
 import jax
-from jax.experimental import mesh_utils, pjit
-from jax.sharding import Mesh, PartitionSpec as P
+from jax.sharding import Mesh, NamedSharding, PartitionSpec
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
@@ -30,31 +29,29 @@ def _extract_closed_jaxpr(params: dict[str, Any]) -> Tuple[Any, Iterable[Any]]:
     return closed, consts
 
 
-def _single_device_mesh() -> Mesh:
-    devices = mesh_utils.create_device_mesh((jax.device_count(),))
-    return Mesh(devices, ("d",))
+def _replicated() -> NamedSharding:
+    mesh = Mesh(jax.devices(), ("d",))
+    return NamedSharding(mesh, PartitionSpec())
 
 
 def _pjit_inline_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    mesh = _single_device_mesh()
+    sharding = _replicated()
 
-    @partial(pjit.pjit, in_shardings=(P(), P()), out_shardings=P())
+    @partial(jax.jit, in_shardings=sharding, out_shardings=sharding)
     def inner(x: np.ndarray, y: np.ndarray) -> np.ndarray:
         return cast(np.ndarray, x * y)
 
-    with mesh:
-        return cast(np.ndarray, inner(a, b))
+    return cast(np.ndarray, inner(a, b))
 
 
 def _pjit_inline_tuple(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    mesh = _single_device_mesh()
+    sharding = _replicated()
 
-    @partial(pjit.pjit, in_shardings=(P(), P()), out_shardings=(P(), P()))
+    @partial(jax.jit, in_shardings=sharding, out_shardings=sharding)
     def inner(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         return (cast(np.ndarray, x * y), cast(np.ndarray, x + y))
 
-    with mesh:
-        return cast(tuple[np.ndarray, np.ndarray], inner(a, b))
+    return cast(tuple[np.ndarray, np.ndarray], inner(a, b))
 
 
 @register_native_primitive(

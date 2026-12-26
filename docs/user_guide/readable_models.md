@@ -37,17 +37,22 @@ print([weight.name for weight in model.graph.initializer])
 | Weight | Path from the exported function to the array | `blocks.0.linear.kernel` |
 | Node | Module or scope, operator and a number | `blocks.0/linear/Gemm_0` |
 | Value between nodes | Module or scope, and the operation | `blocks.0/add_out_0` |
+| Call of an ONNX function | Path of the module, or scope and name of the function | `blocks.0`, `encoder/attend` |
+| Result of a call | Name of the call, and the output of the function | `blocks.0/out_0` |
 | Loop or branch body | The body, inside the scope of the loop | `scan_loop_0/Tanh_0` |
 | ONNX function | Name of the class or function | `Block` |
 | Input of a function | Name of the parameter, or path of the weight | `x`, `w` |
 | Input and output of the model | See [Compatibility](../about/compatibility.md#the-exported-model) | `in_0`, `out_0` |
+| Size of an axis | The name in your input shape, or the formula of JAX for a calculated size | `B`, `H*W` |
 
 The numbers count equal names within one scope. A name occurs only once in each
 graph, and a second export of the same program gives the same names.
 
 Paths follow attributes, list positions and dictionary keys. This works for Flax
-NNX, Flax Linen and Equinox modules, for dictionaries of weights, and for arrays
-that a function reads from its surroundings.
+NNX, Flax Linen and Equinox modules, for dictionaries of weights, for your own
+Python objects, and for arrays that a function reads from its surroundings. An
+array in a global variable or in a class attribute has the name of that variable,
+such as `MEAN`.
 
 ## Give your own names
 

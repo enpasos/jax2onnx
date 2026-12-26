@@ -39,7 +39,7 @@ register_example(
             "input_dtypes": [jnp.float32],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
-                ["Equal:3 -> Where:3 -> Identity:3"],
+                ["Equal:3 -> Where:3"],
                 no_unused_inputs=True,
             ),
         },
@@ -55,7 +55,7 @@ register_example(
             "input_dtypes": [jnp.float32],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
-                ["Equal -> Where:4 -> Identity:4"],
+                ["Equal -> Where:4"],
                 no_unused_inputs=True,
             ),
         },
@@ -71,7 +71,7 @@ register_example(
             "input_dtypes": [jnp.float32],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
-                ["Equal -> Where:2 -> Identity:2"],
+                ["Equal -> Where:2"],
                 no_unused_inputs=True,
             ),
         },
@@ -87,7 +87,7 @@ register_example(
             "input_dtypes": [jnp.float32],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
-                ["Equal -> Where:5 -> Identity:5"],
+                ["Equal -> Where:5"],
                 no_unused_inputs=True,
             ),
         },
@@ -103,7 +103,7 @@ register_example(
             "input_dtypes": [jnp.float32],
             "run_only_f32_variant": True,
             "post_check_onnx_graph": EG(
-                ["Equal -> Where:3 -> Identity:3"],
+                ["Equal -> Where:3"],
                 no_unused_inputs=True,
             ),
         },

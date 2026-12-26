@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
-
 from jax import lax
+import jax.numpy as jnp
 import numpy as np
-import onnx_ir as ir
 
+from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
+from jax2onnx.plugins.jax.lax._copies import copy_values
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -48,6 +47,11 @@ from jax2onnx.plugins.plugin_system import (
             ),
         },
         {
+            "testcase": "copy_complex",
+            "callable": lambda x: jnp.abs(jnp.array(lax.complex(x, 2 * x), copy=True)),
+            "input_shapes": [(2, 3)],
+        },
+        {
             "testcase": "copy_int64_scalar",
             "callable": lambda x: lax.copy_p.bind(x),
             "input_values": [np.array(10, dtype=np.int64)],
@@ -62,36 +66,7 @@ from jax2onnx.plugins.plugin_system import (
     ],
 )
 class CopyPlugin(PrimitiveLeafPlugin):
-    """Lower ``lax.copy_p`` to an ONNX Identity node in IR."""
+    """Lower ``lax.copy_p`` to an ``Identity`` node."""
 
-    @staticmethod
-    def abstract_eval(
-        operand_aval: Any, **unused_kwargs: Any
-    ) -> Any:  # pragma: no cover - JAX hook
-        return operand_aval
-
-    def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
-        if len(eqn.invars) != 1 or len(eqn.outvars) != 1:
-            raise ValueError("lax.copy_p expects exactly one input and one output")
-
-        in_var = eqn.invars[0]
-        out_var = eqn.outvars[0]
-
-        in_val = ctx.get_value_for_var(in_var, name_hint=ctx.fresh_name("copy_in"))
-        out_spec = ctx.get_value_for_var(out_var, name_hint=ctx.fresh_name("copy_out"))
-
-        desired_name = getattr(out_spec, "name", None) or ctx.fresh_name("Identity")
-        producer = getattr(out_spec, "producer", lambda: None)
-        if callable(producer) and producer() is not None:
-            desired_name = ctx.fresh_name("Identity")
-
-        result = cast(ir.Value, ctx.builder.Identity(in_val, _outputs=[desired_name]))
-
-        out_shape = tuple(getattr(out_var.aval, "shape", ()))
-        if getattr(out_spec, "type", None) is not None:
-            result.type = out_spec.type
-        else:
-            result.type = getattr(in_val, "type", None)
-        _stamp_type_and_shape(result, out_shape)
-        _ensure_value_metadata(ctx, result)
-        ctx.bind_value_for_var(out_var, result)
+    def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
+        copy_values(ctx, eqn, name="copy")

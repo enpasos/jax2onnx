@@ -378,3 +378,15 @@ def _prod_batch_rule(
 
 
 batching.primitive_batchers[JnpProdPlugin._PRIM] = _prod_batch_rule
+
+
+def _normalize_reduction_axes(
+    axes: tuple[int, ...] | None, rank: int
+) -> tuple[int, ...]:
+    if axes is None:
+        return tuple(range(rank))
+    if rank == 0:
+        return ()
+    normalized = tuple((int(ax) + rank) % rank for ax in axes)
+    # Keep a stable unique ordering for squeeze/reduction usage.
+    return tuple(sorted(dict.fromkeys(normalized)))

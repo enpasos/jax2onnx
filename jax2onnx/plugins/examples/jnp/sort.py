@@ -30,7 +30,7 @@ register_example(
             "post_check_onnx_graph": EG(
                 [
                     (
-                        "Slice:5 -> IsNaN:5 -> Where:5 -> TopK:5 -> GatherElements:5 -> Cast:5 -> TopK:5 -> GatherElements:5 -> GatherElements:5 -> Identity:5 -> Mul:5",
+                        "Slice:5 -> IsNaN:5 -> Where:5 -> TopK:5 -> GatherElements:5 -> Cast:5 -> TopK:5 -> GatherElements:5 -> GatherElements:5 -> Mul:5",
                         {
                             "counts": {
                                 "IsNaN": 2,

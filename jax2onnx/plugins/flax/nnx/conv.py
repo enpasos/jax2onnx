@@ -27,6 +27,7 @@ from jax2onnx.converter.typing_support import (
     LoweringContextProtocol,
 )
 from jax2onnx._compat.jax import JaxprEqn, Primitive, ShapedArray
+from jax2onnx.plugins._paddings import pad_spatial_axes
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax.nn._builder_utils import floating_like
 from jax2onnx.plugins.plugin_system import (
@@ -221,11 +222,6 @@ def _calc_out_spatial(
     return tuple(outs)
 
 
-def _all_ones(seq: Sequence[int]) -> bool:
-    """True if all elements are 1."""
-    return all(int(v) == 1 for v in seq)
-
-
 def _maybe_broadcast_conv_param(
     value: int | Sequence[int] | None, rank: int
 ) -> tuple[int, ...]:
@@ -234,31 +230,6 @@ def _maybe_broadcast_conv_param(
     if isinstance(value, int):
         return (int(value),) * rank
     return tuple(int(v) for v in value)
-
-
-def _same_upper_pads_static(
-    in_sp: Sequence[int],
-    k_sp: Sequence[int],
-    strides: Sequence[int],
-    dilations: Sequence[int],
-) -> tuple[list[int], list[int]]:
-    """
-    Compute SAME_UPPER padding:
-      k_eff = (k-1)*d + 1
-      out   = ceil(in/stride)
-      total = max(0, (out-1)*stride + k_eff - in)
-      beg   = total//2 ; end = total - beg
-    """
-    pads_beg, pads_end = [], []
-    for s_in, k, st, dil in zip(in_sp, k_sp, strides, dilations):
-        k_eff = (int(k) - 1) * int(dil) + 1
-        out_sz = int(math.ceil(int(s_in) / float(st)))
-        total = max(0, (out_sz - 1) * int(st) + k_eff - int(s_in))
-        beg = total // 2
-        end = total - beg
-        pads_beg.append(int(beg))
-        pads_end.append(int(end))
-    return pads_beg, pads_end
 
 
 def _require_builder(ctx: LoweringContextProtocol) -> IRBuilderProtocol:
@@ -1824,44 +1795,16 @@ class ConvPlugin(PrimitiveLeafPlugin):
         if groups and groups != 1:
             conv_attrs["group"] = int(groups)
 
-        if isinstance(padding_param, str):
-            pad_mode = padding_param.upper()
-            if pad_mode == "VALID":
-                # default pads=0; no attribute needed
-                pass
-            elif pad_mode == "SAME":
-                if _all_ones(dilations):
-                    # Legal to use auto_pad when dilation == 1
-                    conv_attrs["auto_pad"] = "SAME_UPPER"
-                else:
-                    # SAME_* with dilation != 1 is not allowed by some runtimes (ORT).
-                    # If spatial dims are concrete, compute explicit SAME_UPPER pads.
-                    part_in_sp = (
-                        x_shape[1 + extra : 1 + extra + conv_spatial]
-                        if need_flatten
-                        else x_shape[1 : 1 + conv_spatial]
-                    )
-                    if _is_concrete_shape(part_in_sp) and _is_concrete_shape(
-                        k_shape[:conv_spatial]
-                    ):
-                        beg, end = _same_upper_pads_static(
-                            [_static_dim_as_int(d) for d in part_in_sp],
-                            [_static_dim_as_int(k) for k in k_shape[:conv_spatial]],
-                            [int(s) for s in strides],
-                            [int(d) for d in dilations],
-                        )
-                        conv_attrs["pads"] = (*beg, *end)
-                    else:
-                        # No safe static pads available; fall back to VALID semantics.
-                        pass
-            else:
-                # Unknown string -> treat as VALID
-                pass
-        else:
-            # explicit pads: ((l,h), ... ) -> [l..., h...]
-            beg = [int(p[0]) for p in padding_param]
-            end = [int(p[1]) for p in padding_param]
-            conv_attrs["pads"] = (*beg, *end)
+        x_nchw, pads = pad_spatial_axes(
+            ctx,
+            x_nchw,
+            padding_param,
+            sizes=x_shape[1 + extra : 1 + extra + conv_spatial],
+            window=[_static_dim_as_int(size) for size in k_shape[:conv_spatial]],
+            strides=strides,
+            dilations=dilations,
+        )
+        conv_attrs.update(pads)
 
         # 3) Use Conv's bias input directly (no Add/Reshape, no CastLike)
         y = _conv(ctx, x_nchw, k_oih, b_val if use_bias else None, conv_attrs)

@@ -1245,7 +1245,7 @@ def _emit_separable_resize(
             "expected_output_shapes": [(8, 8, 3)],
             "post_check_onnx_graph": EG(
                 [
-                    "Transpose:3xHxW -> Reshape:1x3xHxW -> Resize:1x3x8x8 -> "
+                    "Transpose:3xHxW -> Unsqueeze:1x3xHxW -> Resize:1x3x8x8 -> "
                     "Reshape:3x8x8 -> Transpose:8x8x3"
                 ],
                 symbols={"H": None, "W": None},
@@ -1261,7 +1261,7 @@ def _emit_separable_resize(
             "post_check_onnx_graph": EG(
                 [
                     (
-                        "Transpose:3xHxW -> Reshape:1x3xHxW -> Resize:1x3x8x8 -> "
+                        "Transpose:3xHxW -> Unsqueeze:1x3xHxW -> Resize:1x3x8x8 -> "
                         "Reshape:3x8x8 -> Transpose:8x8x3",
                         {"attrs": {"Resize": {**_CUBIC_ATTRS, "antialias": 1}}},
                     )

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+import itertools
 from typing import Any
 
 import jax
@@ -12,11 +14,20 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._utils import normalize_builder_outputs
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
 )
+
+
+def _slices(x: jax.Array, *, sizes: Sequence[Any], axis: int) -> list[jax.Array]:
+    ends = itertools.accumulate(sizes)
+    return [
+        jax.lax.slice_in_dim(x, end - size, end, axis=axis)
+        for size, end in zip(sizes, ends)
+    ]
 
 
 @register_native_primitive(
@@ -76,6 +87,10 @@ class SplitPlugin(PrimitiveLeafPlugin):
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
         data_var = eqn.invars[0]
         out_vars = list(eqn.outvars)
+
+        if not all(isinstance(size, (int, np.integer)) for size in eqn.params["sizes"]):
+            lower_decomposition(ctx, eqn, _slices, **eqn.params)
+            return
 
         axis = int(eqn.params.get("axis", 0))
         sizes = tuple(int(s) for s in eqn.params.get("sizes", ()))

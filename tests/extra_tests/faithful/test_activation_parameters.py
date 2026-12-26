@@ -6,7 +6,9 @@ from __future__ import annotations
 
 from typing import Any
 
+import equinox as eqx
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 from flax import linen as nn
@@ -30,6 +32,14 @@ def test_learned_parameter(name: str, shape: tuple[int, ...]) -> None:
     x = rng.normal(size=(3, 4)).astype(np.float32)
     parameter = np.asarray(rng.uniform(0.1, 1, shape), np.float32)
     assert_matches_jax(lambda x, a: getattr(module, function)(x, a), x, parameter)
+
+
+@pytest.mark.parametrize("shape", [(4,), (3, 1), (2, 1, 4)], ids=str)
+def test_learned_slope_of_equinox(shape: tuple[int, ...]) -> None:
+    """The result has more axes than the input if the slope has more."""
+    rng = np.random.default_rng(0)
+    slope = jnp.asarray(rng.uniform(0.1, 1, shape), jnp.float32)
+    assert_matches_jax(eqx.nn.PReLU(slope), rng.normal(size=(3, 4)).astype(np.float32))
 
 
 @pytest.mark.parametrize("name", ["elu", "celu", "leaky_relu"])

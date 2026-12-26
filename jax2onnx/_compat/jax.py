@@ -4,10 +4,11 @@
 
 from __future__ import annotations
 
+import inspect
+import sys
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import partial
-import inspect
 from typing import TYPE_CHECKING, Any, Callable, ContextManager, cast
 
 import jax
@@ -38,8 +39,15 @@ except AttributeError:  # pragma: no cover - compatibility with older JAX versio
     DropVar = jax_core.DropVar
 
 
-def fresh_var_like(var: Any) -> Any:
+def fresh_var_like(
+    var: Any,
+    *,
+    dtype: np.dtype[Any] | None = None,
+    shape: tuple[Any, ...] | None = None,
+) -> Any:
     """Return a fresh ``Var`` while preserving supported quantization metadata.
+
+    With ``dtype`` or ``shape``, the new variable holds an array of another kind.
 
     JAX 0.11 reduced ``Var`` construction to the abstract value alone. Older
     supported releases expose optional quantization metadata on both the value
@@ -51,7 +59,10 @@ def fresh_var_like(var: Any) -> Any:
         for name in ("initial_qdd", "final_qdd")
         if hasattr(var, name)
     }
-    return Var(var.aval, **metadata)
+    aval = var.aval if dtype is None else var.aval.update(dtype=dtype, weak_type=False)
+    if shape is not None:
+        aval = aval.update(shape=shape)
+    return Var(aval, **metadata)
 
 
 def trace_decomposition(
@@ -72,58 +83,6 @@ def trace_decomposition(
         for aval in in_avals
     ]
     return cast(ClosedJaxpr, jax.make_jaxpr(partial(decomposition, **params))(*inputs))
-
-
-def lax_special_function(name: str) -> Callable[..., jax.Array] | None:
-    """Return the ``lax`` operations with which JAX computes a special function.
-
-    JAX compiles primitives such as ``igamma`` from Python implementations that
-    are not public. The result computes half precision in float32, as JAX does.
-    It is None if this JAX version leaves the function to the compiler.
-    """
-    from jax._src.lax import special
-
-    implementation = getattr(special, f"{name}_impl", None)
-    if implementation is None:
-        return None
-    if "dtype" in inspect.signature(implementation).parameters:
-        implementation = special._up_and_broadcast(implementation)
-    return cast(Callable[..., jax.Array], implementation)
-
-
-def random_sampler(name: str) -> Callable[..., jax.Array] | None:
-    """Return the JAX operations behind a sampling primitive such as ``random_gamma``.
-
-    The result takes the typed keys and the parameters of the primitive. It is
-    None if ``name`` is not a primitive that JAX samples with a Python function.
-    """
-    if name not in ("random_gamma", "random_poisson"):
-        return None
-    from jax._src import random
-
-    # JAX 0.10 turned the module into a package.
-    module = random.core if hasattr(random, "__path__") else random
-    distribution = name.removeprefix("random")
-    implementation = getattr(module, f"{distribution}_impl_local", None) or getattr(
-        module, f"{distribution}_impl"
-    )
-    if (
-        name == "random_gamma"
-    ):  # Sample all elements in one loop, as compiled code does.
-        implementation = partial(implementation, use_vmap=True)
-    return cast(Callable[..., jax.Array], implementation)
-
-
-def resize_implementation() -> Callable[..., jax.Array] | None:
-    """The function behind ``jax.image.resize``, without its checks of the method.
-
-    It takes ``(image, shape, method, antialias, precision)``.
-    """
-    try:
-        from jax._src.image import scale
-    except ImportError:
-        return None
-    return getattr(scale, "_resize", None)
 
 
 def call_hi_primitive_jaxpr(eqn: JaxprEqn) -> ClosedJaxpr:
@@ -253,20 +212,6 @@ def scan_arity(params: Any, total_invars: int) -> tuple[int, int, int]:
     return num_consts, num_carry, num_xs
 
 
-def promised_indices_can_be_invalid(params: Any) -> bool:
-    """Whether JAX promised valid indices for a ``gather`` without a check.
-
-    JAX before 0.9 did so for ``x[i]`` and for a batched ``lax.dynamic_slice``.
-    XLA moves such windows into the array.
-    """
-
-    return bool(
-        jax.__version_info__ < (0, 9)
-        and params["indices_are_sorted"]
-        and params["unique_indices"]
-    )
-
-
 def _position(atoms: Sequence[Any], atom: Any) -> int | None:
     # Atoms are compared by identity, because a Literal may not be hashable.
     return next((i for i, other in enumerate(atoms) if other is atom), None)
@@ -275,7 +220,7 @@ def _position(atoms: Sequence[Any], atom: Any) -> int | None:
 def _unchanged_operand(eqn: JaxprEqn, index: int) -> Any | None:
     """The operand that ``eqn`` returns unchanged as its result ``index``."""
     name, params = eqn.primitive.name, eqn.params
-    if name in ("copy", "copy_p", "name", "optimization_barrier"):
+    if name in ("copy", "copy_p", "device_put", "name", "optimization_barrier"):
         return eqn.invars[index]
     if name == "cond":
         bodies, offset = list(params["branches"]), 1
@@ -350,6 +295,58 @@ def computed_constant(closed: ClosedJaxpr, atom: Any) -> tuple[bool, Any]:
     with jax.ensure_compile_time_eval():
         (value,) = jaxpr_as_fun(constant)()
     return True, value
+
+
+def lax_special_function(name: str) -> Callable[..., jax.Array] | None:
+    """Return the ``lax`` operations with which JAX computes a special function.
+
+    JAX compiles primitives such as ``igamma`` from Python implementations that
+    are not public. The result computes half precision in float32, as JAX does.
+    It is None if this JAX version leaves the function to the compiler.
+    """
+    from jax._src.lax import special
+
+    implementation = getattr(special, f"{name}_impl", None)
+    if implementation is None:
+        return None
+    if "dtype" in inspect.signature(implementation).parameters:
+        implementation = special._up_and_broadcast(implementation)
+    return cast(Callable[..., jax.Array], implementation)
+
+
+def own_implementation(primitive: Primitive) -> Callable[..., Any] | None:
+    """The JAX operations that compute ``primitive``, or ``None`` if XLA compiles it."""
+    from jax._src import dispatch
+
+    implementation = vars(primitive).get("impl")
+    if getattr(implementation, "func", None) is dispatch.apply_primitive:
+        # JAX compiles a sparse primitive from a function next to it.
+        storage = primitive.name.partition("_")[0]
+        module = sys.modules.get(f"jax.experimental.sparse.{storage}")
+        implementation = getattr(module, f"_{primitive.name}_impl", None)
+    return cast(Callable[..., Any] | None, implementation)
+
+
+def random_sampler(name: str) -> Callable[..., jax.Array] | None:
+    """Return the JAX operations behind a sampling primitive such as ``random_gamma``.
+
+    The result takes the typed keys and the parameters of the primitive. It is
+    None if ``name`` is not a primitive that JAX samples with a Python function.
+    """
+    if name not in ("random_gamma", "random_poisson"):
+        return None
+    from jax._src import random
+
+    # JAX 0.10 turned the module into a package.
+    module = random.core if hasattr(random, "__path__") else random
+    distribution = name.removeprefix("random")
+    implementation = getattr(module, f"{distribution}_impl_local", None) or getattr(
+        module, f"{distribution}_impl"
+    )
+    if name == "random_gamma":
+        # Sample all elements in one loop, as compiled code does.
+        implementation = partial(implementation, use_vmap=True)
+    return cast(Callable[..., jax.Array], implementation)
 
 
 def as_weakly_typed(value: Any) -> Any:
@@ -534,6 +531,18 @@ def named_axis_size(name: object) -> Any:
     return jax_core_src.get_axis_env().axis_size(name)
 
 
+def resize_implementation() -> Callable[..., jax.Array] | None:
+    """The function behind ``jax.image.resize``, without its checks of the method.
+
+    It takes ``(image, shape, method, antialias, precision)``.
+    """
+    try:
+        from jax._src.image import scale
+    except ImportError:
+        return None
+    return getattr(scale, "_resize", None)
+
+
 __all__ = [
     "as_weakly_typed",
     "AbstractToken",
@@ -560,6 +569,7 @@ __all__ = [
     "computed_constant",
     "concrete_or_error",
     "constant_atom",
+    "current_trace",
     "definitely_equal_shape",
     "dim_constant",
     "ensure_batching_not_mapped_attr",
@@ -575,11 +585,12 @@ __all__ = [
     "named_scopes",
     "new_jaxpr_eqn",
     "outside_named_scopes",
+    "own_implementation",
     "polynomial_decomposition",
     "preserve_precision_globals",
     "prng_impl",
-    "promised_indices_can_be_invalid",
     "random_sampler",
+    "resize_implementation",
     "scan_arity",
     "trace_decomposition",
 ]

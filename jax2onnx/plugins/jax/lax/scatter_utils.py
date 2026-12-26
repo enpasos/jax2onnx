@@ -30,8 +30,21 @@ from jax2onnx.plugins.jax.lax._known_positions import (
     known_windows,
     one_known_window,
     update_window,
+    window_sizes,
+)
+from jax2onnx.plugins.jax.lax._positions import (
+    are_valid,
+    have_valid_positions,
+    with_nearest_windows,
+    with_valid_positions,
 )
 from jax2onnx.plugins.jax.lax._reducers import identity
+from jax2onnx.plugins.jax.lax.gather_utils import (
+    offsets_in_window,
+    positions_on_axis,
+    sizes_as_array,
+    signed_positions,
+)
 
 # Constant positions up to this number need no operator that repeats them.
 _MAX_REPEATED: Final[int] = 1_024
@@ -117,20 +130,6 @@ def _read(data: jax.Array, positions: jax.Array, *, axis: int | None) -> jax.Arr
     )
 
 
-def _numbers(values: Sequence[Any], dtype: Any) -> Any:
-    """An array of sizes, which may be symbolic."""
-    if all(isinstance(value, int) for value in values):
-        return np.asarray(values, dtype=dtype)
-    return jnp.stack([jnp.asarray(value, dtype=dtype) for value in values])
-
-
-def _counted(dtype: Any, shape: tuple[Any, ...], axis: int) -> Any:
-    """An array in which each entry is its position on ``axis``."""
-    if all(isinstance(size, int) for size in shape):
-        return np.indices(shape)[axis].astype(dtype)
-    return lax.broadcasted_iota(dtype, shape, axis)
-
-
 def _starts(
     operand: jax.Array,
     indices: jax.Array,
@@ -138,8 +137,7 @@ def _starts(
     numbers: lax.ScatterDimensionNumbers,
 ) -> tuple[jax.Array, list[int]]:
     """Where the windows start, with one column for each axis in the second result."""
-    if indices.dtype not in (jnp.int32, jnp.int64):
-        indices = indices.astype(jnp.int32)
+    indices = signed_positions(indices)
     batch, last = indices.shape[:-1], indices.ndim - 1
     named = [*numbers.operand_batching_dims, *numbers.scatter_dims_to_operand_dims]
     others = [
@@ -148,7 +146,7 @@ def _starts(
         if axis not in named and sizes[axis] != operand.shape[axis]
     ]
     columns = [
-        _counted(indices.dtype, (*batch, 1), axis)
+        positions_on_axis(indices.dtype, (*batch, 1), axis)
         for axis in numbers.scatter_indices_batching_dims
     ]
     columns.append(indices)
@@ -182,8 +180,8 @@ def _update_windows(
     if not written:
         raise NotImplementedError("Several updates of a whole array")
     batch = starts.shape[:-1]
-    totals = _numbers([operand.shape[axis] for axis in written], starts.dtype)
-    limits = _numbers(
+    totals = sizes_as_array([operand.shape[axis] for axis in written], starts.dtype)
+    limits = sizes_as_array(
         [operand.shape[axis] - sizes[axis] for axis in written], starts.dtype
     )
 
@@ -206,18 +204,14 @@ def _update_windows(
     # A window that is larger than one position becomes several positions.
     inner = [axis for axis in written if axis in in_updates]
     lengths = [sizes[axis] for axis in inner]
-    if not all(isinstance(length, int) for length in lengths):
-        raise NotImplementedError("An update of an indexed axis with a symbolic size")
     positions = lax.expand_dims(
         starts, tuple(range(len(batch), len(batch) + len(lengths)))
     )
     if math.prod(lengths) != 1:
-        offsets = np.zeros((*lengths, len(written)), starts.dtype)
-        for column, grid in zip(
-            (written.index(axis) for axis in inner), np.indices(lengths), strict=True
-        ):
-            offsets[..., column] = grid
-        positions = positions + offsets
+        columns = [written.index(axis) for axis in inner]
+        positions = positions + offsets_in_window(
+            starts.dtype, lengths, columns, len(written)
+        )
         if has_spare_places:
             positions = jnp.minimum(positions, totals)
 
@@ -383,11 +377,23 @@ def _emit(
     ctx.bind_value_for_var(eqn.outvars[0], result)
 
 
+def _updates_lie_inside(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> bool:
+    shape, sizes = eqn.invars[0].aval.shape, window_sizes(eqn)
+    axes = eqn.params["dimension_numbers"].scatter_dims_to_operand_dims
+    places = [shape[axis] - sizes[axis] + 1 for axis in axes]
+    return are_valid(ctx, ctx.require_value_for_var(eqn.invars[1]), places)
+
+
 def lower_scatter(
     ctx: LoweringContextProtocol, eqn: JaxprEqn, *, reduction: str
 ) -> None:
     """Lower ``eqn``, which combines windows by ``reduction``, or replaces them."""
     numbers, mode = eqn.params["dimension_numbers"], eqn.params["mode"]
+    if mode == lax.GatherScatterMode.PROMISE_IN_BOUNDS and reduction == "add":
+        # JAX also makes this promise for the derivative of ``x[i]``, where nothing
+        # ensures it. XLA ignores updates outside of the array.
+        if not (have_valid_positions() or _updates_lie_inside(ctx, eqn)):
+            mode = lax.GatherScatterMode.FILL_OR_DROP
     if mode == lax.GatherScatterMode.PROMISE_IN_BOUNDS and reduction != "sub":
         axis = _written_axis(eqn)
         if axis is not None or _writes_leading_positions(eqn):
@@ -399,6 +405,13 @@ def lower_scatter(
     if windows is not None and not windows.inside.any():
         ctx.bind_value_for_var(eqn.outvars[0], ctx.require_value_for_var(eqn.invars[0]))
         return
+    if mode == lax.GatherScatterMode.CLIP and windows is one_window is None:
+        axes, sizes = "scatter_dims_to_operand_dims", window_sizes(eqn)
+        moved = with_nearest_windows(ctx, eqn, axes, sizes)
+        if moved is not None:
+            with with_valid_positions():
+                lower_scatter(ctx, moved, reduction=reduction)
+            return
     is_leading_position = (
         windows is not None
         and windows.points == 1
@@ -434,4 +447,5 @@ def lower_scatter(
             operand, indices, updates, numbers=numbers, mode=mode, reduction=operator
         )
 
-    lower_decomposition(ctx, eqn, update)
+    with with_valid_positions():
+        lower_decomposition(ctx, eqn, update)

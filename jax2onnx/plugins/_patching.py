@@ -14,15 +14,25 @@ from typing import Any, Callable, Final, Iterator, Tuple, Union
 import jax
 import numpy as np
 
-from jax2onnx._compat.jax import as_weakly_typed
+from jax2onnx._compat.jax import InconclusiveDimensionOperation, as_weakly_typed
 from jax2onnx.converter.faithfulness import UnfaithfulExportError
-from jax2onnx.plugins._compile_time import computes_now, original_results
+from jax2onnx.plugins._compile_time import is_outside_export, original_results
 from jax2onnx.plugins._optional_libraries import is_usable
 
 logger: logging.Logger = logging.getLogger(__name__)
 
 # Whether a patched function runs, which may still decline the call.
 inside_a_patch: ContextVar[bool] = ContextVar("jax2onnx_inside_a_patch", default=False)
+
+# A patch raises these for a call that it cannot lower. The errors of JAX say that it
+# needs the number of an array that the model calculates, or the size of an unknown axis.
+_DECLINES: Final[tuple[type[Exception], ...]] = (
+    NotImplementedError,
+    InconclusiveDimensionOperation,
+    jax.errors.ConcretizationTypeError,
+    jax.errors.TracerArrayConversionError,
+    jax.errors.TracerIntegerConversionError,
+)
 
 _MISSING: Final[object] = object()
 _POSITIONAL: Final = (
@@ -202,15 +212,11 @@ def _needs_a_dtype_check(arguments: Any) -> bool:
     if any(inspect.isroutine(leaf) for leaf in leaves):
         # Functions of the user run once, because they can have side effects.
         return False
-    numbers = strong = False
-    for leaf in leaves:
-        if getattr(leaf, "weak_type", False):
-            return True
-        dtype = getattr(leaf, "dtype", None)
-        if isinstance(dtype, np.dtype) and hasattr(leaf, "shape"):
-            strong |= dtype != np.bool_
-        numbers |= isinstance(leaf, (int, float)) and not isinstance(leaf, bool)
-    return numbers and not strong
+    return any(
+        getattr(leaf, "weak_type", False)
+        or (isinstance(leaf, (int, float)) and not isinstance(leaf, bool))
+        for leaf in leaves
+    )
 
 
 def _with_original_dtypes(
@@ -228,7 +234,12 @@ def _with_original_dtypes(
     leaves, structure = jax.tree.flatten(result)
     if not leaves or not all(isinstance(leaf, jax.Array) for leaf in leaves):
         return result
-    expected = original_results(lambda: original(*args, **kwargs))
+    try:
+        expected = original_results(lambda: original(*args, **kwargs))
+    except Exception as error:
+        # The patch accepts more calls, for example a mask that selects entries.
+        logger.debug("No dtypes from %r: %s", original, error)
+        return result
     if jax.tree.structure(expected) != structure:
         return result
     matched = []
@@ -250,7 +261,7 @@ def _wrap_patch(
 ) -> Callable[..., Any]:
     """Give ``patched`` the calling convention and attributes of ``original``.
 
-    ``patched`` may raise ``NotImplementedError`` for a call it cannot lower.
+    ``patched`` may raise one of the errors in ``_DECLINES``.
     ``scope`` returns the name scope of a call for its first argument.
     ``check_dtypes`` compares results that may be weakly typed with ``original``,
     which must then have no side effects.
@@ -260,7 +271,7 @@ def _wrap_patch(
     @functools.wraps(original)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         nonlocal translator
-        if computes_now((args, kwargs)):
+        if is_outside_export((args, kwargs)):
             return original(*args, **kwargs)
         if translator is None:
             translator = _CallTranslator(original, patched)
@@ -278,7 +289,7 @@ def _wrap_patch(
                 return result
             except UnfaithfulExportError:
                 raise
-            except NotImplementedError as refusal:
+            except _DECLINES as refusal:
                 declined = refusal
             finally:
                 inside_a_patch.reset(token)
@@ -296,6 +307,25 @@ def _wrap_patch(
     return wrapper
 
 
+def stored_attribute(target: Any, name: str) -> Any:
+    """Return what ``target`` itself stores under ``name``, to restore it later.
+
+    A class can inherit an attribute, or store a descriptor such as a static
+    method. ``getattr`` returns neither of the two facts.
+    """
+    try:
+        return vars(target).get(name, _MISSING)
+    except TypeError:  # An object without a dictionary.
+        return getattr(target, name, _MISSING)
+
+
+def restore_attribute(target: Any, name: str, stored: Any) -> None:
+    if stored is _MISSING:
+        delattr(target, name)
+    else:
+        setattr(target, name, stored)
+
+
 @contextmanager
 def apply_patches(specs: list[PatchSpec]) -> Iterator[None]:
     applied: list[Tuple[Any, str, Any]] = []
@@ -304,11 +334,12 @@ def apply_patches(specs: list[PatchSpec]) -> Iterator[None]:
             if isinstance(s.target, str) and not is_usable(s.target.partition(".")[0]):
                 continue
             tgt = _resolve(s.target)
-            orig = getattr(tgt, s.attr, _MISSING)
+            stored = stored_attribute(tgt, s.attr)
             if isinstance(s, AssignSpec):
                 setattr(tgt, s.attr, s.value)
             else:  # MonkeyPatchSpec
-                new_val = s.make_value(None if orig is _MISSING else orig)
+                orig = getattr(tgt, s.attr, None)
+                new_val = s.make_value(orig)
                 if (
                     new_val is not orig
                     and callable(orig)
@@ -322,16 +353,9 @@ def apply_patches(specs: list[PatchSpec]) -> Iterator[None]:
                         check_dtypes=not inspect.isclass(tgt),
                     )
                 setattr(tgt, s.attr, new_val)
-            applied.append((tgt, s.attr, orig))
+            applied.append((tgt, s.attr, stored))
         yield
     finally:
         # unwind in reverse order
-        for tgt, attr, orig in reversed(applied):
-            if orig is _MISSING:
-                try:
-                    delattr(tgt, attr)
-                except Exception:
-                    # if delete_if_missing False, leave as-is
-                    pass
-            else:
-                setattr(tgt, attr, orig)
+        for tgt, attr, stored in reversed(applied):
+            restore_attribute(tgt, attr, stored)

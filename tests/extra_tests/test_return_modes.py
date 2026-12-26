@@ -80,6 +80,39 @@ def test_return_mode_file(tmp_path: Path):
     assert any(node.op_type == "Add" for node in loaded.graph.node)
 
 
+def _projection(size: int):
+    weights = np.random.default_rng(size).normal(size=(size, size)).astype(np.float32)
+    return lambda x: x @ weights
+
+
+@pytest.mark.parametrize("folder", ["", "models"])
+def test_an_export_replaces_an_earlier_one(folder: str, tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    path = Path(folder) / "model.onnx"
+    weights_file = path.with_name("model.onnx.data")
+
+    for size in (512, 512, 600):
+        project = _projection(size)
+        to_onnx(project, [("B", size)], return_mode="file", output_path=path)
+        assert weights_file.stat().st_size == size * size * 4
+        matches, message = allclose(project, path, [(2, size)], rtol=1e-2, atol=1e-2)
+        assert matches, message
+
+    # The small weights of this model are part of the model file.
+    to_onnx(_projection(4), [("B", 4)], return_mode="file", output_path=path)
+    assert not weights_file.exists()
+
+
+def test_a_weights_file_in_the_working_directory_stays(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    other = tmp_path / "model.onnx.data"
+    other.write_bytes(b"weights of another model")
+    path = tmp_path / "models" / "model.onnx"
+    to_onnx(_projection(512), [("B", 512)], return_mode="file", output_path=path)
+    assert other.read_bytes() == b"weights of another model"
+    assert path.with_name("model.onnx.data").stat().st_size == 512 * 512 * 4
+
+
 def test_web_export_mode_writes_single_file(tmp_path: Path):
     output = tmp_path / "model.onnx"
     stale_sidecar = tmp_path / "model.onnx.data"
@@ -99,6 +132,31 @@ def test_web_export_mode_writes_single_file(tmp_path: Path):
     assert not stale_sidecar.exists()
     loaded = onnx.load_model(output)
     assert not any(init.external_data for init in loaded.graph.initializer)
+
+
+def test_an_export_works_while_transfers_are_blocked(tmp_path: Path):
+    def program(x):
+        return x.at[0].set(1.0)[:, 1:] + jnp.arange(7)
+
+    path = tmp_path / "model.onnx"
+    with jax.transfer_guard("disallow"):
+        to_onnx(program, [("B", 8)], return_mode="file", output_path=path)
+        matches, message = allclose(program, path, [np.ones((5, 8), np.float32)])
+    assert matches, message
+
+
+def test_too_many_weights_for_one_file_are_explained(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("jax2onnx.user_interface._LARGEST_FILE", 1000)
+    output = tmp_path / "model.onnx"
+    with pytest.raises(ValueError, match="have 1,024 bytes.*export_mode='standard'"):
+        to_onnx(
+            _projection(16),
+            [(1, 16)],
+            return_mode="file",
+            output_path=output,
+            export_mode="web",
+        )
+    assert not output.exists()
 
 
 def test_invalid_export_mode_rejected(tmp_path: Path):
@@ -525,3 +583,38 @@ def test_flip_sequences_web_export_declares_the_index_grid(tmp_path: Path):
         atol=1e-6,
     )
     assert passed_web, web_msg
+
+
+def test_allclose_compares_the_types(tmp_path: Path):
+    path = tmp_path / "model.onnx"
+    inputs = [np.ones(3, np.float32)]
+    to_onnx(
+        lambda x: (x * 2).astype(jnp.int32),
+        inputs,
+        return_mode="file",
+        output_path=path,
+    )
+    matches, message = allclose(lambda x: x * 2, path, inputs)
+    assert not matches
+    assert "type mismatch (expected float32, got int32)" in message
+
+
+@pytest.mark.parametrize("x64", [False, True])
+def test_allclose_gives_results_of_python_and_numpy_the_types_of_jax(
+    tmp_path: Path, x64: bool
+):
+    def program(x):
+        return x, x.shape[0], 0.5, True, np.arange(3), np.float64(2), jnp.int8(4)
+
+    path = tmp_path / "model.onnx"
+    inputs = [np.ones(3, np.float32)]
+    with jax.enable_x64(x64):
+        to_onnx(program, [("B",)], return_mode="file", output_path=path)
+        matches, message = allclose(program, path, inputs)
+    assert matches, message
+
+
+def test_allclose_explains_a_model_instead_of_a_path():
+    model = to_onnx(_simple, [(3,)])
+    with pytest.raises(TypeError, match="needs the path"):
+        allclose(_simple, model, [(3,)])

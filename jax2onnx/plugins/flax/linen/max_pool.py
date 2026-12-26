@@ -1,34 +1,15 @@
 # jax2onnx/plugins/flax/linen/max_pool.py
 
 from __future__ import annotations
-from typing import Any, Callable, ClassVar, Final, Optional, Sequence, Tuple, cast
+from typing import Any, ClassVar, Final
 
-import numpy as np
 from flax import linen as nn
 
-import onnx_ir as ir
-from jax2onnx._compat.jax import JaxprEqn, Primitive, ShapedArray
-from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.plugins.plugin_system import (
-    PrimitiveLeafPlugin,
-    register_native_primitive,
-)
-from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
-from jax2onnx.plugins.flax._pooling import (
-    PoolPadding,
-    is_valid_padding,
-    lowers_as_onnx_pool,
-    normalized_padding,
-    padding_attributes,
-    pooled_aval,
-)
+from jax2onnx._compat.jax import Primitive
+from jax2onnx.plugins._post_check_onnx_graph import expect_by_precision
+from jax2onnx.plugins.plugin_system import register_native_primitive
+from jax2onnx.plugins.flax._pooling import FlaxMaxPoolPlugin
 from jax2onnx.plugins.flax.nnx import max_pool as nnx_max_pool
-from jax2onnx.plugins._ir_shapes import (
-    _stamp_type_and_shape,
-    _dim_label_from_value_or_aval,
-    _to_ir_dim_for_shape,
-    _ensure_value_metadata,
-)
 
 
 EXPECT_T_MP_T: Final = nnx_max_pool.EXPECT_T_MP_T
@@ -37,12 +18,6 @@ EXPECT_T_GMP_T: Final = nnx_max_pool.EXPECT_T_GMP_T
 
 MAX_POOL_PRIM: Final[Primitive] = Primitive("linen.max_pool")
 MAX_POOL_PRIM.multiple_results = False
-
-
-def _static_dim_as_int(dim: object) -> int:
-    if not isinstance(dim, (int, np.integer)):
-        raise TypeError(f"Expected static dimension, got {dim!r}")
-    return int(dim)
 
 
 @register_native_primitive(
@@ -109,237 +84,17 @@ def _static_dim_as_int(dim: object) -> int:
             ),
             "input_shapes": [("B", 8, 8, 3)],
             "expected_output_shapes": [("B", 1, 1, 3)],
-            "run_only_f32_variant": True,
-            "post_check_onnx_graph": EXPECT_T_GMP_T,
+            "post_check_onnx_graph": expect_by_precision(EXPECT_T_GMP_T, EXPECT_T_MP_T),
         },
     ],
 )
-class MaxPoolPlugin(PrimitiveLeafPlugin):
+class MaxPoolPlugin(FlaxMaxPoolPlugin):
     """IR-only plugin for flax.linen.max_pool."""
 
     _PRIM: ClassVar[Primitive] = MAX_POOL_PRIM
-    _ORIG_CALL: ClassVar[Callable[..., Any] | None] = None
-    _ABSTRACT_EVAL_BOUND: ClassVar[bool] = False
-
-    # ---------------- helpers ----------------
-    @staticmethod
-    def _normalize_stride(
-        strides: Optional[Sequence[int]], window_shape: Sequence[int]
-    ) -> Tuple[int, ...]:
-        if strides is None:
-            return tuple(1 for _ in window_shape)
-        return tuple(int(s) for s in strides)
-
-    @staticmethod
-    def abstract_eval(
-        x: Any,
-        *,
-        window_shape: Sequence[int],
-        strides: Optional[Sequence[int]],
-        padding: PoolPadding,
-    ) -> ShapedArray:
-        return pooled_aval(
-            MaxPoolPlugin._ORIG_CALL,
-            x,
-            window_shape=tuple(window_shape),
-            strides=MaxPoolPlugin._normalize_stride(strides, window_shape),
-            padding=padding,
-        )
-
-    # ---------------- lowering ----------------
-    def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
-        (x_var,) = eqn.invars[:1]
-        (y_var,) = eqn.outvars[:1]
-
-        params = dict(getattr(eqn, "params", {}) or {})
-        window_shape = tuple(int(v) for v in params.get("window_shape", ()))
-        if not window_shape:
-            raise ValueError("max_pool requires a non-empty window_shape")
-        strides = MaxPoolPlugin._normalize_stride(params.get("strides"), window_shape)
-        padding = cast(PoolPadding, params.get("padding", "VALID"))
-
-        x_val = ctx.get_value_for_var(x_var, name_hint=ctx.fresh_name("x"))
-        y_val = ctx.get_value_for_var(y_var, name_hint=ctx.fresh_name("out"))
-
-        x_shape: tuple[object, ...] = tuple(
-            getattr(getattr(x_var, "aval", None), "shape", ())
-        )
-        y_aval_shape: tuple[object, ...] = tuple(
-            getattr(getattr(y_var, "aval", None), "shape", ())
-        )
-        rank = len(x_shape)
-
-        need_layout_convert = rank > 2
-        if need_layout_convert:
-            perm = [0, rank - 1] + list(range(1, rank - 1))
-            inv_perm = [perm.index(i) for i in range(rank)]
-        else:
-            perm = list(range(rank))
-            inv_perm = perm
-
-        def _label(idx: int) -> str | int | None:
-            label: str | int | None = _dim_label_from_value_or_aval(x_val, x_shape, idx)
-            return label
-
-        nchw_dims_in = tuple(_label(i) for i in perm)
-
-        builder = ctx.builder
-
-        pool_in: ir.Value = x_val
-        if need_layout_convert:
-            pool_in = cast(
-                ir.Value,
-                builder.Transpose(
-                    x_val,
-                    _outputs=[ctx.fresh_name("mp_nchw_in")],
-                    perm=tuple(perm),
-                ),
-            )
-            pool_in.type = x_val.type
-            _stamp_type_and_shape(
-                pool_in, tuple(_to_ir_dim_for_shape(d) for d in nchw_dims_in)
-            )
-            _ensure_value_metadata(ctx, pool_in)
-
-        spatial_in = x_shape[1:-1]
-        spatial_out = y_aval_shape[1:-1]
-        use_global_max_pool = (
-            need_layout_convert
-            and is_valid_padding(padding)
-            and len(window_shape) == len(spatial_in)
-            and len(strides) == len(window_shape)
-            and all(int(s) == 1 for s in strides)
-            and all(
-                isinstance(dim, (int, np.integer))
-                for dim in (*spatial_in, *spatial_out)
-            )
-            and all(
-                int(win) == _static_dim_as_int(inp)
-                for win, inp in zip(window_shape, spatial_in, strict=False)
-            )
-            and all(_static_dim_as_int(out) == 1 for out in spatial_out)
-        )
-
-        if use_global_max_pool:
-            pool_result = cast(
-                ir.Value,
-                builder.GlobalMaxPool(
-                    pool_in,
-                    _outputs=[ctx.fresh_name("GlobalMaxPool")],
-                ),
-            )
-        else:
-            pool_result = cast(
-                ir.Value,
-                builder.MaxPool(
-                    pool_in,
-                    _outputs=[ctx.fresh_name("MaxPool")],
-                    kernel_shape=tuple(int(v) for v in window_shape),
-                    strides=tuple(int(v) for v in strides),
-                    **padding_attributes(padding),
-                ),
-            )
-
-        dtype = getattr(getattr(x_val, "type", None), "dtype", None)
-        if dtype is not None:
-            pool_result.type = ir.TensorType(dtype)
-
-        n_label = _label(0) if rank else None
-        c_label = _label(rank - 1) if rank else None
-        if rank <= 2:
-            nhwc_dims = tuple(y_aval_shape)
-        else:
-            nhwc_dims = (n_label, *y_aval_shape[1:-1], c_label)
-
-        if need_layout_convert:
-            nchw_dims_out = (nhwc_dims[0], nhwc_dims[-1], *nhwc_dims[1:-1])
-            _stamp_type_and_shape(
-                pool_result, tuple(_to_ir_dim_for_shape(d) for d in nchw_dims_out)
-            )
-            _ensure_value_metadata(ctx, pool_result)
-
-            final = cast(
-                ir.Value,
-                builder.Transpose(
-                    pool_result,
-                    _outputs=[
-                        getattr(y_val, "name", None)
-                        or ctx.fresh_name("maxpool_transpose")
-                    ],
-                    perm=tuple(inv_perm),
-                ),
-            )
-            if dtype is not None:
-                final.type = ir.TensorType(dtype)
-            _stamp_type_and_shape(
-                final, tuple(_to_ir_dim_for_shape(d) for d in nhwc_dims)
-            )
-            _ensure_value_metadata(ctx, final)
-        else:
-            final = pool_result
-            _stamp_type_and_shape(
-                final, tuple(_to_ir_dim_for_shape(d) for d in nhwc_dims[:rank])
-            )
-            _ensure_value_metadata(ctx, final)
-
-        ctx.bind_value_for_var(y_var, final)
-
-    # ---------------- monkey patch & binding ----------------
-    @classmethod
-    def binding_specs(cls) -> list[AssignSpec | MonkeyPatchSpec]:
-        return [
-            MonkeyPatchSpec(
-                target="flax.linen.pooling",
-                attr="max_pool",
-                make_value=lambda orig: cls._make_patch(orig),
-                delete_if_missing=False,
-            ),
-            MonkeyPatchSpec(
-                target="flax.linen",
-                attr="max_pool",
-                make_value=lambda orig: cls._make_patch(orig),
-                delete_if_missing=False,
-            ),
-        ]
-
-    @classmethod
-    def _make_patch(cls, orig: Callable[..., Any]) -> Callable[..., Any]:
-        cls._ORIG_CALL = orig
-
-        def patched_max_pool(
-            x: Any,
-            *,
-            window_shape: Sequence[int],
-            strides: Optional[Sequence[int]] = None,
-            padding: PoolPadding = "VALID",
-        ) -> Any:
-            if orig is not None and not lowers_as_onnx_pool(x, window_shape, padding):
-                return orig(x, window_shape, strides=strides, padding=padding)
-            strides_tuple = cls._normalize_stride(strides, window_shape)
-            return cls._PRIM.bind(
-                x,
-                window_shape=tuple(int(v) for v in window_shape),
-                strides=strides_tuple,
-                padding=normalized_padding(padding),
-            )
-
-        return patched_max_pool
-
-    @classmethod
-    def ensure_abstract_eval_bound(cls) -> None:
-        if not cls._ABSTRACT_EVAL_BOUND:
-            cls._PRIM.def_abstract_eval(cls.abstract_eval)
-            cls._ABSTRACT_EVAL_BOUND = True
+    _MODULES: ClassVar[tuple[str, ...]] = ("flax.linen.pooling", "flax.linen")
 
 
 @MaxPoolPlugin._PRIM.def_impl
-def _impl_max_pool(
-    x: Any, *, window_shape: Sequence[int], strides: Sequence[int], padding: PoolPadding
-) -> Any:
-    assert MaxPoolPlugin._ORIG_CALL is not None
-    return MaxPoolPlugin._ORIG_CALL(
-        x,
-        window_shape=tuple(int(v) for v in window_shape),
-        strides=tuple(int(v) for v in strides),
-        padding=padding,
-    )
+def _impl_max_pool(x: Any, **params: Any) -> Any:
+    return MaxPoolPlugin.call_original(x, **params)

@@ -37,6 +37,7 @@ from jax2onnx._compat.jax import (
 from jax2onnx.converter.faithfulness import UnfaithfulExportError
 from jax2onnx.converter.source_names import SourceNames, active_source_names
 from jax2onnx.plugins._module_state import CallState as CallStateProtocol
+from jax2onnx.plugins._module_state import name_in_errors
 from jax2onnx.plugins.jax.random._prng_mode import NATIVE_RANDOM_CHOICE
 
 _INFERENCE_CHOICE: Final[str] = (
@@ -66,7 +67,6 @@ class _Assignment:
 
     explain: Callable[[], UnfaithfulExportError]
     old: Any
-    new: Any
     random_count: int | None = None
 
 
@@ -207,15 +207,17 @@ class StateChanges:
             module.restore()
         for variable, _ in self._variables:
             variable.restore()
+        self._counters.clear()  # They belong to the trace, which ends here.
 
     def assigned_arrays(self) -> list[Any]:
         """Return every array that replaced another one, as results of the trace."""
         self._assignments = []
+        arrays: list[Any] = []
         for index, (saved, names) in enumerate(self._variables):
             variable = saved.variable
             if isinstance(variable, nnx.Intermediate):
                 continue
-            self._compare(
+            arrays += self._compare(
                 functools.partial(self._explain_variable, variable, names),
                 saved.value,
                 variable.get_raw_value(),
@@ -226,14 +228,14 @@ class StateChanges:
             for name in {**before, **after}:
                 if isinstance(after.get(name), nnx.Intermediate):
                     continue  # Recorded with sow or perturb, for inspection only.
-                self._compare(
+                arrays += self._compare(
                     functools.partial(
                         self._explain_attribute, module.module, name, names
                     ),
                     before.get(name, self),
                     after.get(name, self),
                 )
-        return [assignment.new for assignment in self._assignments]
+        return arrays
 
     def _compare(
         self,
@@ -241,16 +243,16 @@ class StateChanges:
         old: object,
         new: object,
         random_count: int | None = None,
-    ) -> None:
+    ) -> list[Any]:
         if old is new:
-            return
+            return []
         replaced = _new_arrays(old, new)
         if replaced is None:
             raise explain()
-        self._assignments.extend(
-            _Assignment(explain, before, after, random_count)
-            for before, after in replaced
-        )
+        self._assignments += [
+            _Assignment(explain, before, random_count) for before, _ in replaced
+        ]
+        return [after for _, after in replaced]
 
     def checked_results(self, closed: ClosedJaxpr) -> ClosedJaxpr:
         """Return ``closed`` without the assigned arrays, which end its results.
@@ -398,6 +400,7 @@ def trace_module_state(
             result = function(*values)
             return result, changes.assigned_arrays()
 
+    name_in_errors(traced, function)
     closed, (result, _) = jax.make_jaxpr(traced, return_shape=True)(*specs)
     return recorded[0].checked_results(closed), result
 
@@ -624,4 +627,5 @@ def _trace_call(
             states[:] = [state]
             return result, state.collect()
 
+    name_in_errors(traced, function)
     return jax.make_jaxpr(traced)(*specs), states[0]

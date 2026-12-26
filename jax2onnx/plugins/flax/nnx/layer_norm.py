@@ -587,8 +587,8 @@ class LayerNormPlugin(PrimitiveLeafPlugin):
             x, scale, bias = self.promote_dtype(
                 (
                     x,
-                    self.scale.value if self.scale else None,
-                    self.bias.value if self.bias else None,
+                    self.scale.get_value() if self.scale else None,
+                    self.bias.get_value() if self.bias else None,
                 ),
                 dtype=self.dtype,
             )

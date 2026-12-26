@@ -22,6 +22,7 @@ from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins._ir_shapes import DimInput, _stamp_type_and_shape
+from jax2onnx.plugins._paddings import pad_spatial_axes, pool_supports
 from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx.plugins.jax.lax._index_utils import _const_i64
 
@@ -64,7 +65,7 @@ class WindowLayout:
         name: str,
         channels: bool,
     ) -> None:
-        """``channels`` allows a second fixed axis to stay a real channel axis."""
+        """``channels`` allows the last fixed axis to be the channel axis."""
         self._ctx = ctx
         self._name = name
         self._shape = tuple(operand_shape)
@@ -75,13 +76,23 @@ class WindowLayout:
         self._permuted: ir.Value | None = None
         fixed_dims = tuple(self._shape[a] for a in self._fixed)
         self._prefix: tuple[DimInput, ...]
+        self._added: tuple[int, ...] = tuple(range(len(self._fixed), 2))
         if self._keeps_axes:
             self._prefix = fixed_dims
+        elif len(self._fixed) == 1 and channels and _is_static(fixed_dims):
+            # ONNX Runtime pools an empty batch, but no array without a channel.
+            self._added = (0,)
+            self._prefix = (1, *fixed_dims)
         elif len(self._fixed) < 2:
-            self._prefix = (*fixed_dims, *(1,) * (2 - len(self._fixed)))
+            self._prefix = (*fixed_dims, *(1,) * len(self._added))
         else:
             batch = math.prod(fixed_dims) if _is_static(fixed_dims) else None
             self._prefix = (batch, 1)
+
+    @property
+    def is_unchanged(self) -> bool:
+        """Whether the operand already has the pooling layout."""
+        return self._keeps_axes and self._perm == tuple(range(len(self._perm)))
 
     @property
     def shape(self) -> tuple[DimInput, ...]:
@@ -141,7 +152,7 @@ class WindowLayout:
             return value
         count = len(self._fixed)
         if count < 2:
-            for axis in range(count, 2):
+            for axis in self._added:
                 shape = (*shape[:axis], 1, *shape[axis:])
                 value = self._op("Unsqueeze", [value, self._i64([axis], "axes")], shape)
             return value
@@ -174,7 +185,7 @@ class WindowLayout:
             if not transposed:
                 return self._op("Identity", [value], permuted_shape, output=output)
         elif count < 2:
-            axes = self._i64(list(range(count, 2)), "axes")
+            axes = self._i64(self._added, "axes")
             value = self._op("Squeeze", [value, axes], permuted_shape, output=last)
         else:
             unknown = [
@@ -233,8 +244,7 @@ def lower_window_extreme(
     ones = (1,) * len(window)
     strides = tuple(int(s) for s in params.get("window_strides") or ones)
     padding = tuple(
-        (int(low), int(high))
-        for low, high in params.get("padding") or ((0, 0),) * len(window)
+        tuple(pair) for pair in params.get("padding") or ((0, 0),) * len(window)
     )
     if any(int(d) != 1 for d in params.get("base_dilation") or ones):
         raise NotImplementedError(
@@ -275,41 +285,26 @@ def lower_window_extreme(
         value: ir.Value, axes: tuple[int, ...], shape: tuple[DimInput, ...]
     ) -> tuple[ir.Value, tuple[DimInput, ...]]:
         kernel = tuple(window[a] for a in axes)
-        lows, highs = zip(*(padding[a] for a in axes))
-        pads = (*lows, *highs)
-        if any(pad >= size for pad, size in zip(pads, kernel * 2)) or (
-            any(pads) and not is_float
-        ):
-            # ONNX Runtime requires pads smaller than the kernel. A window that
-            # covers only padding must give an integer of the original type.
-            identity = ctx.builder.add_initializer_from_scalar(
-                name=ctx.fresh_name(f"{name}_identity"),
-                value=np.asarray(
-                    -np.inf if is_float else _lowest(np_dtype, negated=minimum),
-                    dtype=work_type.numpy(),
-                ),
-            )
-            amounts = np.asarray((0, 0, *lows, 0, 0, *highs), dtype=np.int64)
-            shape = (
-                *shape[:2],
-                *(
-                    dim + low + high if isinstance(dim, (int, np.integer)) else None
-                    for dim, low, high in zip(shape[2:], lows, highs)
-                ),
-            )
-            value = work(
-                "Pad",
-                [value, _const_i64(ctx, amounts, f"{name}_pads"), identity],
-                {},
-                shape,
-            )
-            pads = (0,) * len(pads)
+        value, pads = pad_spatial_axes(
+            ctx,
+            value,
+            [padding[a] for a in axes],
+            sizes=shape[2:],
+            window=kernel,
+            strides=[strides[a] for a in axes],
+            dilations=[dilation[a] for a in axes],
+            # A window that covers only padding must give an integer of the original type.
+            supports=pool_supports if is_float else lambda low, high, size: False,
+            fill=np.asarray(
+                -np.inf if is_float else _lowest(np_dtype, negated=minimum),
+                dtype=work_type.numpy(),
+            ),
+        )
         attributes: dict[str, ir.Attr] = {
             "kernel_shape": ir.AttrInt64s("kernel_shape", kernel),
             "strides": ir.AttrInt64s("strides", tuple(strides[a] for a in axes)),
+            **{a.name: a for a in ir.convenience.convert_attributes(pads)},
         }
-        if any(pads):
-            attributes["pads"] = ir.AttrInt64s("pads", pads)
         if any(dilation[a] != 1 for a in axes):
             attributes["dilations"] = ir.AttrInt64s(
                 "dilations", tuple(dilation[a] for a in axes)

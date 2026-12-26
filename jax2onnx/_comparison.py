@@ -125,8 +125,8 @@ def model_inputs(
     names = [name for name in inputs if name not in parameters]
     if len(names) != len(positional):
         raise ValueError(
-            f"The model has {len(names)} positional inputs ({', '.join(names)}), "
-            f"but {len(positional)} were given"
+            f"The model needs a list of {len(names)} inputs ({', '.join(names)}), "
+            f"but got {len(positional)}"
         )
     arguments = {**parameters, **dict(zip(names, positional))}
     return {
@@ -190,9 +190,15 @@ def jax_arguments(
 
 
 def jax_outputs(result: Any) -> list[np.ndarray]:
-    """Return the arrays of ``result`` in the order of the model outputs."""
-    leaves = flat_values(jax.device_get(result))
-    return [np.asarray(_key_words(leaf)) for leaf in leaves]
+    """Return the arrays of ``result`` in the order of the model outputs.
+
+    Python numbers and NumPy arrays receive the types that JAX gives them.
+    """
+    leaves = map(_key_words, flat_values(result))
+    return [
+        np.asarray(leaf if isinstance(leaf, jax.Array) else jnp.asarray(leaf))
+        for leaf in leaves
+    ]
 
 
 def _comparable(array: np.ndarray) -> np.ndarray:
@@ -227,18 +233,21 @@ def compare_outputs(
     problem = None
     for index, (reference, name) in enumerate(zip(expected, got)):
         label = f"Output {index} ({name})"
-        output = _comparable(got[name])
-        reference = _comparable(reference)
+        output = got[name]
         if index in outputs_as_nchw and output.ndim == 4:
             output = output.transpose(_NCHW_TO_NHWC)
         if np.iscomplexobj(reference) and output.shape == (*reference.shape, 2):
             output = output[..., 0] + 1j * output[..., 1]
-        if reference.shape != output.shape:
-            return Comparison(
-                f"{label} shape mismatch "
-                f"(expected {reference.shape}, got {output.shape})",
-                math.nan,
-            )
+        for kind, wanted, found in (
+            ("shape", reference.shape, output.shape),
+            ("type", reference.dtype, output.dtype),
+        ):
+            if wanted != found:
+                return Comparison(
+                    f"{label} {kind} mismatch (expected {wanted}, got {found})",
+                    math.nan,
+                )
+        output, reference = _comparable(output), _comparable(reference)
         if not np.issubdtype(np.result_type(reference, output), np.inexact):
             if problem is None and not np.array_equal(reference, output):
                 problem = f"{label} mismatch (non-floating tensors differ)"

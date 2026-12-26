@@ -21,6 +21,7 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
+from jax2onnx.plugins.jax.lax._positions import with_valid_positions
 from jax2onnx.plugins.jax.numpy._common import (
     abstract_eval_via_jax,
     get_orig_impl,
@@ -38,6 +39,14 @@ _INTERP_PRIM: Final = make_jnp_primitive("jax.numpy.interp")
 BatchDim: TypeAlias = int | None
 
 
+def _inexact_type(*operands: jax.Array) -> np.dtype[Any]:
+    """The type in which JAX calculates; only 64-bit integers lead to float64."""
+    dtype: np.dtype[Any] = np.dtype(jnp.result_type(*operands))
+    if jnp.issubdtype(dtype, jnp.inexact):
+        return dtype
+    return np.dtype(np.float64 if dtype.itemsize == 8 else np.float32)
+
+
 def _interp(
     x: jax.Array,
     xp: jax.Array,
@@ -51,7 +60,7 @@ def _interp(
     ``known_xp`` and ``known_fp`` are the values of tables that are constants.
     """
     # JAX prepares the positions and the values in separate types.
-    positions, values = jnp.result_type(x, xp, float), jnp.result_type(fp, float)
+    positions, values = _inexact_type(x, xp), _inexact_type(fp)
     x, xp, fp = x.astype(positions), xp.astype(positions), fp.astype(values)
     last = xp.shape[0] - 1
 
@@ -148,10 +157,9 @@ def _abstract_eval_via_orig(
             "expected_output_dtypes": [with_requested_dtype()],
             "post_check_onnx_graph": EG(
                 [
-                    "LessOrEqual:6x3 -> Cast:6x3 -> ReduceSum:6",
                     "Gather:6",
                     "Div:6 -> Mul:6 -> Add:6",
-                    "Where:6",
+                    "GreaterOrEqual:6 -> Where:6",
                 ],
                 no_unused_inputs=True,
             ),
@@ -176,7 +184,6 @@ def _abstract_eval_via_orig(
                 np.asarray([0, 10, 30], dtype=np.int32),
             ],
             "expected_output_dtypes": [np.float32],
-            "run_only_f32_variant": True,
         },
     ],
 )
@@ -201,15 +208,13 @@ class JnpInterpPlugin(PrimitiveLeafPlugin):
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         _, xp, fp = eqn.invars
-        lower_decomposition(
-            ctx,
-            eqn,
-            partial(
-                _interp,
-                known_xp=ctx.try_evaluate_const(xp),
-                known_fp=ctx.try_evaluate_const(fp),
-            ),
+        interpolate = partial(
+            _interp,
+            known_xp=ctx.try_evaluate_const(xp),
+            known_fp=ctx.try_evaluate_const(fp),
         )
+        with with_valid_positions():
+            lower_decomposition(ctx, eqn, interpolate)
 
     @classmethod
     def binding_specs(cls) -> list[AssignSpec | MonkeyPatchSpec]:

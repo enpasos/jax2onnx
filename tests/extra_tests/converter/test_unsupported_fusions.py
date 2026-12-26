@@ -8,6 +8,7 @@ from collections.abc import Callable
 from itertools import product
 from typing import Any
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -17,8 +18,9 @@ import onnx_ir as ir
 import onnxruntime as ort
 import pytest
 
-from jax2onnx import to_onnx
+from jax2onnx import onnx_function, to_onnx
 from jax2onnx.converter.unsupported_fusions import avoid_unsupported_fusions
+from tests.extra_tests.helpers.runtime import assert_matches_jax, model_nodes
 
 
 def _model(
@@ -166,3 +168,94 @@ def test_float64_patterns(function: Callable[[jax.Array], jax.Array]) -> None:
         )
         (result,) = session.run(None, {session.get_inputs()[0].name: x})
         np.testing.assert_allclose(result, function(jnp.asarray(x)), rtol=1e-14)
+
+
+@onnx_function
+def _quotient(number: jax.Array, y: jax.Array) -> jax.Array:
+    return number // y
+
+
+# ONNX Runtime also finds the number one behind these calculations.
+_QUOTIENTS: dict[str, Callable[[jax.Array, jax.Array], jax.Array]] = {
+    "division": lambda y, z: (1 // y) * z,
+    "remainder": lambda y, z: 1 % y,
+    "fmod": lambda y, z: jnp.fmod(1, y),
+    "divmod": lambda y, z: jnp.divmod(1, y)[1],
+    "one element": lambda y, z: (jnp.array([1]) // y) * z,
+    "calculated": lambda y, z: (jnp.max(jnp.array([1, 0])) // y) * z,
+    "argument of a function": lambda y, z: _quotient(jnp.asarray(1), y) * z,
+    "loop": lambda y, z: jax.lax.scan(
+        lambda total, _: (total + (1 // y) * z, None), z, None, length=2
+    )[0],
+}
+
+
+@pytest.mark.parametrize("dtype", [np.int32, np.int64])
+@pytest.mark.parametrize("name", list(_QUOTIENTS))
+def test_products_with_the_quotient_of_one(name: str, dtype: Any) -> None:
+    y, z = np.array([1, 2, -1, 4, -7], dtype), np.array([9, 8, 7, 6, 5], dtype)
+    with jax.enable_x64(dtype is np.int64):
+        assert_matches_jax(_QUOTIENTS[name], y, z)
+
+
+def test_other_quotients_stay_a_division() -> None:
+    model = to_onnx(lambda y: (np.int32(3) // y) * y, [np.array([1, 2], np.int32)])
+    assert "Neg" not in {node.op_type for node in model.graph.node}
+
+
+_MATRIX = np.random.default_rng(0).normal(size=(4, 4)).astype(np.float16)
+
+
+@onnx_function
+def _project(x: jax.Array) -> jax.Array:
+    return x @ jnp.asarray(_MATRIX)
+
+
+@pytest.mark.parametrize(
+    "function",
+    [
+        lambda x: jnp.swapaxes(x, 0, 1) @ jnp.asarray(_MATRIX),
+        lambda x: jnp.asarray(_MATRIX) @ x.transpose(1, 2, 0),
+        lambda x: jnp.tanh(x.transpose(1, 0, 2)) @ jnp.asarray(_MATRIX),
+        lambda x: _project(jnp.swapaxes(x, 0, 1)),
+    ],
+    ids=["left", "right", "tanh", "function"],
+)
+def test_float16_product_after_moving_the_first_axis(
+    function: Callable[[jax.Array], jax.Array],
+) -> None:
+    x = np.random.default_rng(1).normal(size=(4, 3, 4)).astype(np.float16)
+    model = to_onnx(function, [x])
+    # ONNX Runtime ends the process otherwise, so look at the model first.
+    assert "MatMul" not in {node.op_type for node in model_nodes(model)}
+    assert_matches_jax(function, x, rtol=5e-3, atol=5e-3)
+
+
+_AVERAGE = jax.vmap(eqx.nn.AvgPool2d(2))
+
+
+@onnx_function
+def _average(x: jax.Array) -> jax.Array:
+    y: jax.Array = _AVERAGE(x)
+    return y
+
+
+@pytest.mark.parametrize("opset", [17, 18, 20, 21, 23])
+@pytest.mark.parametrize("amounts", [(0, 1), (2, 2)], ids=["end", "large"])
+@pytest.mark.parametrize("pool", [_AVERAGE, _average], ids=["graph", "function"])
+def test_padding_in_front_of_an_average_pool(
+    pool: Callable[[jax.Array], jax.Array], amounts: tuple[int, int], opset: int
+) -> None:
+    """ONNX Runtime joins them, and older versions calculate or load the result wrongly."""
+
+    def fn(x: jax.Array) -> jax.Array:
+        return pool(jnp.pad(x, ((0, 0), (0, 0), amounts, amounts)))
+
+    x = np.random.default_rng(0).normal(size=(2, 3, 5, 4)).astype(np.float32)
+    model = assert_matches_jax(fn, x, opset=opset)
+    (node,) = [n for n in model_nodes(model) if n.op_type == "AveragePool"]
+    names = {a.name: helper.get_attribute_value(a) for a in node.attribute}
+    # Every version that joins the others calculates correctly.
+    kept_apart = opset < 21 or max(amounts) == 2
+    assert names.get("auto_pad") == (b"VALID" if kept_apart else None)
+    assert "pads" not in names

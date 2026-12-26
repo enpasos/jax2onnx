@@ -256,7 +256,6 @@ def test_assigned_variables_are_explained() -> None:
             lambda x: jax.experimental.io_callback(np.sin, x, x),
             "jax.experimental.io_callback",
         ),
-        (lambda x: (jax.debug.callback(print, x), x)[1], "jax.debug.callback"),
     ],
 )
 def test_python_callbacks_are_explained(

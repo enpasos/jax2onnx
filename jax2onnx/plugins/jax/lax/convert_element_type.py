@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, cast
 
+import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
 
@@ -170,7 +171,7 @@ class ConvertElementTypePlugin(PrimitiveLeafPlugin):
             )
             source_dtype = np.dtype(component_dtype.numpy())
         if target_dtype in {ir.DataType.INT8, ir.DataType.UINT8} and (
-            np.issubdtype(source_dtype, np.floating) or source_dtype.name == "bfloat16"
+            jnp.issubdtype(source_dtype, np.floating) or source_dtype.name == "bfloat16"
         ):
             operand_val = self._saturate_float_operand(ctx, operand_val, target_dtype)
 

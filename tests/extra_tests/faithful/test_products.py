@@ -81,3 +81,26 @@ def test_result_type_of_a_mixed_product(preferred: Any) -> None:
 def test_einsum(function: Callable[..., jax.Array]) -> None:
     x = np.random.default_rng(0).normal(size=(3, 4)).astype(np.float32)
     assert_matches_jax(function, x, np.asarray(x.T))
+
+
+@pytest.mark.parametrize(
+    "shape", [(0, 3, 4), (2, 0, 4), (2, 3, 0)], ids=["batch", "rows", "contraction"]
+)
+@pytest.mark.parametrize(
+    "function",
+    [
+        lambda x, y: x @ y,
+        lambda x, y: x @ y.sum((0, 2)),
+        lambda x, y: jnp.einsum("bij,bjk->bik", x, y),
+        lambda x, y: jnp.einsum("...j,bjk", x, y),
+        lambda x, y: jnp.einsum("bij,bjk->", x, y),
+        lambda x, y: jnp.vecdot(x, x),
+        lambda x, y: jnp.tensordot(x, y, axes=[(0, 2), (0, 1)]),
+    ],
+    ids=["matrix", "vector", "einsum", "ellipsis", "sum", "vecdot", "tensordot"],
+)
+def test_products_of_empty_arrays(
+    function: Callable[..., jax.Array], shape: tuple[int, ...]
+) -> None:
+    x = np.zeros(shape, dtype=np.float32)
+    assert_matches_jax(function, x, np.zeros((shape[0], shape[2], 5), np.float32))

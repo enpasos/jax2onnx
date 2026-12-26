@@ -46,6 +46,7 @@ _NNX: dict[str, Callable[..., nnx.Module]] = {
     "rms_norm": lambda **types: nnx.RMSNorm(4, **types),
     "group_norm": lambda **types: nnx.GroupNorm(4, 2, **types),
     "attention": lambda **types: nnx.MultiHeadAttention(2, 4, decode=False, **types),
+    "prelu": lambda rngs, **types: nnx.PReLU(0.2, **types),
 }
 _KEY: Any = np.zeros(2, np.uint32)
 _EQUINOX: dict[str, Callable[..., Any]] = {
@@ -60,6 +61,7 @@ _EQUINOX: dict[str, Callable[..., Any]] = {
     "group_norm": lambda dtype: jax.vmap(eqx.nn.GroupNorm(1, 3, dtype=dtype)),
     "attention": lambda dtype: _attention(dtype),
     "gru_cell": lambda dtype: jax.vmap(jax.vmap(_gru_cell(dtype))),
+    "prelu": lambda dtype: eqx.nn.PReLU(jnp.asarray(0.2, dtype)),
 }
 
 

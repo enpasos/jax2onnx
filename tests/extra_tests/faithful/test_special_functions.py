@@ -51,8 +51,25 @@ _FUNCTIONS: dict[str, tuple[Callable[..., Any], list[list[float]], float]] = {
     "xlogy": (jsp.xlogy, [[0.0, 0.5, 3.0], [0.0, 0.5, 40.0]], 20),
     "entr": (jsp.entr, [[-1.0, 0.0, 0.3, 4.0]], 20),
     "sinc": (jnp.sinc, [[-2.5, -1.0, 0.0, 1e-4, 0.5, 3.0]], 100),
-    "tan": (jnp.tan, [[-9.0, -1.57, -0.2, 0.0, 0.7, 1.57, 4.7, 30.0]], 5000),
-    "arctanh": (jnp.arctanh, [[-1.0, -0.99, -1e-4, 0.0, 0.3, 1.0, 2.0]], 100),
+    "tan": (
+        lambda x: jnp.tan(x),
+        [[-9.0, -1.57, -0.2, 0.0, 0.7, 1.57, 4.7, 30.0]],
+        5000,
+    ),
+    "acos": (lambda x: jnp.acos(x), [[-1.0, -0.99, *_UNIT, 1.5]], 50),
+    "asin": (lambda x: jnp.asin(x), [[-1.0, -0.99, *_UNIT, 1.5]], 50),
+    "atan": (lambda x: jnp.atan(x), [_REAL], 50),
+    "acosh": (
+        lambda x: jnp.acosh(x),
+        [[-1e30, -1.0, 0.5, 1.0, 1.0001, 1.5, 30.0, 1e6]],
+        5000,
+    ),
+    "asinh": (lambda x: jnp.asinh(x), [_REAL], 50),
+    "atanh": (
+        lambda x: jnp.atanh(x),
+        [[-1.0, -0.99, -1e-4, 0.0, 0.3, 1.0, 2.0]],
+        100,
+    ),
     "cbrt": (jnp.cbrt, [_REAL], 50),
 }
 
@@ -71,6 +88,14 @@ def test_function_matches_jax(name: str, dtype: Any) -> None:
         assert_matches_jax(
             function, *grid.T, rtol=units * float(precision.eps), atol=float(atol)
         )
+
+
+def test_float64_tangent_near_its_poles_and_zeros() -> None:
+    """The sine of ONNX Runtime has a large relative error near multiples of pi."""
+    turns = np.arange(-40, 41) * np.pi / 2
+    x = np.concatenate([turns + shift for shift in (0.0, 1e-9, -1e-4, 0.3)])
+    with jax.enable_x64(True):
+        assert_matches_jax(lambda x: jnp.tan(x), x, rtol=1e-14, atol=0.0)
 
 
 def test_zeta_of_a_batch_and_a_fixed_value() -> None:

@@ -69,11 +69,12 @@ The zero-valued arrays keep the example minimal. For deployment decisions,
 repeat the runtime and numerical checks with representative inputs and
 tolerances appropriate for the model and dtype.
 
-`allclose` uses ONNX Runtime's CPU provider with one thread and graph
-optimizations disabled. Passing this check does not qualify a different
-provider or optimized deployment. Repeat validation with the actual runtime
-settings you intend to use. BF16 tensor I/O requires the separate I/O-binding
-path described in [Known Limitations](known_limitations.md#bf16-runtime-io).
+`allclose` compares the shapes, the types and the values of all results. It uses
+ONNX Runtime's CPU provider with one thread and graph optimizations disabled.
+Passing this check does not qualify a different provider or optimized deployment.
+Repeat validation with the actual runtime settings you intend to use. BF16 tensor
+I/O requires the separate I/O-binding path described in
+[Known Limitations](known_limitations.md#bf16-runtime-io).
 
 For reinforcement-learning actors, also validate the policy-specific public
 interface and action contract in [RL Policy Deployment](rl_policy_deployment.md).

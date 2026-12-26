@@ -1,10 +1,11 @@
 # jax2onnx/plugins/_compile_time.py
 
-"""Compute with concrete numbers in JAX itself while a program is exported.
+"""Tell the exported program from everything else that JAX runs in the meantime.
 
-A program can calculate a constant, for example a table of positions, in a
-``jax.ensure_compile_time_eval()`` block. Nothing of it reaches the model, so
-the original functions of JAX and of the model libraries apply there.
+An export replaces functions of JAX and of the model libraries in the whole process.
+Their original versions still apply in other threads, and also in a
+``jax.ensure_compile_time_eval()`` block, where a program can calculate a constant such
+as a table of positions. Nothing of that reaches the model.
 """
 
 from __future__ import annotations
@@ -18,7 +19,8 @@ import jax
 
 from jax2onnx._compat.jax import Tracer, current_trace
 
-# JAX keeps separate caches of compiled functions for each value.
+# True in the thread that exports a program, while the functions are replaced. JAX keeps
+# separate caches of compiled functions for each value.
 PLUGIN_JIT_CONTEXT: Final = jax.make_user_context(default_value=False)
 
 _SURROUNDING_TRACE: ContextVar[object | None] = ContextVar(
@@ -26,8 +28,19 @@ _SURROUNDING_TRACE: ContextVar[object | None] = ContextVar(
 )
 
 
-def computes_now(arguments: Any) -> bool:
-    """Whether a call with ``arguments`` computes numbers instead of tracing."""
+def _is_exporting() -> bool:
+    """Whether this thread exports a program."""
+    return bool(PLUGIN_JIT_CONTEXT.value) or _SURROUNDING_TRACE.get() is not None
+
+
+def is_outside_export(arguments: Any) -> bool:
+    """Whether a call of a replaced function is no part of the exported program.
+
+    The call can come from another thread. It can also come later, if a module imported
+    the function during an export. An export itself computes constants with JAX.
+    """
+    if not _is_exporting():
+        return True
     surrounding = _SURROUNDING_TRACE.get()
     if surrounding is None:
         return False
@@ -54,6 +67,10 @@ def original_functions_at_compile_time() -> Iterator[None]:
 
     @contextmanager
     def ensure_compile_time_eval() -> Iterator[None]:
+        if not _is_exporting():
+            with original():
+                yield
+            return
         token = _SURROUNDING_TRACE.set(current_trace())
         try:
             with PLUGIN_JIT_CONTEXT(False), original():

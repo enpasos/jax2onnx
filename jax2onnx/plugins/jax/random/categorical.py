@@ -2,34 +2,105 @@
 
 from __future__ import annotations
 
-from typing import Callable, ClassVar, Final
+from typing import Any, Callable, ClassVar, Final
 
 import jax
 import jax.numpy as jnp
 import numpy as np
-import numpy.typing as npt
 import onnx_ir as ir
 from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
+from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx._compat.jax import (
     AbstractValue,
     JaxprEqn,
     Primitive,
     ShapedArray,
 )
+from jax2onnx.plugins.jax.random._onnx_random import uniform_numbers
 from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
+from jax2onnx.plugins.jax.random._threefry import Shape, normalized_shape
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
 )
-from jax2onnx.plugins.jax.lax._index_utils import _const_i64
+from jax2onnx.plugins.jax.lax._index_utils import (
+    _builder_op,
+    _const_i64,
+    _lower_i64_vector,
+)
 
 
 _CATEGORICAL_PRIM: Final[Primitive] = Primitive("jax.random.categorical")
 _CATEGORICAL_PRIM.multiple_results = False
+
+
+def _draw_multinomial(
+    ctx: LoweringContextProtocol, logits: ir.Value, shape: Shape
+) -> ir.Value:
+    """Draw one class for each row of logits with ``Multinomial``."""
+    batch, count = shape[:-1], shape[-1]
+    if len(batch) != 1:
+        rows = _const_i64(ctx, [-1, count], "categorical_rows")
+        logits = _builder_op(
+            ctx,
+            "Reshape",
+            [logits, rows],
+            name_hint="categorical_logits_2d",
+            dtype=ir.DataType.FLOAT,
+            shape=(None, count),
+        )
+    # The operator expects logits, not probabilities.
+    drawn = _builder_op(
+        ctx,
+        "Multinomial",
+        [logits],
+        name_hint="categorical_sampled",
+        dtype=ir.DataType.INT64,
+        shape=(batch[0] if len(batch) == 1 else None, 1),
+        attributes={"sample_size": 1, "dtype": int(ir.DataType.INT64.value)},
+    )
+    return _builder_op(
+        ctx,
+        "Reshape",
+        [drawn, _lower_i64_vector(ctx, batch, "categorical_shape")],
+        name_hint="categorical_classes",
+        dtype=ir.DataType.INT64,
+        shape=batch,
+    )
+
+
+def _draw_largest(
+    ctx: LoweringContextProtocol, logits: ir.Value, shape: Shape
+) -> ir.Value:
+    """Draw one class for each row with the largest sum of logit and Gumbel noise."""
+
+    def emit(op_type: str, *inputs: ir.Value) -> ir.Value:
+        return _builder_op(
+            ctx,
+            op_type,
+            inputs,
+            name_hint=f"categorical_{op_type.lower()}",
+            dtype=ir.DataType.FLOAT,
+            shape=shape,
+        )
+
+    noise = uniform_numbers(ctx, shape, ir.DataType.FLOAT)
+    for op_type in ("Log", "Neg", "Log", "Neg"):
+        noise = emit(op_type, noise)
+    return _builder_op(
+        ctx,
+        "ArgMax",
+        [emit("Add", logits, noise)],
+        name_hint="categorical_classes",
+        dtype=ir.DataType.INT64,
+        shape=shape[:-1],
+        attributes={"axis": -1, "keepdims": 0},
+    )
 
 
 @register_native_primitive(
@@ -62,7 +133,8 @@ _CATEGORICAL_PRIM.multiple_results = False
             "run_only_f32_variant": True,
             "skip_numeric_validation": True,
             "post_check_onnx_graph": EG(
-                ["Multinomial"],
+                ["Multinomial:2x1 -> Reshape:2 -> Cast:2"],
+                must_absent=["Softmax"],
                 no_unused_inputs=True,
             ),
             "opset_version": 21,
@@ -84,7 +156,7 @@ _CATEGORICAL_PRIM.multiple_results = False
             "run_only_f32_variant": True,
             "skip_numeric_validation": True,
             "post_check_onnx_graph": EG(
-                ["RandomUniformLike -> Log -> Neg -> Log -> Neg -> Add -> ArgMax"],
+                ["RandomUniform -> Slice -> Log -> Neg -> Log -> Neg -> Add -> ArgMax"],
                 no_unused_inputs=True,
             ),
             "opset_version": 23,
@@ -119,9 +191,7 @@ _CATEGORICAL_PRIM.multiple_results = False
             "run_only_f32_variant": True,
             "skip_numeric_validation": True,
             "post_check_onnx_graph": EG(
-                [
-                    "Reshape:8x3 -> Softmax:8x3 -> Multinomial:8x1 -> Squeeze:8 -> Cast:8 -> Reshape:2x4"
-                ],
+                ["Reshape:?x3 -> Multinomial:?x1 -> Reshape:2x4 -> Cast:2x4"],
                 no_unused_inputs=True,
             ),
             "opset_version": 21,
@@ -157,7 +227,7 @@ _CATEGORICAL_PRIM.multiple_results = False
             "skip_numeric_validation": True,
             "post_check_onnx_graph": EG(
                 [
-                    "Reshape:8x3 -> RandomUniformLike:8x3 -> Log:8x3 -> Neg:8x3 -> Log:8x3 -> Neg:8x3 -> Add:8x3 -> ArgMax:8 -> Cast:8 -> Reshape:2x4"
+                    "RandomUniform:3x4x3 -> Slice:2x4x3 -> Log:2x4x3 -> Neg:2x4x3 -> Log:2x4x3 -> Neg:2x4x3 -> Add:2x4x3 -> ArgMax:2x4 -> Cast:2x4"
                 ],
                 must_absent=["Multinomial"],
                 no_unused_inputs=True,
@@ -178,7 +248,7 @@ _CATEGORICAL_PRIM.multiple_results = False
             "skip_numeric_validation": True,
             "post_check_onnx_graph": EG(
                 [
-                    "Softmax -> Multinomial -> Squeeze -> Cast -> Reshape:B",
+                    "Multinomial:Bx1 -> Reshape:B -> Cast:B",
                 ],
                 symbols={"B": None},
                 no_unused_inputs=True,
@@ -199,7 +269,7 @@ _CATEGORICAL_PRIM.multiple_results = False
             "skip_numeric_validation": True,
             "post_check_onnx_graph": EG(
                 [
-                    "RandomUniformLike -> Log -> Neg -> Log -> Neg -> Add -> ArgMax -> Cast -> Reshape:B",
+                    "RandomUniformLike -> Slice -> Log -> Neg -> Log -> Neg -> Add -> ArgMax:B -> Cast:B",
                 ],
                 must_absent=["Multinomial"],
                 symbols={"B": None},
@@ -210,279 +280,35 @@ _CATEGORICAL_PRIM.multiple_results = False
     ],
 )
 class RandomCategoricalPlugin(PrimitiveLeafPlugin):
-    """Lower ``jax.random.categorical`` to ONNX ``Multinomial``."""
+    """Lower ``jax.random.categorical`` to ONNX ``Multinomial``.
+
+    ONNX Runtime does not implement the version of the operator from opset 22, so the
+    export takes the largest sum of a logit and Gumbel noise there, as JAX does.
+    """
 
     _PRIM: ClassVar[Primitive] = _CATEGORICAL_PRIM
     _ABSTRACT_EVAL_BOUND: ClassVar[bool] = False
 
     @staticmethod
-    def abstract_eval(
-        key: AbstractValue,
-        logits: AbstractValue,
-        *,
-        axis: int = -1,
-        shape: tuple[int, ...] | None = None,
-        replace: bool = True,
-        mode: str | None = None,
-    ) -> ShapedArray:
-        del key, replace, mode
-        logits_shape = tuple(getattr(logits, "shape", ()))
-        logits_rank = len(logits_shape)
-        axis_norm = axis if axis >= 0 else logits_rank + axis
-        if shape is None:
-            out_shape = logits_shape[:axis_norm] + logits_shape[axis_norm + 1 :]
-        else:
-            out_shape = tuple(int(d) for d in shape)
-        return ShapedArray(out_shape, np.dtype(np.int32))
+    def abstract_eval(key: AbstractValue, logits: AbstractValue) -> ShapedArray:
+        del key
+        return ShapedArray(logits.shape[:-1], np.dtype(jnp.result_type(int)))
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
-        key_var, logits_var = eqn.invars
-        (out_var,) = eqn.outvars
-
-        axis = int(eqn.params.get("axis", -1))
-        shape_param = eqn.params.get("shape", None)
-        replace = bool(eqn.params.get("replace", True))
-
-        if shape_param is not None:
-            raise NotImplementedError(
-                "jax.random.categorical lowering currently supports shape=None only"
-            )
-        if not replace:
-            raise NotImplementedError(
-                "jax.random.categorical lowering currently supports replace=True only"
-            )
-
-        logits_shape = tuple(getattr(getattr(logits_var, "aval", None), "shape", ()))
-        if not logits_shape:
-            raise NotImplementedError(
-                "jax.random.categorical lowering requires rank>=1 logits"
-            )
-        logits_rank = len(logits_shape)
-        axis_norm = axis if axis >= 0 else logits_rank + axis
-        if axis_norm != logits_rank - 1:
-            raise NotImplementedError(
-                "jax.random.categorical lowering currently supports axis=-1 only"
-            )
-
-        class_count = logits_shape[-1]
-        if not isinstance(class_count, (int, np.integer)):
-            raise NotImplementedError(
-                "jax.random.categorical lowering requires static class dimension"
-            )
-        batch_dims_raw = logits_shape[:-1]
-        static_batch_shape = all(
-            isinstance(dim, (int, np.integer)) for dim in batch_dims_raw
+        (_, logits_var), (out_var,) = eqn.invars, eqn.outvars
+        shape = normalized_shape(logits_var.aval.shape)
+        logits = cast_value_to_dtype(
+            ctx,
+            ctx.get_value_for_var(logits_var),
+            ir.DataType.FLOAT,
+            name_hint="categorical_logits",
         )
-        batch_shape = (
-            tuple(int(dim) for dim in batch_dims_raw) if static_batch_shape else None
-        )
-        num_distributions = (
-            int(np.prod(batch_shape)) if batch_shape is not None and batch_shape else 1
-        )
-
-        rows = num_distributions if batch_shape is not None else None
-
-        # Materialize key so RNG plumbing remains explicit in traced graphs.
-        ctx.get_value_for_var(key_var, name_hint=ctx.fresh_name("categorical_key"))
-
-        logits_val = ctx.get_value_for_var(
-            logits_var, name_hint=ctx.fresh_name("categorical_logits")
-        )
-        out_spec = ctx.get_value_for_var(
-            out_var, name_hint=ctx.fresh_name("categorical_out")
-        )
-
-        reshape_2d_target: npt.NDArray[np.int64] = (
-            np.asarray([num_distributions, int(class_count)], dtype=np.int64)
-            if batch_shape is not None
-            else np.asarray([-1, int(class_count)], dtype=np.int64)
-        )
-        reshape_2d_shape = ctx.builder.add_initializer_from_array(
-            name=ctx.fresh_name("categorical_shape_2d"),
-            array=reshape_2d_target,
-        )
-        logits_2d = ctx.builder.Reshape(
-            logits_val,
-            reshape_2d_shape,
-            _outputs=[ctx.fresh_name("categorical_logits_2d")],
-        )
-        logits_2d.type = logits_val.type
-        logits_2d.shape = ir.Shape((rows, int(class_count)))
-
-        probs = ctx.builder.Softmax(
-            logits_2d,
-            axis=1,
-            _outputs=[ctx.fresh_name("categorical_probs")],
-        )
-        probs.type = logits_2d.type
-        probs.shape = logits_2d.shape
-
-        opset = int(getattr(ctx.builder, "opset", 21))
-        if opset <= 21:
-            sampled = ctx.builder.Multinomial(
-                probs,
-                _outputs=[ctx.fresh_name("categorical_sampled")],
-                sample_size=1,
-                dtype=int(ir.DataType.INT64.value),
-                seed=0.0,
-            )
-            sampled.type = ir.TensorType(ir.DataType.INT64)
-            sampled.shape = ir.Shape((rows, 1))
-
-            squeeze_axes = ctx.builder.add_initializer_from_array(
-                name=ctx.fresh_name("categorical_squeeze_axes"),
-                array=np.asarray([1], dtype=np.int64),
-            )
-            sampled_1d = ctx.builder.Squeeze(
-                sampled,
-                squeeze_axes,
-                _outputs=[ctx.fresh_name("categorical_sampled_1d")],
-            )
-            sampled_1d.type = sampled.type
-            sampled_1d.shape = ir.Shape((rows,))
+        if int(getattr(ctx.builder, "opset", 21)) <= 21:
+            classes = _draw_multinomial(ctx, logits, shape)
         else:
-            # ORT does not implement Multinomial(22) yet; use Gumbel-max fallback.
-            rng_dtype = getattr(
-                getattr(logits_2d, "type", None), "dtype", ir.DataType.FLOAT
-            )
-            if rng_dtype not in {
-                ir.DataType.FLOAT16,
-                ir.DataType.BFLOAT16,
-                ir.DataType.FLOAT,
-                ir.DataType.DOUBLE,
-            }:
-                rng_dtype = ir.DataType.FLOAT
-            uniform = ctx.builder.RandomUniformLike(
-                logits_2d,
-                _outputs=[ctx.fresh_name("categorical_uniform")],
-                low=float(np.finfo(np.float32).tiny),
-                high=1.0,
-                dtype=int(rng_dtype.value),
-                seed=0.0,
-            )
-            uniform.type = ir.TensorType(rng_dtype)
-            uniform.shape = logits_2d.shape
-
-            log_u = ctx.builder.Log(
-                uniform,
-                _outputs=[ctx.fresh_name("categorical_log_u")],
-            )
-            log_u.type = uniform.type
-            log_u.shape = uniform.shape
-
-            neg_log_u = ctx.builder.Neg(
-                log_u,
-                _outputs=[ctx.fresh_name("categorical_neg_log_u")],
-            )
-            neg_log_u.type = uniform.type
-            neg_log_u.shape = uniform.shape
-
-            log_neg_log_u = ctx.builder.Log(
-                neg_log_u,
-                _outputs=[ctx.fresh_name("categorical_log_neg_log_u")],
-            )
-            log_neg_log_u.type = uniform.type
-            log_neg_log_u.shape = uniform.shape
-
-            gumbel = ctx.builder.Neg(
-                log_neg_log_u,
-                _outputs=[ctx.fresh_name("categorical_gumbel")],
-            )
-            gumbel.type = uniform.type
-            gumbel.shape = uniform.shape
-
-            noisy_logits = ctx.builder.Add(
-                logits_2d,
-                gumbel,
-                _outputs=[ctx.fresh_name("categorical_noisy_logits")],
-            )
-            noisy_logits.type = logits_2d.type
-            noisy_logits.shape = logits_2d.shape
-
-            sampled_1d = ctx.builder.ArgMax(
-                noisy_logits,
-                _outputs=[ctx.fresh_name("categorical_sampled_1d")],
-                axis=1,
-                keepdims=0,
-                select_last_index=0,
-            )
-            sampled_1d.type = ir.TensorType(ir.DataType.INT64)
-            sampled_1d.shape = ir.Shape((rows,))
-
-        out_dtype = getattr(getattr(out_spec, "type", None), "dtype", ir.DataType.INT32)
-        sampled_cast = ctx.builder.Cast(
-            sampled_1d,
-            _outputs=[ctx.fresh_name("categorical_sampled_cast")],
-            to=int(out_dtype.value),
-        )
-        sampled_cast.type = ir.TensorType(out_dtype)
-        sampled_cast.shape = sampled_1d.shape
-
-        if batch_shape is not None:
-            out_shape_source = ctx.builder.add_initializer_from_array(
-                name=ctx.fresh_name("categorical_out_shape"),
-                array=np.asarray(batch_shape, dtype=np.int64),
-            )
-        else:
-            logits_shape_value = ctx.builder.Shape(
-                logits_val,
-                _outputs=[ctx.fresh_name("categorical_logits_shape")],
-            )
-            logits_shape_value.type = ir.TensorType(ir.DataType.INT64)
-            logits_shape_value.shape = ir.Shape((logits_rank,))
-            if logits_rank <= 1:
-                out_shape_source = ctx.builder.add_initializer_from_array(
-                    name=ctx.fresh_name("categorical_out_shape_empty"),
-                    array=np.asarray([], dtype=np.int64),
-                )
-            else:
-                starts = _const_i64(
-                    ctx,
-                    np.asarray([0], dtype=np.int64),
-                    "categorical_out_shape_slice_start",
-                )
-                ends = _const_i64(
-                    ctx,
-                    np.asarray([logits_rank - 1], dtype=np.int64),
-                    "categorical_out_shape_slice_end",
-                )
-                axes = _const_i64(
-                    ctx,
-                    np.asarray([0], dtype=np.int64),
-                    "categorical_out_shape_slice_axes",
-                )
-                steps = _const_i64(
-                    ctx,
-                    np.asarray([1], dtype=np.int64),
-                    "categorical_out_shape_slice_steps",
-                )
-                out_shape_source = ctx.builder.Slice(
-                    logits_shape_value,
-                    starts,
-                    ends,
-                    axes,
-                    steps,
-                    _outputs=[ctx.fresh_name("categorical_out_shape_dynamic")],
-                )
-                out_shape_source.type = ir.TensorType(ir.DataType.INT64)
-                out_shape_source.shape = ir.Shape((logits_rank - 1,))
-
-        desired_name = getattr(out_spec, "name", None) or ctx.fresh_name(
-            "categorical_out"
-        )
-        result = ctx.builder.Reshape(
-            sampled_cast,
-            out_shape_source,
-            _outputs=[desired_name],
-        )
-        if getattr(out_spec, "type", None) is not None:
-            result.type = out_spec.type
-        else:
-            result.type = ir.TensorType(out_dtype)
-        if getattr(out_spec, "shape", None) is not None:
-            result.shape = out_spec.shape
-        elif batch_shape is not None:
-            result.shape = ir.Shape(batch_shape)
+            classes = _draw_largest(ctx, logits, shape)
+        dtype = numpy_dtype_to_ir(np.dtype(out_var.aval.dtype))
+        result = cast_value_to_dtype(ctx, classes, dtype, name_hint="categorical_out")
         ctx.bind_value_for_var(out_var, result)
 
     @classmethod
@@ -506,7 +332,7 @@ class RandomCategoricalPlugin(PrimitiveLeafPlugin):
                 key: ArrayLike,
                 logits: ArrayLike,
                 axis: int = -1,
-                shape: tuple[int, ...] | list[int] | None = None,
+                shape: tuple[Any, ...] | list[Any] | None = None,
                 replace: bool = True,
                 mode: str | None = None,
             ) -> ArrayLike:
@@ -515,17 +341,13 @@ class RandomCategoricalPlugin(PrimitiveLeafPlugin):
                     return orig(
                         key, logits, axis=axis, shape=shape, replace=replace, mode=mode
                     )
-                shape_param = (
-                    None if shape is None else tuple(int(dim) for dim in shape)
-                )
-                return cls._PRIM.bind(
-                    key,
-                    jnp.asarray(logits),
-                    axis=int(axis),
-                    shape=shape_param,
-                    replace=bool(replace),
-                    mode=mode,
-                )
+                logits = jnp.asarray(logits)
+                is_last = logits.ndim > 0 and axis in (-1, logits.ndim - 1)
+                if shape is not None or not (replace and is_last):
+                    raise NotImplementedError("JAX samples with its own operations")
+                if not isinstance(logits.shape[-1], int):
+                    raise NotImplementedError("Multinomial needs a known class count")
+                return cls._PRIM.bind(key, logits)
 
             return _patched
 
@@ -540,25 +362,10 @@ class RandomCategoricalPlugin(PrimitiveLeafPlugin):
 
 
 @RandomCategoricalPlugin._PRIM.def_impl
-def _random_categorical_impl(
-    key: ArrayLike,
-    logits: ArrayLike,
-    *,
-    axis: int = -1,
-    shape: tuple[int, ...] | None = None,
-    replace: bool = True,
-    mode: str | None = None,
-) -> ArrayLike:
+def _random_categorical_impl(key: ArrayLike, logits: ArrayLike) -> ArrayLike:
     orig = getattr(
         RandomCategoricalPlugin._PRIM,
         "__orig_impl__categorical",
         jax.random.categorical,
     )
-    return orig(
-        key,
-        logits,
-        axis=axis,
-        shape=shape,
-        replace=replace,
-        mode=mode,
-    )
+    return orig(key, logits)

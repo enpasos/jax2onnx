@@ -200,9 +200,8 @@ With `return_mode="ir"`, you can save the returned model using
 moves the data to a separate file. A tensor whose size equals
 `size_threshold_bytes` now goes into that file as well.
 
-For direct export, `to_onnx(..., return_mode="file")` uses
-`onnx.save_model`. Its handling of state metadata and external data
-is unchanged.
+Direct export with `to_onnx(..., return_mode="file")` uses the same writer, with
+a threshold of 1 MiB.
 
 ## What is not promised
 

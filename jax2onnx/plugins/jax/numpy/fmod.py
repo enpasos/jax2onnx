@@ -24,6 +24,7 @@ from jax2onnx.plugins.jax._batching_utils import broadcast_batcher_compat
 from jax2onnx.plugins.jax.lax._index_utils import _builder_op
 from jax2onnx.plugins.jax.lax._integer_division import safe_divisor
 from jax2onnx.plugins.jax.numpy._common import (
+    abstract_eval_via_jax,
     get_orig_impl,
     jnp_binding_specs,
     make_jnp_primitive,
@@ -35,25 +36,6 @@ from jax2onnx.plugins.plugin_system import (
 
 
 _FMOD_PRIM: Final = make_jnp_primitive("jax.numpy.fmod")
-
-
-def _abstract_eval_via_orig_binary(
-    prim: Any,
-    func_name: str,
-    x: AbstractValue,
-    y: AbstractValue,
-) -> ShapedArray:
-    x_shape = tuple(getattr(x, "shape", ()))
-    y_shape = tuple(getattr(y, "shape", ()))
-    x_dtype: np.dtype[Any] = np.dtype(x.dtype)
-    y_dtype: np.dtype[Any] = np.dtype(y.dtype)
-    x_spec = jax.ShapeDtypeStruct(x_shape, x_dtype)
-    y_spec = jax.ShapeDtypeStruct(y_shape, y_dtype)
-    orig = get_orig_impl(prim, func_name)
-    out = jax.eval_shape(lambda a, b: orig(a, b), x_spec, y_spec)
-    out_shape = tuple(getattr(out, "shape", ()))
-    out_dtype = np.dtype(out.dtype)
-    return ShapedArray(out_shape, out_dtype)
 
 
 def _cast_to_dtype(
@@ -138,11 +120,8 @@ class JnpFmodPlugin(PrimitiveLeafPlugin):
         x: AbstractValue,
         y: AbstractValue,
     ) -> ShapedArray:
-        return _abstract_eval_via_orig_binary(
-            JnpFmodPlugin._PRIM,
-            JnpFmodPlugin._FUNC_NAME,
-            x,
-            y,
+        return abstract_eval_via_jax(
+            get_orig_impl(JnpFmodPlugin._PRIM, JnpFmodPlugin._FUNC_NAME), x, y
         )
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
@@ -177,7 +156,7 @@ class JnpFmodPlugin(PrimitiveLeafPlugin):
         if callable(producer) and producer() is not None:
             desired_name = ctx.fresh_name("jnp_fmod_out")
 
-        if np.issubdtype(out_dtype, np.floating):
+        if jnp.issubdtype(out_dtype, np.floating):
             result = ctx.builder.Mod(x_ready, y_ready, fmod=1, _outputs=[desired_name])
             if getattr(out_spec, "type", None) is not None:
                 result.type = out_spec.type
@@ -223,7 +202,7 @@ class JnpFmodPlugin(PrimitiveLeafPlugin):
     @classmethod
     def binding_specs(cls) -> list[AssignSpec | MonkeyPatchSpec]:
         specs: list[AssignSpec | MonkeyPatchSpec] = jnp_binding_specs(
-            cls._PRIM, cls._FUNC_NAME, operand_type=jnp.number
+            cls._PRIM, cls._FUNC_NAME
         )
         return specs
 

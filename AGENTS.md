@@ -93,7 +93,9 @@ Read the relevant guide before editing a subsystem:
   canonical bindings. Convert dtypes with `Cast` through
   `cast_value_to_dtype(...)`, `cast_param_like(...)` or `ctx.cast_like(...)`;
   a policy test rejects `CastLike`, which ONNX Runtime before 1.30 cannot load
-  on a float16 constant. Preserve integer arithmetic and overflow semantics.
+  on a float16 constant. Ask `jnp.issubdtype` for the kind of a type; NumPy does
+  not know bfloat16 and the 4-bit integers, and a policy test rejects it.
+  Preserve integer arithmetic and overflow semantics.
   Check low-precision changes with caller-owned x64 both disabled and enabled.
 - **Emit Q/DQ nodes through `plugins/_qdq_utils.py`.** Keep the explicit zero
   point on both nodes and dequantize in the scale's precision before casting;
@@ -195,12 +197,11 @@ checks actually completed, failures, and any untested stacks or integrations.
 - Patched APIs must be looked up at call time in tests, for example
   `lambda x: jnp.expm1(x)`. A function reference captured before conversion can
   bypass the plugin and silently test JAX's decomposition instead.
-- A patched function's primitive `def_impl` runs whenever the primitive is bound
-  to concrete values during conversion, for example under
-  `jax.ensure_compile_time_eval()`. It must accept the operands and parameters
-  exactly as the patch binds them (`bind(*arrays, axis=...)` for `jnp.stack`).
-  Traced testcases only run `lower`, so add a testcase that calls the patched
-  API under `jax.ensure_compile_time_eval()` to cover eager execution.
+- A patched function that is called under `jax.ensure_compile_time_eval()` runs
+  the original JAX function. A primitive that JAX has already recorded is
+  evaluated with its `def_impl` when its operands are concrete. `def_impl` must
+  accept the operands and parameters exactly as the patch binds them
+  (`bind(*arrays, axis=...)` for `jnp.stack`).
 - `def_impl` also defines the derivative and the missing batching rules of a
   primitive that `jax.jit`, `lax.scan` or `lax.cond` has recorded. Do not write
   derivative rules by hand; see the [plugin guide](docs/developer_guide/plugin_system.md).

@@ -44,7 +44,7 @@ _CONJ_PRIM: Final = make_jnp_primitive("jax.numpy.conj")
             "testcase": "jnp_conj_real",
             "callable": lambda x: jnp.conj(x),
             "input_shapes": [(4,)],
-            "post_check_onnx_graph": EG(["Identity:4"], no_unused_inputs=True),
+            "post_check_onnx_graph": EG([], no_unused_inputs=True),
         },
         {
             "testcase": "jnp_conj_complex64",

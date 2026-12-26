@@ -21,6 +21,7 @@ import doctest
 import importlib
 import io
 import logging
+import tempfile
 from types import ModuleType
 from typing import Any
 
@@ -242,6 +243,22 @@ def examples(text: str) -> Iterator[tuple[str, Example, list[Any]]]:
             yield " ".join(part.source.split()), example, leaves
 
 
+def check(functions: list[tuple[str, str]], opset: int) -> Counter[str]:
+    """Export the examples of ``functions``, print the problems and count the results."""
+    counts: Counter[str] = Counter()
+    for name, text in functions:
+        for source, example, expected in examples(text):
+            problem = example.problem(opset, expected)
+            if problem is None:
+                counts["agree with JAX"] += 1
+                continue
+            known = KNOWN.get(name)
+            counts["differ as expected" if known else "differ"] += 1
+            print(f"{'known ' if known else ''}{name}: {source[:120]}")
+            print(f"    {known or problem[:300]}")
+    return counts
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--opset", type=int, default=23)
@@ -253,18 +270,10 @@ def main() -> int:
     index, parts = (int(number) for number in arguments.part.split("/"))
     logging.disable(logging.WARNING)
 
-    counts: Counter[str] = Counter()
     functions = [f for f in documented_functions() if arguments.only in f[0]]
-    for name, text in functions[index::parts]:
-        for source, example, expected in examples(text):
-            problem = example.problem(arguments.opset, expected)
-            if problem is None:
-                counts["agree with JAX"] += 1
-                continue
-            known = KNOWN.get(name)
-            counts["differ as expected" if known else "differ"] += 1
-            print(f"{'known ' if known else ''}{name}: {source[:120]}")
-            print(f"    {known or problem[:300]}")
+    # Some examples write files.
+    with tempfile.TemporaryDirectory() as folder, contextlib.chdir(folder):
+        counts = check(functions[index::parts], arguments.opset)
     total = sum(counts.values())
     print(f"{total} examples: " + ", ".join(f"{n} {k}" for k, n in counts.items()))
     return 1 if counts["differ"] or not total else 0

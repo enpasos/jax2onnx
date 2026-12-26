@@ -19,12 +19,15 @@ from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass, replace
 import logging
 import os
+import re
+
 import jax
 from jax import export as jax_export
 import numpy as np
 import onnx_ir as ir
 from onnx_ir.traversal import RecursiveGraphIterator
 
+from jax2onnx._compat.jax import InconclusiveDimensionOperation
 from jax2onnx.ir_utils import (
     ir_shape_from_dims,
     iter_ir_functions,
@@ -40,16 +43,13 @@ from jax2onnx.plugins.plugin_system import (
 from jax2onnx.plugins.jax._autodiff_utils import derive_missing_rules
 from jax2onnx.plugins._ir_shapes import _as_ir_dim_label
 from jax2onnx.plugins._runtime_flags import runtime_flag_scope
-from jax2onnx.plugins._module_state import trace_module_state
+from jax2onnx.plugins._module_state import name_in_errors, trace_module_state
 from jax2onnx.plugins._function_calls import drop_unused_state
 from jax2onnx.plugins.jax.random._physicalize import physicalize_closed_jaxpr
 
 from .ir_context import IRContext
-from .branch_outputs import separate_branch_outputs
 from .bfloat16_legalization import legalize_bfloat16_operators
-from .unsupported_fusions import avoid_unsupported_fusions
-from .runtime_types import use_supported_types
-from .int64_extrema import compare_int64_exactly
+from .branch_outputs import separate_outputs
 from .ir_versions import raise_ir_version_for_dtypes
 from .ir_optimizations import optimize_graph
 from .interface_names import (
@@ -58,7 +58,11 @@ from .interface_names import (
     name_interface,
 )
 from .name_scopes import module_call_scopes
+from .runtime_types import use_supported_types
+from .int64_extrema import compare_int64_exactly
+from .random_seeds import seed_nested_random_operators
 from .source_names import SourceNames, source_names_scope
+from .unsupported_fusions import avoid_unsupported_fusions
 from .state_inputs import StateInputs
 from .function_scope import FunctionRegistry
 from . import lowering_dispatch as _lowering_dispatch
@@ -74,6 +78,12 @@ _ORT_SAFE_IR_VERSION: int = 10
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 _NHWC_TO_NCHW_PERM: tuple[int, int, int, int] = (0, 3, 1, 2)
 _NCHW_TO_NHWC_PERM: tuple[int, int, int, int] = (0, 2, 3, 1)
+_UNDECIDED_SIZES_NOTE: str = (
+    "The export must work for every size of an axis whose size is unknown. If your model "
+    'accepts only some sizes, name them in the shape of the input: "4*H" stands for a '
+    'multiple of 4, and "T + 7" for at least 8. For a largest size, use '
+    "jax.export.symbolic_shape with constraints."
+)
 _current_eqn_scope: Callable[..., object] = _lowering_dispatch.current_eqn_scope
 _staged_lowering_metadata: Callable[..., object] = (
     _lowering_dispatch.staged_lowering_metadata
@@ -316,7 +326,8 @@ def _build_and_finalize_ir_model(
     use_supported_types(ir_model)
     compare_int64_exactly(ir_model)
     avoid_unsupported_fusions(ir_model)
-    separate_branch_outputs(ir_model)
+    separate_outputs(ir_model)
+    seed_nested_random_operators(ir_model)
 
     _finalize_model_value_shapes(ir_model)
     raise_ir_version_for_dtypes(ir_model)
@@ -501,6 +512,23 @@ def _bind_jaxpr_outputs(
     _LayoutAdapter(ctx).bind_outputs(jpr, outputs_as_nchw=outputs_as_nchw)
 
 
+@contextmanager
+def _explain_undecided_sizes(inputs: Sequence[jax.ShapeDtypeStruct]) -> Iterator[None]:
+    """Add a hint if JAX cannot decide whether a shape fits for every unknown size."""
+    try:
+        yield
+    except (InconclusiveDimensionOperation, TypeError, ValueError) as error:
+        has_unknown_size = not all(
+            isinstance(size, int) for spec in inputs for size in spec.shape
+        )
+        if has_unknown_size and (
+            isinstance(error, InconclusiveDimensionOperation)
+            or re.search(r"\b(floordiv|mod|min|max)\(", str(error))
+        ):
+            error.add_note(_UNDECIDED_SIZES_NOTE)
+        raise
+
+
 def _trace_to_jaxpr(
     *,
     fn: Callable[..., Any],
@@ -525,7 +553,8 @@ def _trace_to_jaxpr(
     def _wrapped(*xs: Any) -> Any:
         return fn(*xs, **frozen_params)
 
-    with _activate_plugin_worlds():
+    name_in_errors(_wrapped, fn)
+    with _activate_plugin_worlds(), _explain_undecided_sizes(sds_list):
         closed, result = trace_module_state(_wrapped, *sds_list)
     if os.environ.get("J2O_PRINT_JAXPR", "0") == "1":
         try:

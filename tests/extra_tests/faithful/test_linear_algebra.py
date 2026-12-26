@@ -10,6 +10,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import jax.scipy.linalg as jsl
+import jax.scipy.sparse.linalg as iterative
 import numpy as np
 import pytest
 
@@ -43,6 +44,23 @@ _SYSTEMS: dict[str, tuple[Callable[..., Any], tuple[np.ndarray, ...]]] = {
 def test_linear_systems_match_jax(name: str) -> None:
     function, arrays = _SYSTEMS[name]
     assert_matches_jax(function, *arrays, **_TOLERANCE)
+
+
+@pytest.mark.parametrize("name", ["cg", "gmres", "bicgstab"])
+def test_iterative_solvers_match_jax(name: str) -> None:
+    matrix = _MATRIX @ _MATRIX.T
+
+    def solve(a: jax.Array, b: jax.Array) -> Any:
+        """Two systems at once, which JAX solves as a tree of arrays."""
+        systems = {"dense": b, "diagonal": 2 * b}
+        solution, _ = getattr(iterative, name)(
+            lambda x: {"dense": a @ x["dense"], "diagonal": 3 * x["diagonal"]},
+            systems,
+            tol=1e-6,
+        )
+        return solution
+
+    assert_matches_jax(solve, matrix, _VECTOR, rtol=1e-3, atol=1e-3)
 
 
 def test_the_batch_can_be_symbolic() -> None:

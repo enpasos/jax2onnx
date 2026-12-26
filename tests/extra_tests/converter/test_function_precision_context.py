@@ -229,8 +229,8 @@ def _record_calls(monkeypatch, name):
     calls = []
     original = plugin_system.record_call
 
-    def record(function, *args):
-        call, *rest = original(function, *args)
+    def record(settings, function, *args):
+        call, *rest = original(settings, function, *args)
         if function.__name__ == name:
             calls.append(call)
         return call, *rest

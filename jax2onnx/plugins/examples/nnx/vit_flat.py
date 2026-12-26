@@ -102,8 +102,7 @@ register_example(
             "post_check_onnx_graph": EG(
                 [
                     "Reshape:Bx7x4x7x4x1 -> Transpose:Bx7x7x4x4x1 -> "
-                    "Reshape:Bx49x16 -> Reshape:?x16 -> Gemm:?x256 -> "
-                    "Reshape:Bx49x256"
+                    "Reshape:?x16 -> Gemm:?x256 -> Reshape:Bx49x256"
                 ],
                 symbols={"B": None},
                 no_unused_inputs=True,
@@ -552,7 +551,7 @@ class ConcatClsToken(nnx.Module):
 
     def __call__(self, x: jnp.ndarray) -> jnp.ndarray:
         batch_size = x.shape[0]
-        cls_tokens = jnp.tile(self.cls_token.value, (batch_size, 1, 1))
+        cls_tokens = jnp.tile(self.cls_token[...], (batch_size, 1, 1))
         x = jnp.concatenate([cls_tokens, x], axis=1)
         return x
 
@@ -595,7 +594,7 @@ class PositionalEmbedding(nnx.Module):
         )
 
     def __call__(self, x: jnp.ndarray) -> jnp.ndarray:
-        x = x + self.positional_embedding.value
+        x = x + self.positional_embedding[...]
         return x
 
 

@@ -3,15 +3,27 @@
 from __future__ import annotations
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 
 from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
 )
+
+
+def _magnitude(z: jax.Array) -> jax.Array:
+    """Absolute value of complex numbers."""
+    a, b = jax.lax.abs(jax.lax.real(z)), jax.lax.abs(jax.lax.imag(z))
+    larger, smaller = jax.lax.max(a, b), jax.lax.min(a, b)
+    # Dividing first keeps the squares in range. Zero and infinity need no root.
+    has_root = (larger > 0) & (larger < np.inf)
+    ratio = jnp.where(has_root, smaller, 0) / jnp.where(has_root, larger, 1)
+    return larger * jax.lax.sqrt(1 + ratio * ratio)
 
 
 @register_native_primitive(
@@ -53,6 +65,9 @@ class AbsPlugin(PrimitiveLeafPlugin):
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         x_var = eqn.invars[0]
         out_var = eqn.outvars[0]
+        if jnp.issubdtype(x_var.aval.dtype, jnp.complexfloating):
+            lower_decomposition(ctx, eqn, _magnitude)
+            return
 
         x_val = ctx.require_value_for_var(x_var)
         out_spec = ctx.allocate_value_for_var(

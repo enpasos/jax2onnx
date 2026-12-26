@@ -77,7 +77,7 @@ class KnownWindows:
         return len(np.unique(positions, axis=0)) == len(positions)
 
 
-def _window_sizes(eqn: JaxprEqn) -> tuple[Any, ...]:
+def window_sizes(eqn: JaxprEqn) -> tuple[Any, ...]:
     """The size of an updated window on each axis of the operand."""
     operand, _, updates = eqn.invars
     numbers = eqn.params["dimension_numbers"]
@@ -104,7 +104,7 @@ def one_known_window(
     entries = ctx.known_integers(indices)
     if entries is None:
         return None
-    sizes = _window_sizes(eqn)
+    sizes = window_sizes(eqn)
     starts: list[Any] = [0] * len(sizes)
     for axis, start in zip(named, entries, strict=True):
         limit = operand.aval.shape[axis] - sizes[axis]
@@ -123,7 +123,7 @@ def known_windows(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> KnownWindows |
     numbers = eqn.params["dimension_numbers"]
     shape = operand.aval.shape
     removed = {*numbers.inserted_window_dims, *numbers.operand_batching_dims}
-    sizes = _window_sizes(eqn)
+    sizes = window_sizes(eqn)
     written = tuple(
         axis
         for axis in range(len(shape))

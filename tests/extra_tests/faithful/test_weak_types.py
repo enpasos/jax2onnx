@@ -19,6 +19,7 @@ import pytest
 from jax2onnx import to_onnx
 from jax2onnx.converter.conversion_api import _activate_plugin_worlds
 from jax2onnx.plugins.plugin_system import import_all_plugins
+from tests.extra_tests.helpers.runtime import assert_matches_jax
 
 
 def _twos() -> jax.Array:
@@ -139,3 +140,88 @@ def test_several_results_keep_their_container(function: Callable[..., Any]) -> N
         return results
 
     to_onnx(program, [(2,)])
+
+
+_FLOAT_CALLS: dict[str, Callable[[Any, Any], Any]] = {
+    "arctan2": lambda a, b: jnp.arctan2(a, b),
+    "clip": lambda a, b: jnp.clip(a, b, 3.0),
+    "copysign": lambda a, b: jnp.copysign(a, b),
+    "floor_divide": lambda a, b: jnp.floor_divide(a, b),
+    "fmod": lambda a, b: jnp.fmod(a, b),
+    "hypot": lambda a, b: jnp.hypot(a, b),
+    "remainder": lambda a, b: jnp.remainder(a, b),
+    "squareplus": lambda a, b: jax.nn.squareplus(a, b),
+}
+_INTEGER_CALLS: dict[str, Callable[[Any, Any], Any]] = {
+    "bitwise_and": lambda a, b: jnp.bitwise_and(a, b),
+    "bitwise_left_shift": lambda a, b: jnp.bitwise_left_shift(a, b),
+    "bitwise_or": lambda a, b: jnp.bitwise_or(a, b),
+    "bitwise_right_shift": lambda a, b: jnp.bitwise_right_shift(a, b),
+    "bitwise_xor": lambda a, b: jnp.bitwise_xor(a, b),
+    "clip": lambda a, b: jnp.clip(a, b, 4),
+    "floor_divide": lambda a, b: jnp.floor_divide(a, b),
+    "fmod": lambda a, b: jnp.fmod(a, b),
+    "left_shift": lambda a, b: jnp.left_shift(a, b),
+    "right_shift": lambda a, b: jnp.right_shift(a, b),
+}
+
+
+@pytest.mark.parametrize("number_first", [False, True])
+@pytest.mark.parametrize("x64", [False, True])
+@pytest.mark.parametrize(
+    ("name", "dtype"),
+    [(name, dtype) for name in _FLOAT_CALLS for dtype in ("float16", "float32")]
+    + [(name, dtype) for name in _INTEGER_CALLS for dtype in ("int8", "int32")],
+)
+def test_a_number_beside_an_array(
+    name: str, dtype: str, x64: bool, number_first: bool
+) -> None:
+    integers = dtype.startswith("int")
+    call = (_INTEGER_CALLS if integers else _FLOAT_CALLS)[name]
+    number = 2 if integers else 0.5
+    x = np.asarray([1, 3, 2, 4] if integers else [0.75, 2.5, 1.25, 0.6], dtype=dtype)
+    with jax.enable_x64(x64):
+        assert_matches_jax(
+            (
+                (lambda x: call(number, x))
+                if number_first
+                else (lambda x: call(x, number))
+            ),
+            x,
+        )
+
+
+@pytest.mark.parametrize(
+    "bounds", [(0.5, 2.5), (None, 1.5), (0.5, None), (np.float32(0.5), 3)]
+)
+def test_integers_between_fractional_bounds(bounds: tuple[Any, Any]) -> None:
+    """The result was an integer, and the bounds lost their fraction."""
+    x = np.asarray([0, 1, 2, 3], dtype=np.int32)
+    assert_matches_jax(lambda x: jnp.clip(x, *bounds), x)
+
+
+@pytest.mark.parametrize("name", ["celu", "elu", "leaky_relu"])
+def test_learned_activation_parameters(name: str) -> None:
+    x = np.linspace(-2.0, 2.0, 6, dtype=np.float32).reshape(2, 3)
+    slope = np.asarray([0.2, 0.5, 1.5], dtype=np.float32)
+    assert_matches_jax(lambda x, a: getattr(jax.nn, name)(x, a), x, slope)
+
+
+@pytest.mark.parametrize(
+    "name", "celu elu gelu hard_tanh leaky_relu relu relu6 selu softplus".split()
+)
+def test_activations_of_integers(name: str) -> None:
+    x = np.asarray([-3, -1, 0, 2, 7], dtype=np.int32)
+    assert_matches_jax(lambda x: getattr(jax.nn, name)(x), x)
+
+
+def test_operators_keep_their_methods() -> None:
+    x = np.arange(6, dtype=np.float32).reshape(2, 3)
+    assert_matches_jax(lambda x: jnp.add.reduce(x, axis=1), x)
+    assert_matches_jax(lambda x: jnp.multiply.outer(x[0], x[1]), x)
+
+
+def test_masks_that_jax_accepts_only_outside_a_trace() -> None:
+    mask = np.asarray([True, False, True])
+    x = np.arange(6, dtype=np.float32).reshape(3, 2)
+    assert_matches_jax(lambda x: jnp.compress(mask, x, axis=0), x)

@@ -30,11 +30,11 @@ from jax.tree_util import (
 
 def _is_shape(value: object) -> bool:
     """Whether ``value`` is a shape such as ``("B", 3)``, not a container."""
-    return (
-        type(value) in (tuple, list)
-        and bool(value)
-        and all(isinstance(dim, (int, np.integer, str)) for dim in value)  # type: ignore[attr-defined]
-    )
+    if type(value) not in (tuple, list):
+        return False
+    sizes = [size for size in value if size is not None]  # type: ignore[attr-defined]
+    # A size of None is a mistake that is explained when the sizes are checked.
+    return bool(sizes) and all(isinstance(s, (int, np.integer, str)) for s in sizes)
 
 
 def _is_specification(value: object) -> bool:

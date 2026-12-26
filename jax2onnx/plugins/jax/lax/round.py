@@ -97,37 +97,18 @@ class RoundPlugin(PrimitiveLeafPlugin):
         if method == jax.lax.RoundingMethod.TO_NEAREST_EVEN:
             rounded = emit("Round", work)
         else:
-
-            def scalar(value: float) -> ir.Value:
-                return ctx.bind_const_for_var(
-                    object(), np.asarray(value, dtype=work_dtype.numpy())
-                )
-
-            zero, half, one, negative_one = (scalar(v) for v in (0.0, 0.5, 1.0, -1.0))
-            absolute = emit("Abs", work)
-            even = emit("Round", absolute)
-            # Only even-down ties need an increment. Adding 0.5 before Floor
-            # would incorrectly round the representable value just below 0.5.
-            tie = emit(
-                "Equal", emit("Sub", absolute, even), half, dtype=ir.DataType.BOOL
+            # Round moves half of the ties towards zero. For them, twice the
+            # distance is one with the opposite sign of the operand.
+            nearest = emit("Round", work)
+            distance = emit("Sub", nearest, work)
+            twice = emit("Add", distance, distance)
+            opposite_sign = emit("Neg", emit("Sign", work))
+            towards_zero = emit("Equal", twice, opposite_sign, dtype=ir.DataType.BOOL)
+            zero = ctx.bind_const_for_var(
+                object(), np.asarray(0, dtype=work_dtype.numpy())
             )
-            increment = ctx.builder.op(
-                "Cast",
-                [tie],
-                {"to": int(work_dtype.value)},
-                output=ir.Value(
-                    name=ctx.fresh_name("round_increment"),
-                    type=ir.TensorType(work_dtype),
-                    shape=work.shape,
-                ),
-            )
-            magnitude = emit("Add", even, increment)
-            is_zero = emit("Equal", work, zero, dtype=ir.DataType.BOOL)
-            sign_source = emit("Where", is_zero, emit("Div", one, work), work)
-            negative = emit("Less", sign_source, zero, dtype=ir.DataType.BOOL)
-            factor = emit("Where", negative, negative_one, one)
-            # Where need not transport -0: the final multiplication creates it.
-            rounded = emit("Mul", magnitude, factor)
+            # Subtracting zero keeps the sign of a negative zero.
+            rounded = emit("Sub", nearest, emit("Where", towards_zero, twice, zero))
 
         result = cast_value_to_dtype(
             ctx, rounded, target_dtype, name_hint="round_result"

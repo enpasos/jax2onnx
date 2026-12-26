@@ -49,9 +49,9 @@ def _np_dtype(x: DTypeLike) -> np.dtype[Any]:
 
 
 def _dtype_min_max(dtype: np.dtype[Any]) -> tuple[ScalarBound, ScalarBound]:
-    if np.issubdtype(dtype, np.floating):
+    if jnp.issubdtype(dtype, np.floating):
         return -jnp.inf, jnp.inf
-    if np.issubdtype(dtype, np.integer):
+    if jnp.issubdtype(dtype, np.integer):
         info = np.iinfo(dtype)
         return info.min, info.max
     if dtype == np.bool_:
@@ -319,10 +319,11 @@ class JnpClipPlugin(PrimitiveLeafPlugin):
                         raise TypeError("clip received both 'a_max' and 'max'")
                     a_max = max
 
-                x = jnp.asarray(a)
-                dtype = x.dtype
+                given = [bound for bound in (a_min, a_max) if bound is not None]
+                dtype = jnp.result_type(a, *given)
                 if dtype == jnp.bool_:
                     raise NotImplementedError("jnp.clip of booleans")
+                x = jnp.asarray(a, dtype=dtype)
                 lo_default, hi_default = _dtype_min_max(_np_dtype(dtype))
 
                 lo = jnp.asarray(lo_default if a_min is None else a_min, dtype=dtype)

@@ -29,7 +29,7 @@ from jax2onnx.plugins.plugin_system import (
             "doc": "https://onnx.ai/onnx/operators/onnx__ScatterND.html",
         },
     ],
-    since="1.0.0",
+    since="0.22.0",
     context="primitives.lax",
     component="select_and_scatter_add",
     testcases=[

@@ -2,19 +2,36 @@
 
 """Matrix decompositions as loops over the columns.
 
-``lower_decomposition`` exports these formulas. The number of nodes does not
-depend on the size of the matrix. Leading axes are batch axes, and one step
-treats all matrices of a batch.
+``lower_formula`` exports these formulas. The number of nodes does not depend on
+the size of the matrix. Leading axes are batch axes, and one step treats all
+matrices of a batch.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import lax
+
+from jax2onnx._compat.jax import JaxprEqn
+from jax2onnx.converter.typing_support import LoweringContextProtocol
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
+from jax2onnx.plugins.jax.lax._positions import with_valid_positions
+
+
+def lower_formula(
+    ctx: LoweringContextProtocol,
+    eqn: JaxprEqn,
+    formula: Callable[..., Any],
+    **params: Any,
+) -> None:
+    """Lower ``eqn`` as ``formula``, which only reads and writes valid positions."""
+    with with_valid_positions():
+        lower_decomposition(ctx, eqn, formula, **params)
 
 
 def _entry(x: jax.Array, position: jax.Array, axis: int) -> jax.Array:
@@ -232,6 +249,14 @@ def _triangularize(x: jax.Array) -> tuple[jax.Array, jax.Array]:
 
     a, taus = lax.scan(reflect, x, _positions(min(m, n))[:, None])
     return a, jnp.moveaxis(taus, 0, -1)
+
+
+def geqrf(x: jax.Array) -> tuple[jax.Array, jax.Array]:
+    """The factors of ``x`` as LAPACK stores them, with ``Q`` as reflections."""
+    _require_size(x)
+    if not min(x.shape[-2:]):
+        return x, jnp.zeros((*x.shape[:-2], 0), x.dtype)
+    return _triangularize(x)
 
 
 def hessenberg(x: jax.Array) -> tuple[jax.Array, jax.Array]:

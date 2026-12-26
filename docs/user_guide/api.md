@@ -21,9 +21,15 @@ model_path = to_onnx(
 )
 ```
 
-Use string dimensions such as `"B"` when you want symbolic dynamic axes.
+Use string dimensions such as `"B"` when you want symbolic dynamic axes. `None` and
+`-1` do not stand for an unknown size here and are refused. If a model accepts only some
+sizes, for example multiples of 4, see
+[Models that accept only some sizes](known_limitations.md#models-that-accept-only-some-sizes).
 
-For direct file export, set `return_mode="file"` and provide `output_path`.
+For direct file export, set `return_mode="file"` and provide `output_path`. Weights of at
+least 1 MiB go to a second file beside the model, such as `model.onnx.data`. Keep both
+files together. Another export to the same path replaces them. The second file also allows
+models with more than 2 GB, the limit of a single ONNX file.
 
 For a full export validation checklist, see
 [Validation & Deployment Readiness](validation.md).
@@ -49,6 +55,11 @@ single self-contained `.onnx` file instead of spilling large initializers into a
 `.onnx.data` sidecar. That is the easiest artifact shape to serve to
 `onnxruntime-web/wasm`.
 
+You can export in any thread, for example beside a training loop. Other threads use
+JAX as usual in the meantime. If two threads export, the second one waits for the first.
+A training step of Flax NNX changes the model in place, so export a copy that you make
+between two steps with `nnx.clone(model)`.
+
 ## Parameters To Reach For First
 
 - `inputs`: Positional input specs, either concrete arrays, `ShapeDtypeStruct` values, shape tuples like `("B", 128)`,
@@ -73,7 +84,7 @@ single self-contained `.onnx` file instead of spilling large initializers into a
 - `inputs_as_nchw` / `outputs_as_nchw`: Adapt the external ONNX interface to NCHW while keeping the traced JAX computation in its original layout.
 - `input_names` / `output_names`: Apply stable user-facing names after conversion.
 - `state` / `allow_unused_state`: Export chosen arrays of the model as named inputs
-  with saved defaults instead of anonymous constants. See
+  with saved defaults instead of constants. See
   [Model State as Inputs](state_inputs.md).
 
 ## Errors To Expect
@@ -119,9 +130,9 @@ for generator and runtime requirements.
 `prng_mode="onnx"` uses ONNX random operators instead of JAX's generator where
 ONNX has one. The graph is smaller, but the samples do not follow the key.
 
-### Migration from v0.21
+### Migration from v0.22
 
-Up to version 0.21 the default was `prng_mode="onnx"`. Models that draw random
+Up to version 0.22 the default was `prng_mode="onnx"`. Models that draw random
 numbers now give the samples of JAX and contain more nodes. Pass
 `prng_mode="onnx"` to keep the previous operators.
 

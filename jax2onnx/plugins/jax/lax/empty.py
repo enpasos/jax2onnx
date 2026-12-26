@@ -84,7 +84,7 @@ class EmptyPlugin(PrimitiveLeafPlugin):
             "doc": "https://onnx.ai/onnx/operators/onnx__Constant.html",
         }
     ],
-    since="1.0.0",
+    since="0.22.0",
     context="primitives.lax",
     component="empty2",
     testcases=[

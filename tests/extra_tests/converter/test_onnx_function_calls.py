@@ -8,7 +8,9 @@ from collections import OrderedDict
 from collections.abc import Callable
 from contextvars import ContextVar
 import functools
+import gc
 from typing import Any, NamedTuple
+import weakref
 
 import equinox as eqx
 from flax import nnx
@@ -21,6 +23,7 @@ import pytest
 
 from jax2onnx import UnfaithfulExportError, onnx_function, to_onnx
 from jax2onnx.plugins.flax import _module_state
+from jax2onnx.plugins.plugin_system import PLUGIN_REGISTRY
 
 _X = np.asarray([0.5, 2.0], dtype=np.float32)
 
@@ -149,6 +152,99 @@ def test_a_class_that_is_defined_again_is_a_function_again() -> None:
     assert _names(_check(lambda x: second(first(x)))) == ["Scale", "Scale"]
 
 
+def test_functions_with_the_same_name_keep_their_own_settings() -> None:
+    def define(namespace: str) -> Callable[[jax.Array], jax.Array]:
+        return onnx_function(_named, unique=True, namespace=namespace)
+
+    def _named(x: jax.Array) -> jax.Array:
+        return jnp.sin(x)
+
+    first = define("first")
+
+    def _named(x: jax.Array) -> jax.Array:  # noqa: F811
+        return jnp.sin(x)
+
+    second = define("second")
+    model = _check(lambda x: first(second(first(x))))
+    assert sorted(function.domain for function in model.functions) == [
+        "first._named.unique",
+        "second._named.unique",
+    ]
+
+
+def test_a_function_that_every_call_decorates_again_is_forgotten() -> None:
+    values: weakref.WeakSet[Any] = weakref.WeakSet()
+
+    def layer(x: jax.Array) -> jax.Array:
+        value = _Triple()
+        values.add(value)
+
+        @onnx_function(unique=True)
+        def scaled(x: jax.Array) -> jax.Array:
+            return value(x)
+
+        return scaled(x)
+
+    # Both calls have a function of their own, but the functions do the same.
+    assert _names(_check(lambda x: layer(layer(x)))) == ["scaled"]
+    entries = len(PLUGIN_REGISTRY)
+    for _ in range(20):
+        layer(_X)
+    gc.collect()
+    assert len(PLUGIN_REGISTRY) == entries and not values
+
+
+def test_a_class_can_be_forgotten() -> None:
+    layers = [onnx_function(type("Forgotten", (_Triple,), {}))()]
+    reference = weakref.ref(type(layers[0]))
+    assert _names(_check(lambda x: layers[0](x) + 1)) == ["Forgotten"]
+    layers.clear()
+    gc.collect()
+    assert reference() is None
+    assert _names(_check(lambda x: _block(x))) == ["_block"]
+
+
+class _Triple:
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return x * 3
+
+
+def _triple(x: jax.Array) -> jax.Array:
+    return x * 3
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        staticmethod(_triple),
+        classmethod(lambda cls, x: x * 3),
+        property(lambda self: _triple),
+        nnx.jit(lambda self, x: x * 3),
+        _Triple(),
+    ],
+    ids=["static method", "class method", "property", "jit", "object"],
+)
+def test_every_kind_of_method_can_be_the_call_of_a_class(call: Any) -> None:
+    layer = onnx_function(type("Triple", (nnx.Module,), {"__call__": call}))()
+    assert _names(_check(lambda x: layer(x) + 1)) == ["Triple"]
+    np.testing.assert_allclose(layer(_X), _X * 3)  # The class is as it was before.
+
+
+def test_an_inherited_call_is_one_function() -> None:
+    class Child(_Triple):
+        pass
+
+    class Extended(_Triple):
+        def __call__(self, x: jax.Array) -> jax.Array:
+            return super().__call__(x) + 1
+
+    for kind in (Child, _Triple, Extended):  # The base class is not the first one.
+        onnx_function(kind)
+    child, extended = Child(), Extended()
+    assert _names(_check(lambda x: child(x))) == ["Child"]
+    assert _names(_check(lambda x: extended(x))) == ["Extended", "_Triple"]
+
+
 def test_a_dropped_decorator_result_still_marks_the_function() -> None:
     onnx_function(_marked_by_a_statement)
     assert _names(_check(lambda x: _marked_by_a_statement(x))) == [
@@ -175,7 +271,7 @@ def test_outside_of_an_export_a_function_is_plain_python() -> None:
 def test_wrong_targets_are_explained() -> None:
     with pytest.raises(TypeError, match="write it below @staticmethod"):
         onnx_function(staticmethod(_plain))
-    with pytest.raises(TypeError, match="Decorate the class"):
+    with pytest.raises(TypeError, match="of type _Tool. Decorate its class"):
         onnx_function(_Tool(1.0))
 
 
@@ -388,6 +484,16 @@ _SETTINGS = {"scale": 2.0}
 @onnx_function
 def _reads_settings(x: jax.Array) -> jax.Array:
     return x * _SETTINGS["scale"]
+
+
+def test_an_exported_module_is_released() -> None:
+    layers = [_Layer()]
+    reference = weakref.ref(layers[0])
+    assert to_onnx(lambda x: layers[0](x) + 1, [(2,)]).functions
+
+    layers.clear()
+    gc.collect()
+    assert reference() is None
 
 
 def test_a_call_uses_the_values_of_its_moment() -> None:

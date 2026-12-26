@@ -27,20 +27,24 @@ def _extract_inner_jaxpr(params: dict[str, Any]) -> Tuple[Any, Iterable[Any]]:
     return inner, params.get("consts", ())
 
 
-def _single_device_mesh() -> Mesh:
-    devices = np.array(jax.devices()).reshape((jax.device_count(),))
-    return Mesh(devices, ("d",))
-
-
 def _shard_map_inline_add(x: np.ndarray) -> np.ndarray:
-    mesh = _single_device_mesh()
+    mesh = Mesh(jax.devices(), ("d",))
 
     @jax.shard_map(mesh=mesh, in_specs=(P(),), out_specs=P())
     def inner(val: np.ndarray) -> np.ndarray:
         return val + 1
 
-    with mesh:
-        return cast(np.ndarray, inner(x))
+    return cast(np.ndarray, inner(x))
+
+
+def _shard_map_split_axis(x: np.ndarray) -> np.ndarray:
+    mesh = Mesh(jax.devices()[:1], ("d",))
+
+    @jax.shard_map(mesh=mesh, in_specs=P("d"), out_specs=P("d"))
+    def inner(val: np.ndarray) -> np.ndarray:
+        return val * 2
+
+    return cast(np.ndarray, inner(x))
 
 
 @register_native_primitive(
@@ -70,9 +74,40 @@ class ShardMapPlugin(PrimitiveLeafPlugin):
         ctx.bind_captured_arrays(inner_jaxpr.constvars, consts)
 
         for outer_var, inner_var in zip(eqn.invars, inner_jaxpr.invars):
+            if outer_var.aval.shape != inner_var.aval.shape:
+                raise NotImplementedError(
+                    "The function in jax.shard_map takes a part of the array "
+                    f"{outer_var.aval}. Export it with a mesh of one device."
+                )
             ctx.bind_value_for_var(inner_var, ctx.get_value_for_var(outer_var))
 
         lower_jaxpr_eqns(ctx, inner_jaxpr, source="shard_map")
 
         for outer_var, inner_var in zip(eqn.outvars, inner_jaxpr.outvars):
             ctx.bind_value_for_var(outer_var, ctx.get_value_for_var(inner_var))
+
+
+@register_native_primitive(
+    jaxpr_primitive="pvary",
+    jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.lax.pvary.html",
+    onnx=[],
+    since="0.22.0",
+    context="primitives.lax",
+    component="pvary",
+    testcases=[
+        {
+            "testcase": "shard_map_split_axis",
+            "callable": _shard_map_split_axis,
+            "input_values": [np.array([[2.0, 3.0]], dtype=np.float32)],
+            "expected_output_shapes": [(1, 2)],
+            "expected_output_dtypes": [with_requested_dtype()],
+            "post_check_onnx_graph": EG(["Mul:1x2"], no_unused_inputs=True),
+        }
+    ],
+)
+class PVaryPlugin(PrimitiveLeafPlugin):
+    """The values stay the same. JAX notes that they can differ between devices."""
+
+    def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
+        for operand, result in zip(eqn.invars, eqn.outvars, strict=True):
+            ctx.bind_value_for_var(result, ctx.get_value_for_var(operand))

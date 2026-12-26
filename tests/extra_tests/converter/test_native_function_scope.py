@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import onnx
 import onnx_ir as ir
 import pytest
@@ -15,6 +16,7 @@ from jax2onnx.converter.function_scope import (
     FunctionScope,
 )
 from jax2onnx.converter.ir_context import IRContext
+from tests.extra_tests.helpers.runtime import assert_matches_jax
 
 
 def test_function_finalization_owns_its_body_and_preserves_metadata():
@@ -124,3 +126,16 @@ def test_repeated_calls_publish_the_same_native_definition_stored_in_the_registr
     assert len(calls) == 2
     assert all(node.op_type == function.name for node in calls)
     onnx.checker.check_model(ir.to_proto(model), full_check=True)
+
+
+@onnx_function
+def _returns_its_argument(x):
+    return jnp.transpose(x, (0, 1))
+
+
+def test_a_function_can_return_its_argument():
+    model = assert_matches_jax(
+        lambda x: _returns_its_argument(x) + 1, np.ones((2, 3), np.float32)
+    )
+    (function,) = model.functions
+    assert [node.op_type for node in function.node] == ["Identity"]

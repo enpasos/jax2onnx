@@ -19,12 +19,12 @@ from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax._batching_utils import broadcast_batcher_compat
 from jax2onnx.plugins.jax.numpy._common import (
+    abstract_eval_via_jax,
     get_orig_impl,
     jnp_binding_specs,
     make_jnp_primitive,
 )
 from jax2onnx.plugins.jax.numpy.right_shift import (
-    abstract_eval_via_orig_binary,
     lower_right_shift_core,
 )
 from jax2onnx.plugins.plugin_system import (
@@ -93,9 +93,10 @@ class JnpBitwiseRightShiftPlugin(PrimitiveLeafPlugin):
         x: AbstractValue,
         y: AbstractValue,
     ) -> ShapedArray:
-        return abstract_eval_via_orig_binary(
-            JnpBitwiseRightShiftPlugin._PRIM,
-            JnpBitwiseRightShiftPlugin._FUNC_NAME,
+        return abstract_eval_via_jax(
+            get_orig_impl(
+                JnpBitwiseRightShiftPlugin._PRIM, JnpBitwiseRightShiftPlugin._FUNC_NAME
+            ),
             x,
             y,
         )

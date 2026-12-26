@@ -30,6 +30,7 @@ def _initializer_callable(key: Any) -> Any:
     testcases=[
         {
             "testcase": "initializer",
+            "prng_mode": "threefry",
             "callable": _initializer_callable,
             "input_values": [np.zeros(2, np.uint32)],
             "expected_output_shapes": [(4, 5)],
@@ -41,6 +42,7 @@ def _initializer_callable(key: Any) -> Any:
         },
         {
             "testcase": "random_truncated_normal_positional",
+            "prng_mode": "threefry",
             "callable": lambda key: jax.random.truncated_normal(
                 key, -2.0, 2.0, (3, 3), jnp.float32
             ),
@@ -54,6 +56,7 @@ def _initializer_callable(key: Any) -> Any:
         },
         {
             "testcase": "random_truncated_normal_threefry",
+            "prng_mode": "threefry",
             "callable": lambda key: jax.random.truncated_normal(
                 jax.random.wrap_key_data(key), -2.0, 2.0, (3, 3), jnp.float32
             ),
@@ -78,10 +81,11 @@ def _initializer_callable(key: Any) -> Any:
             "expected_output_dtypes": [np.dtype(np.float32)],
             "run_only_f32_variant": True,
             "skip_numeric_validation": True,
-            "post_check_onnx_graph": EG(["RandomUniformLike:3x3"]),
+            "post_check_onnx_graph": EG(["RandomUniform:3x3x2 -> Mul"]),
         },
         {
             "testcase": "flax_dense_like_init",
+            "prng_mode": "threefry",
             "callable": lambda key, x: jax.random.truncated_normal(
                 key, -2.0, 2.0, (x.shape[-1], 128), jnp.float32
             ),

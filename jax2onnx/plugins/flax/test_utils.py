@@ -87,9 +87,9 @@ def _extract_raw_key(rngs: Any) -> Any | None:
         return None
     if isinstance(rngs, nnx.Rngs):
         if "params" in rngs:
-            return rngs["params"].key.value
+            return rngs["params"].key.get_value()
         if "default" in rngs:
-            return rngs["default"].key.value
+            return rngs["default"].key.get_value()
         raise ValueError("NNX RNGs must define a 'params' or 'default' stream.")
     return rngs
 
@@ -220,9 +220,9 @@ def linen_to_nnx(
     if isinstance(rngs, nnx.Rngs):
         # Avoid mutating NNX RNG state during JAX tracing by using a raw key.
         if "params" in rngs:
-            rngs = rngs["params"].key.value
+            rngs = rngs["params"].key.get_value()
         elif "default" in rngs:
-            rngs = rngs["default"].key.value
+            rngs = rngs["default"].key.get_value()
         else:
             raise ValueError("NNX RNGs must define a 'params' or 'default' stream.")
     if rngs is None:

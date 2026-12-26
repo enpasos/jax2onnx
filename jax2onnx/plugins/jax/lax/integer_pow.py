@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
 
@@ -12,6 +13,8 @@ from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
+from jax2onnx.plugins.jax.lax._complex_forms import power_by_multiplication
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -25,6 +28,10 @@ from jax2onnx.plugins.plugin_system import (
         {
             "component": "Pow",
             "doc": "https://onnx.ai/onnx/operators/onnx__Pow.html",
+        },
+        {
+            "component": "Mul",
+            "doc": "https://onnx.ai/onnx/operators/onnx__Mul.html",
         },
         {
             "component": "Reciprocal",
@@ -50,6 +57,16 @@ from jax2onnx.plugins.plugin_system import (
             ),
         },
         {
+            "testcase": "integer_pow_of_integers",
+            "callable": lambda x: jax.lax.integer_pow(x, 7),
+            "input_values": [np.array([-70_000, 0, 3, 46_341], dtype=np.int32)],
+            "post_check_onnx_graph": EG(
+                [("Mul:4 -> Mul:4 -> Mul:4", {"counts": {"Mul": 4}})],
+                must_absent=["Pow"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
             "testcase": "integer_pow_reciprocal",
             "callable": lambda x: jax.lax.integer_pow(x, -1),
             "input_values": [np.array([1.0, 2.0, 4.0], dtype=np.float32)],
@@ -61,7 +78,11 @@ from jax2onnx.plugins.plugin_system import (
     ],
 )
 class IntegerPowPlugin(PrimitiveLeafPlugin):
-    """Lower ``lax.integer_pow`` to ONNX ``Pow`` with constant exponent."""
+    """Lower ``lax.integer_pow`` to ONNX ``Pow`` with constant exponent.
+
+    Integers are multiplied: ``Pow`` does not wrap them on overflow, and ONNX
+    does not define it for INT8, INT16 and unsigned numbers.
+    """
 
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
         base_var = eqn.invars[0]
@@ -69,6 +90,9 @@ class IntegerPowPlugin(PrimitiveLeafPlugin):
 
         params = getattr(eqn, "params", {})
         exponent = int(params.get("y", 2))
+        if not jnp.issubdtype(base_var.aval.dtype, jnp.inexact):
+            lower_decomposition(ctx, eqn, power_by_multiplication, y=exponent)
+            return
 
         base_val = ctx.get_value_for_var(
             base_var, name_hint=ctx.fresh_name("ipow_base")

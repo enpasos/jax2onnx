@@ -22,6 +22,7 @@ from jax2onnx.plugins._ir_shapes import (
     _is_static_int,
     _stamp_type_and_shape,
 )
+from jax2onnx.plugins._paddings import is_known, pad_spatial_axes
 from jax2onnx.plugins._post_check_onnx_graph import expect_by_precision
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
@@ -62,12 +63,6 @@ def _spatial_names(rank: int) -> str:
 
 def _perm(src_layout: str, dst_layout: str) -> list[int]:
     return [src_layout.index(axis) for axis in dst_layout]
-
-
-def _flatten_padding(pads: Sequence[Sequence[int]]) -> list[int]:
-    befores = [int(before) for before, _ in pads]
-    afters = [int(after) for _, after in pads]
-    return befores + afters
 
 
 def _canonical_input_layout(layout: str) -> str:
@@ -175,9 +170,12 @@ def _crop_and_convolve(lhs: Any, rhs: Any, **geometry: Any) -> Any:
     config = [(0, 0, 0)] * lhs.ndim
     spatial_axes = geometry["dimension_numbers"][0][2:]
     for axis, (low, high) in zip(spatial_axes, geometry["padding"], strict=True):
-        config[axis] = (min(low, 0), min(high, 0), 0)
+        config[axis] = (jax.core.min_dim(low, 0), jax.core.min_dim(high, 0), 0)
     lhs = jax.lax.pad(lhs, jnp.zeros((), lhs.dtype), config)
-    padding = tuple((max(low, 0), max(high, 0)) for low, high in geometry["padding"])
+    padding = tuple(
+        (jax.core.max_dim(low, 0), jax.core.max_dim(high, 0))
+        for low, high in geometry["padding"]
+    )
     return jax.lax.conv_general_dilated(lhs, rhs, **{**geometry, "padding": padding})
 
 
@@ -206,7 +204,11 @@ def _decomposition(eqn: Any) -> Callable[..., Any] | None:
         or (dtype == jnp.float64 and not is_pointwise)
     ):
         return convolve
-    if not dilated and any(min(pair) < 0 for pair in geometry["padding"]):
+    if not dilated and any(
+        is_known(amount) and amount < 0
+        for pair in geometry["padding"]
+        for amount in pair
+    ):
         return _crop_and_convolve
     return None
 
@@ -1147,7 +1149,9 @@ class ConvGeneralDilatedPlugin(PrimitiveLeafPlugin):
         conv_kwargs: dict[str, object] = {
             "strides": lhs_dilation if is_transpose else strides
         }
-        rhs_dilation = [int(d) for d in _geometry(eqn)["rhs_dilation"]]
+        geometry = _geometry(eqn)
+        padding = geometry["padding"]
+        rhs_dilation = [int(d) for d in geometry["rhs_dilation"]]
         conv_kwargs["dilations"] = rhs_dilation
         feature_group_count = params.get("feature_group_count", 1)
         if not _is_static_int(feature_group_count):
@@ -1164,55 +1168,13 @@ class ConvGeneralDilatedPlugin(PrimitiveLeafPlugin):
         output_pad_before: list[int] = []
         output_pad_after: list[int] = []
 
-        padding = params.get("padding", "VALID")
-        if isinstance(padding, str):
-            if is_transpose:
-                raise NotImplementedError(
-                    "Transposed conv_general_dilated requires explicit (low, high) "
-                    f"padding pairs; got {padding!r}."
-                )
-            pad_mode = padding.upper()
-            if pad_mode in ("SAME", "SAME_UPPER"):
-                conv_kwargs["auto_pad"] = "SAME_UPPER"
-            elif pad_mode == "VALID":
-                num_spatial = max(len(lhs_shape) - 2, 0)
-                conv_kwargs["pads"] = [0] * (2 * num_spatial)
-            else:
-                raise NotImplementedError(f"Unsupported padding mode {padding}")
-        else:
-            num_spatial = max(len(lhs_shape) - 2, 0)
-            if padding is None:
-                pad_pairs: Sequence[Sequence[int]] = tuple(
-                    (0, 0) for _ in range(num_spatial)
-                )
-            else:
-                if not isinstance(padding, Sequence):
-                    raise TypeError(f"Unsupported padding spec type: {type(padding)!r}")
-                padding_seq = tuple(padding)
-                if not padding_seq:
-                    pad_pairs = tuple((0, 0) for _ in range(num_spatial))
-                else:
-                    first_entry = padding_seq[0]
-                    if not isinstance(first_entry, Sequence):
-                        raise NotImplementedError(
-                            "Expected padding as sequence of (low, high) pairs"
-                        )
-                    pad_pairs = cast(Sequence[Sequence[int]], padding_seq)
-            if is_transpose:
-                kernel_spatial = [
-                    rhs_shape[i] for i, c in enumerate(rhs_layout) if c not in "OI"
-                ]
-                (
-                    conv_kwargs["pads"],
-                    output_pad_before,
-                    output_pad_after,
-                ) = _conv_transpose_pads(
-                    pad_pairs,
-                    kernel_spatial,
-                    rhs_dilation or [1] * len(kernel_spatial),
-                )
-            else:
-                conv_kwargs["pads"] = _flatten_padding(pad_pairs)
+        kernel_spatial = [rhs_shape[axis] for axis in rhs_spec[2:]]
+        if is_transpose:
+            (
+                conv_kwargs["pads"],
+                output_pad_before,
+                output_pad_after,
+            ) = _conv_transpose_pads(padding, kernel_spatial, rhs_dilation)
 
         conv_dtype_enum = numpy_dtype_to_ir(out_var.aval.dtype)
 
@@ -1269,6 +1231,18 @@ class ConvGeneralDilatedPlugin(PrimitiveLeafPlugin):
         canonical_kernel = cast_real_tensor(
             ctx, canonical_kernel, conv_dtype_enum, name_hint="conv_rhs_cast"
         )
+
+        if not is_transpose:
+            canonical_input, pads = pad_spatial_axes(
+                ctx,
+                canonical_input,
+                padding,
+                sizes=[lhs_shape[axis] for axis in lhs_spec[2:]],
+                window=kernel_spatial,
+                strides=strides,
+                dilations=rhs_dilation,
+            )
+            conv_kwargs.update(pads)
 
         need_output_pad = any(output_pad_before) or any(output_pad_after)
         conv_output_name = (

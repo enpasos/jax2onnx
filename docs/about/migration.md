@@ -31,9 +31,10 @@ to_onnx(model, [("B", 3)], output_names=["jnp_sin_out_0"])
 
 ## Models in training mode
 
-BatchNorm and Dropout layers in training mode were exported as if they were in
-inference mode, without a message. Now the model computes what JAX computes. A
-Flax NNX model that would lose its new running statistics or random state raises
+BatchNorm layers in training mode were exported in inference mode, with a warning
+in the log. Dropout layers became an ONNX `Dropout` node, which default sessions of
+ONNX Runtime 1.25 to 1.32 remove. Now the model computes what JAX computes. A Flax
+NNX model that would lose its new running statistics or random state raises
 `UnfaithfulExportError`.
 
 Switch to inference mode before the export:
@@ -71,6 +72,12 @@ weights by name, declare them as
   was an input before. Pass an array to keep an input.
 - Weights that change between two calls lead to two functions. Before, both calls
   used the same weights.
+
+## Comparisons with JAX
+
+`allclose` now also compares the types of the results. A check that passed before
+fails if, for example, the model returns `int32` and the function `int64`. This
+happens when 64-bit types are enabled for the check but not for the export.
 
 ## NCHW and file options
 

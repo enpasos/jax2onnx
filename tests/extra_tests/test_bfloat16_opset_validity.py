@@ -316,18 +316,18 @@ def test_state_input_keeps_its_bfloat16_type_default_and_metadata() -> None:
     np.testing.assert_array_equal(got.view(np.uint16), expected[0].view(np.uint16))
 
 
-def test_generator_typed_by_an_attribute_is_rejected_below_its_opset() -> None:
+@pytest.mark.parametrize("opset", [21, 22])
+def test_random_numbers_are_drawn_in_float32(opset: int) -> None:
+    # The random operators generate bfloat16 from opset 22 only.
     def noisy(x: jax.Array) -> jax.Array:
         return x + jax.random.normal(jax.random.PRNGKey(0), x.shape, dtype=x.dtype)
 
     x = jnp.asarray(_array((2, 3), seed=0))
-    with pytest.raises(
-        NotImplementedError, match=r"RandomNormal .*opset 21.*opset >= 22"
-    ):
-        to_onnx(noisy, [x], opset=21, prng_mode="onnx")
-
-    model = to_onnx(noisy, [x], opset=22, prng_mode="onnx")
+    model = to_onnx(noisy, [x], opset=opset, prng_mode="onnx")
     onnx.checker.check_model(model, full_check=True)
+    (generator,) = [n for n in model.graph.node if n.op_type == "RandomNormal"]
+    assert {a.name: a.i for a in generator.attribute}["dtype"] == onnx.TensorProto.FLOAT
+    assert model.graph.output[0].type.tensor_type.elem_type == BFLOAT16
 
 
 _NEGATIVE_INFINITY = np.array(-np.inf, dtype=BF16)

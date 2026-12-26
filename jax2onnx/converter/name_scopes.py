@@ -32,10 +32,17 @@ def _relative(path: str, enclosing: str) -> str:
     return path.removeprefix(f"{enclosing}.") if enclosing else path
 
 
+def bound_method(stored: Any, instance: object) -> Any:
+    """The method of ``instance`` for what its class stores: a function, a static
+    method or any other object that can be called."""
+    bind = getattr(type(stored), "__get__", None)
+    return stored if bind is None else bind(stored, instance, type(instance))
+
+
 def _scoped_call(original: Any, names: SourceNames) -> Callable[..., Any]:
     @functools.wraps(original)
     def call(self: Any, /, *args: Any, **kwargs: Any) -> Any:
-        bound = original.__get__(self, type(self))
+        bound = bound_method(original, self)
         path = names.path(self) or ""
         name = _relative(path, _CALLED_MODULE.get())
         if not path or not name:
@@ -44,6 +51,41 @@ def _scoped_call(original: Any, names: SourceNames) -> Callable[..., Any]:
             return bound(*args, **kwargs)
 
     return call
+
+
+def linen_scope(module: Any) -> str | None:
+    """The scope that a Flax Linen module enters when it is called."""
+    if not is_usable("flax"):
+        return None
+    from flax import linen
+
+    if not isinstance(module, linen.Module):
+        return None
+    return module.name or type(module).__name__
+
+
+def linen_path(module: Any) -> str | None:
+    """Path of a running Flax Linen module, such as ``encoder.layers_0``.
+
+    Linen creates its modules during the call. The exported callable does not hold
+    them.
+    """
+    scope = linen_scope(module)
+    if scope is None or module.scope is None:
+        return None
+    return ".".join(module.path) or scope
+
+
+def without_collection(path: str) -> str:
+    """The path of an array inside the Flax Linen module that holds it.
+
+    For ``variables.params.encoder.kernel``, this is ``encoder.kernel``.
+    """
+    parts = path.split(".")
+    for index, part in enumerate(parts[:-1]):
+        if part in _LINEN_COLLECTIONS and parts[index + 1] not in _LINEN_COLLECTIONS:
+            return ".".join(parts[index + 1 :])
+    return path
 
 
 @functools.cache
@@ -131,21 +173,35 @@ class NameScope:
             # A module that calls the method of its base class enters its scope twice.
             if not scope.startswith("eqx.") and scope not in parts[-1:]:
                 parts.append(scope)
-        return NameScope(tuple(parts))._at_module(_common_module(array_paths))
+        return NameScope(tuple(parts)).at(_common_module(array_paths))
 
-    def _at_module(self, module: str) -> NameScope:
+    def at(self, module: str) -> NameScope:
+        """Return the scope of a module or function, which this one may contain."""
         if not module:
             return self
-        for start in range(len(self.parts)):
-            entered = ".".join(self.parts[start:])
-            if module == entered or module.startswith(f"{entered}."):
-                rest = _relative(module, entered)
-                return NameScope((*self.parts, rest)) if rest else self
         # A Linen scope has the name of a module but not the path of its arrays.
-        name = module.rsplit(".", 1)[-1]
-        if self.parts and (name == self.parts[-1] or name in _LINEN_COLLECTIONS):
+        # In a method, it is ``encoder.encode``.
+        in_linen = without_collection(module) if self.parts else module
+        for path in (module, in_linen):
+            for start in range(len(self.parts)):
+                entered = ".".join(self.parts[start:])
+                if path == entered or path.startswith(f"{entered}."):
+                    rest = _relative(path, entered)
+                    return NameScope((*self.parts, rest)) if rest else self
+        name = module.rpartition(".")[2]
+        if self.parts and (
+            name in _LINEN_COLLECTIONS or name == self.parts[-1].partition(".")[0]
+        ):
             return self
-        return NameScope((*self.parts, module))
+        return NameScope((*self.parts, in_linen))
+
+    def call(self, path: str) -> NameScope:
+        """Return the scope for a call of the module or function at ``path``."""
+        for end in range(len(self.parts), 0, -1):
+            if any(".".join(self.parts[start:end]) == path for start in range(end)):
+                # What follows comes from arrays, which are parts of the module.
+                return NameScope(self.parts[:end])
+        return self.at(path)
 
     @property
     def prefix(self) -> str:

@@ -12,7 +12,7 @@ from .typing_support import ConverterContext
 
 @dataclass(frozen=True)
 class FunctionKey:
-    qualified_name: str  # e.g. "pkg.module.SuperBlock"
+    function: Hashable  # its names, and the settings of its decorator
     owner: int | None  # identity of the called object; None shares equal functions
     body: Hashable  # the recorded operations and constants
     trace_context: Hashable

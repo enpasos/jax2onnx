@@ -46,8 +46,9 @@ Example:
 
 import logging
 import os
+import threading
 import warnings
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import (
     Iterator,
     TYPE_CHECKING,
@@ -112,10 +113,15 @@ from jax2onnx.plugins.jax.random._prng_mode import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# An export replaces functions in the whole process, so another one has to wait.
+_ONE_EXPORT = threading.RLock()
+
 ReturnMode = Literal["proto", "ir", "file"]
 _VALID_RETURN_MODES = {"proto", "ir", "file"}
 ExportMode = Literal["standard", "web"]
 _VALID_EXPORT_MODES = {"standard", "web"}
+_EXTERNAL_DATA_THRESHOLD = 1_048_576  # bytes of a weight that gets into its own file
+_LARGEST_FILE = 2**31 - 1  # bytes; a limit of the format
 NormalizationMode = Literal["auto", "prefer_native", "force_decomposed"]
 _VALID_NORMALIZATION_MODES = {"auto", "prefer_native", "force_decomposed"}
 
@@ -128,6 +134,16 @@ class OnnxFunctionDecorator(Protocol):
     """Returned by ``onnx_function(...)``. The decorated object keeps its type."""
 
     def __call__(self, target: OnnxFunctionTarget, /) -> OnnxFunctionTarget: ...
+
+
+def _normalize_opset(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+        raise TypeError(
+            f"opset must be an integer, for example 23. Received {value!r}."
+        )
+    if value < 1:
+        raise ValueError(f"opset must be at least 1. Received {value}.")
+    return int(value)
 
 
 def _normalize_return_mode(value: str) -> ReturnMode:
@@ -178,18 +194,28 @@ UserInputSpec = Union[
 ]
 
 
+def _checked_size(size: Any) -> Any:
+    """Return a size of an input: an integer, a name or a symbolic size of JAX."""
+    if size is not None and not isinstance(size, (int, np.integer)):
+        return size
+    if size is None or size < 0:
+        error = TypeError if size is None else ValueError
+        raise error(
+            f"An input cannot have the size {size}. Use a name such as 'B' for an "
+            "axis of unknown size."
+        )
+    return int(size)
+
+
 def _normalize_shape_tuple(candidate: Sequence[Any]) -> ShapeTupleSpec:
     dims: list[ShapeDimSpec] = []
-    for dim in candidate:
-        if isinstance(dim, (int, np.integer)):
-            dims.append(int(dim))
-        elif isinstance(dim, str):
-            dims.append(dim)
-        else:
+    for dim in map(_checked_size, candidate):
+        if not isinstance(dim, (int, str)):
             raise TypeError(
                 "Shape tuples may only contain int or str entries; "
                 f"received {type(dim)}."
             )
+        dims.append(dim)
     return tuple(dims)
 
 
@@ -208,42 +234,26 @@ def _leaf_layout_indices(
 def _normalize_input_specs(raw_inputs: Sequence[Any]) -> List[InputSpec]:
     normalized: List[InputSpec] = []
     for item in raw_inputs:
-        if isinstance(item, jax.ShapeDtypeStruct):
-            dims = tuple(
-                int(dim) if isinstance(dim, np.integer) else dim
-                for dim in tuple(item.shape)
-            )
-            normalized.append(
-                jax.ShapeDtypeStruct(dims, item.dtype, weak_type=item.weak_type)
-            )
-            continue
-        if isinstance(item, core.ShapedArray):
-            dims = tuple(
-                int(dim) if isinstance(dim, np.integer) else dim for dim in item.shape
-            )
-            normalized.append(
-                jax.ShapeDtypeStruct(dims, item.dtype, weak_type=item.weak_type)
-            )
-            continue
-        if isinstance(item, _SupportsShapeAndDtype):
-            dims = tuple(
-                int(dim) if isinstance(dim, np.integer) else dim
-                for dim in tuple(item.shape)
-            )
+        if isinstance(
+            item, (jax.ShapeDtypeStruct, core.ShapedArray, _SupportsShapeAndDtype)
+        ):
             normalized.append(
                 jax.ShapeDtypeStruct(
-                    dims, item.dtype, weak_type=bool(getattr(item, "weak_type", False))
+                    tuple(map(_checked_size, item.shape)),
+                    item.dtype,
+                    weak_type=bool(getattr(item, "weak_type", False)),
                 )
             )
-            continue
-        if isinstance(item, (list, tuple)):
+        elif isinstance(item, (list, tuple)):
             normalized.append(_normalize_shape_tuple(item))
-            continue
-        raise TypeError(
-            "Invalid 'inputs' entry. Expected a jax.ShapeDtypeStruct, "
-            "jax.core.ShapedArray, array-like object, shape tuple/list, or a "
-            f"pytree of these. Received {type(item)}."
-        )
+        else:
+            raise TypeError(
+                "Invalid 'inputs' entry. Expected a jax.ShapeDtypeStruct, "
+                "jax.core.ShapedArray, array-like object, shape tuple/list, or a "
+                f"pytree of these. Received {type(item)}. "
+                "'inputs' has one entry for each argument, "
+                "for example [('B', 3)]."
+            )
     return normalized
 
 
@@ -359,6 +369,39 @@ def _normalize_io_names(
     return normalized
 
 
+def _write_files(model: ir.Model, path: str, mode: ExportMode) -> None:
+    """Write ``model`` to ``path``, and large weights to another file beside it."""
+    folder, name = os.path.split(path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    weights: list[str | None] = []
+    if mode == "web":
+        size = sum(
+            value.const_value.nbytes
+            for graph in model.graphs()
+            for value in graph.initializers.values()
+            if value.const_value is not None
+        )
+        if size > _LARGEST_FILE:
+            raise ValueError(
+                f"The weights have {size:,} bytes, but one ONNX file can hold at most "
+                f"{_LARGEST_FILE:,}. export_mode='standard' uses a second file for them."
+            )
+        ir.save(model, path)
+    else:
+        ir.save(
+            model,
+            path,
+            external_data=f"{name}.data",
+            size_threshold_bytes=_EXTERNAL_DATA_THRESHOLD,
+            callback=lambda tensor, _: weights.append(tensor.name),
+        )
+    if not weights:
+        # An earlier export to the same path can have left its weights.
+        with suppress(OSError):
+            os.remove(f"{path}.data")
+
+
 if TYPE_CHECKING:
 
     @overload
@@ -451,6 +494,7 @@ if TYPE_CHECKING:
     ) -> Union[onnx.ModelProto, ir.Model, str]: ...
 
 
+@jax.transfer_guard("allow")  # The weights have to get into the model.
 def to_onnx(
     fn: Callable[..., Any],
     inputs: Sequence[UserInputSpec],
@@ -552,7 +596,7 @@ def to_onnx(
             and `key` use Threefry in both modes.
         state: Optional sequence of `StateInput` entries. Each names one array
             that is a pytree leaf of `fn` and exports it as a graph input with
-            the array as its saved default, instead of an anonymous constant.
+            the array as its saved default, instead of a constant.
             Declared arrays are traced as inputs, so the export cannot read
             their values. See the user guide page on model state inputs.
         allow_unused_state: Leave declared arrays that the exported computation
@@ -564,9 +608,10 @@ def to_onnx(
         * If `return_mode="file"`: Returns the string path to the saved file.
 
     Raises:
-        ValueError: If `return_mode` is "file" but `output_path` is not provided.
-        ValueError: If `return_mode` is invalid.
-        TypeError: If `input_params` keys are not strings.
+        ValueError: If an argument has an invalid value, for example a size of -1 in
+            `inputs`, or if `return_mode="file"` has no `output_path`.
+        TypeError: If an argument has the wrong type, for example if `inputs` is not
+            a list with one entry for each argument.
         UnfaithfulExportError: If the model would behave differently from JAX.
             The message names the operation, explains the difference and lists
             the choices to proceed.
@@ -634,6 +679,7 @@ def to_onnx(
     normalized_export_mode = _normalize_export_mode(export_mode)
     normalized_normalization_mode = _normalize_normalization_mode(normalization_mode)
     normalized_prng_mode = normalize_prng_mode(prng_mode)
+    target_opset = _normalize_opset(opset)
 
     file_path: Optional[str] = None
     if normalized_mode == "file":
@@ -737,6 +783,7 @@ def to_onnx(
         ]
 
     with (
+        _ONE_EXPORT,
         preserve_precision_globals(),
         _explain_state_value_errors(state_inputs is not None),
         prng_mode_scope(normalized_prng_mode),
@@ -746,7 +793,7 @@ def to_onnx(
             inputs=export_inputs,
             input_params=param_map,
             model_name=model_name,
-            opset=opset,
+            opset=target_opset,
             record_primitive_calls_file=record_primitive_calls_file,
             protective_clone=(normalized_mode == "ir"),
             inputs_as_nchw=inputs_as_nchw,
@@ -759,48 +806,6 @@ def to_onnx(
         )
         postprocess_ir_model(result)
 
-    def _save_model_proto(
-        model_proto: onnx.ModelProto,
-        dest: str,
-        *,
-        mode: ExportMode,
-        external_threshold: int = 1_048_576,  # 1 MB default before spilling to .data
-    ) -> str:
-        dest_dir = os.path.dirname(dest)
-        if dest_dir:
-            os.makedirs(dest_dir, exist_ok=True)
-        data_location = os.path.basename(dest) + ".data"
-        data_path = os.path.join(dest_dir or ".", data_location)
-
-        if mode == "web":
-            onnx.save_model(model_proto, dest, save_as_external_data=False)
-            # A previous standard export to the same path may have left a sidecar.
-            try:
-                if os.path.exists(data_path):
-                    os.remove(data_path)
-            except OSError:
-                pass
-            return dest
-
-        onnx.save_model(
-            model_proto,
-            dest,
-            save_as_external_data=True,
-            all_tensors_to_one_file=True,
-            location=data_location,
-            size_threshold=external_threshold,
-            convert_attribute=False,
-        )
-        # Only keep the .data sidecar if the export actually referenced external data.
-        if not any(init.external_data for init in model_proto.graph.initializer):
-            # No external payloads; remove an empty sidecar if one was produced.
-            try:
-                if os.path.exists(data_path) and os.path.getsize(data_path) == 0:
-                    os.remove(data_path)
-            except OSError:
-                pass
-        return dest
-
     _materialize_input_params_on_ir(result, param_map)
     protected: set[ir.Value] = set()
     if state_inputs is not None:
@@ -812,12 +817,11 @@ def to_onnx(
     check_operators(result)
     if normalized_mode == "ir":
         return result
-
-    model_proto = ir.to_proto(result)
     if normalized_mode == "file":
         assert file_path is not None
-        return _save_model_proto(model_proto, file_path, mode=normalized_export_mode)
-    return model_proto
+        _write_files(result, file_path, normalized_export_mode)
+        return file_path
+    return ir.to_proto(result)
 
 
 @overload
@@ -908,6 +912,7 @@ def onnx_function(
     return decorated
 
 
+@jax.transfer_guard("allow")
 def allclose(
     fn: Callable[..., Any],
     onnx_model_path: PathLikeStr,
@@ -992,6 +997,10 @@ def allclose(
         atol,
     )
 
+    if isinstance(onnx_model_path, (onnx.ModelProto, ir.Model)):
+        raise TypeError(
+            "allclose needs the path of a saved model, not the model itself"
+        )
     arguments = CallArguments(inputs)
     values = example_arrays(arguments.leaves)
     parameters = dict(input_params or {})

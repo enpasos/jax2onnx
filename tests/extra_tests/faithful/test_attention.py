@@ -72,40 +72,32 @@ def _nnx(**options: Any) -> nnx.MultiHeadAttention:
     return nnx.MultiHeadAttention(2, 8, decode=False, rngs=nnx.Rngs(0), **options)
 
 
-def _nnx_layer(x: jax.Array, memory: jax.Array, mask: jax.Array) -> jax.Array:
-    return _nnx()(x, memory, mask=mask)
+def _nnx_layer(**options: Any) -> Callable[..., jax.Array]:
+    layer = _nnx(**options)
+    return lambda x, memory, mask: layer(x, memory, mask=mask)
 
 
-def _nnx_normalized(x: jax.Array, memory: jax.Array, mask: jax.Array) -> jax.Array:
-    return _nnx(normalize_qk=True)(x, memory, mask=mask)
-
-
-def _nnx_own_function(x: jax.Array, memory: jax.Array, mask: jax.Array) -> jax.Array:
-    def attention(
-        query: jax.Array, key: jax.Array, value: jax.Array, **options: Any
-    ) -> jax.Array:
-        return 2 * nnx.dot_product_attention(query, key, value, mask=options["mask"])
-
-    return _nnx(attention_fn=attention)(x, memory, mask=mask)
-
-
-def _linen_layer(
-    x: jax.Array, memory: jax.Array, mask: jax.Array, **options: Any
+def _doubled(
+    query: jax.Array, key: jax.Array, value: jax.Array, **options: Any
 ) -> jax.Array:
+    return 2 * nnx.dot_product_attention(query, key, value, mask=options["mask"])
+
+
+def _linen_layer(**options: Any) -> Callable[..., jax.Array]:
     layer = linen.MultiHeadDotProductAttention(2, **options)
     variables = layer.init(jax.random.key(0), jnp.ones((2, 5, 8)), jnp.ones((2, 4, 8)))
-    return layer.apply(variables, x, memory, mask=mask)
+    return lambda x, memory, mask: layer.apply(variables, x, memory, mask=mask)
 
 
-def _equinox_layer(x: jax.Array, memory: jax.Array, mask: jax.Array) -> jax.Array:
+def _equinox_layer() -> Callable[..., jax.Array]:
     layer = eqx.nn.MultiheadAttention(2, 8, key=jax.random.key(0))
-    return jax.vmap(layer)(x, memory, memory, mask[:, 0])
+    return lambda x, memory, mask: jax.vmap(layer)(x, memory, memory, mask[:, 0])
 
 
-_LAYERS: dict[str, Callable[..., jax.Array]] = {
+_LAYERS: dict[str, Callable[[], Callable[..., jax.Array]]] = {
     "nnx": _nnx_layer,
-    "nnx with normalized queries": _nnx_normalized,
-    "nnx with an own function": _nnx_own_function,
+    "nnx with normalized queries": functools.partial(_nnx_layer, normalize_qk=True),
+    "nnx with an own function": functools.partial(_nnx_layer, attention_fn=_doubled),
     "linen": _linen_layer,
     "linen without bias": functools.partial(_linen_layer, use_bias=False),
     "equinox": _equinox_layer,
@@ -114,7 +106,7 @@ _LAYERS: dict[str, Callable[..., jax.Array]] = {
 
 @pytest.mark.parametrize("name", list(_LAYERS))
 def test_layers_use_a_mask_from_an_input(name: str) -> None:
-    layer = _LAYERS[name]
+    layer = _LAYERS[name]()
     everything = np.ones_like(_MASK)
     assert not np.allclose(layer(_X, _MEMORY, _MASK), layer(_X, _MEMORY, everything))
     assert_matches_jax(layer, _X, _MEMORY, _MASK, atol=1e-5)
@@ -122,7 +114,7 @@ def test_layers_use_a_mask_from_an_input(name: str) -> None:
 
 @pytest.mark.parametrize("name", ["nnx", "linen"])
 def test_layers_use_a_constant_mask(name: str) -> None:
-    layer = _LAYERS[name]
+    layer = _LAYERS[name]()
     assert_matches_jax(
         lambda x: layer(x, _X[:, :4], _SELF_MASK[..., :4]), _X, atol=1e-5
     )
@@ -148,17 +140,18 @@ def test_vmap_over_attention(batch: int | None, option: str, mapped: str) -> Non
     in_axes = {"all": (0, 0), "arrays": (0, None), "options": (None, 0)}[mapped]
     if in_axes[0] is None:
         query, memory = query[0], memory[0]
+    ((keyword, values),) = extra.items()
     if in_axes[1] is None:
-        extra = {name: values[0] for name, values in extra.items()}
+        values = values[0]
 
-    def attention(query: jax.Array, memory: jax.Array, extra: Any) -> jax.Array:
-        return jax.nn.dot_product_attention(query, memory, memory, **extra)
+    def attention(query: jax.Array, memory: jax.Array, values: jax.Array) -> jax.Array:
+        return jax.nn.dot_product_attention(query, memory, memory, **{keyword: values})
 
     assert_matches_jax(
         jax.vmap(attention, in_axes=(in_axes[0], in_axes[0], in_axes[1])),
         query,
         memory,
-        extra,
+        values,
         atol=1e-5,
     )
 

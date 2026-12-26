@@ -5,8 +5,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import cache, partial
 from typing import Any
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -23,6 +25,17 @@ from jax2onnx.plugins.jax._autodiff_utils import derive_missing_rules
 from jax2onnx.plugins.plugin_system import leaf_plugin_classes
 
 _X: np.ndarray = np.asarray([[0.5, -1.5, 2.0], [0.0, 3.0, -0.25]], np.float32)
+
+
+@cache
+def _linear() -> nnx.Linear:
+    return nnx.Linear(3, 2, rngs=nnx.Rngs(0))
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _construct_the_layer() -> None:
+    """Construct it before a test traces a function that uses it."""
+    _linear()
 
 
 def _agrees(function: Callable[..., Any], *inputs: np.ndarray) -> None:
@@ -61,11 +74,15 @@ _FUNCTIONS: dict[str, Callable[..., Any]] = {
     "softmax": lambda x: jax.nn.softmax(x, where=np.asarray([True, True, False])) * x,
     "relu": lambda x: jax.nn.relu(x) * x,
     "nnx_relu": lambda x: nnx.relu(x) * x,
-    "nnx_linear": lambda x: nnx.Linear(3, 2, rngs=nnx.Rngs(0))(x) ** 2,
+    "nnx_linear": lambda x: _linear()(x) ** 2,
     "linen_dense": lambda x: linen.Dense(2).apply(
         {"params": {"kernel": np.ones((3, 2), np.float32), "bias": np.ones(2)}}, x
     )
     ** 2,
+    "einsum": lambda x: jnp.einsum("ij,kj->ik", x, x),
+    "instance_norm": lambda x: linen.InstanceNorm(
+        use_scale=False, use_bias=False
+    ).apply({}, x[None, :, :, None]),
     "fori_loop": lambda x: lax.fori_loop(0, 3, lambda i, v: v * v + i, x / 4),
 }
 
@@ -97,7 +114,7 @@ def test_batches_of_a_recorded_function(name: str) -> None:
     ids=["checkpoint", "scan", "cond"],
 )
 def test_layers_in_control_flow(record: Callable[..., Any]) -> None:
-    layer = nnx.Linear(3, 2, rngs=nnx.Rngs(0))
+    layer = _linear()
     function = record(lambda x: jnp.reshape(jax.nn.gelu(layer(x)), (-1,)))
     inputs = np.stack([_X, _X * 0.5])
     _agrees(jax.grad(lambda x: jnp.sum(function(x) ** 2)), inputs)
@@ -112,6 +129,28 @@ def test_gradients_of_the_parameters() -> None:
         return jax.tree.leaves(state)
 
     _agrees(gradients, _X)
+
+
+@pytest.mark.parametrize("inactive", [True, False])
+@pytest.mark.parametrize("library", ["nnx", "linen", "equinox"])
+def test_dropout(library: str, inactive: bool) -> None:
+    key = jax.random.key(0)
+    if library == "nnx":
+        layer = nnx.Dropout(0.5, deterministic=inactive)
+        dropout: Callable[..., Any] = partial(layer, rngs=key)
+    elif library == "linen":
+        module = linen.Dropout(0.5, deterministic=inactive)
+        dropout = partial(module.apply, {}, rngs={"dropout": key})
+    else:
+        dropout = partial(eqx.nn.Dropout(0.5, inference=inactive), key=key)
+    recorded = jax.jit(lambda x: dropout(x))
+    _agrees(lambda x: jax.grad(lambda v: jnp.sum(recorded(v) ** 2))(x), _X)
+
+
+def test_batches_of_sequences() -> None:
+    attention = eqx.nn.MultiheadAttention(1, 3, key=jax.random.key(0))
+    mapped = jax.jit(jax.vmap(lambda x: attention(x, x, x)))
+    _agrees(jax.grad(lambda x: jnp.sum(mapped(x) ** 2)), np.stack([_X, _X * 0.5]))
 
 
 def test_every_primitive_of_a_plugin_gets_all_rules() -> None:

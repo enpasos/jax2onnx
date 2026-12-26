@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import Any, Final, Iterable, Optional, Sequence, cast
 
+import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
 
@@ -232,7 +233,7 @@ def lower_reduction(
 
     operand_shape = tuple(getattr(operand_var.aval, "shape", ()))
     axes_attr = _normalize_axes(axes, len(operand_shape))
-    if op_type == "ReduceProd" and np.issubdtype(out_var.aval.dtype, np.integer):
+    if op_type == "ReduceProd" and jnp.issubdtype(out_var.aval.dtype, np.integer):
         lower_decomposition(
             ctx,
             eqn,
@@ -275,7 +276,7 @@ def lower_reduction(
         desired_name = ctx.fresh_name(op_type)
 
     keepdims_attr = 1 if keepdims else 0
-    if op_type == "ReduceSum" and np.issubdtype(out_var.aval.dtype, np.integer):
+    if op_type == "ReduceSum" and jnp.issubdtype(out_var.aval.dtype, np.integer):
         result = _integer_reduce_sum(
             ctx,
             reduced_input,
@@ -334,7 +335,7 @@ def lower_boolean_reduction(
     operand_var = eqn.invars[0]
     out_var = eqn.outvars[0]
 
-    if not np.issubdtype(np.dtype(out_var.aval.dtype), np.bool_):
+    if not jnp.issubdtype(np.dtype(out_var.aval.dtype), np.bool_):
         raise NotImplementedError(
             "integer bitwise reduce_and/reduce_or/reduce_xor are not supported; "
             "the boolean reduction lowering only supports boolean outputs"
@@ -353,7 +354,7 @@ def lower_boolean_reduction(
     axes_attr = _normalize_axes(axes, len(operand_shape))
     operand_dtype = np.dtype(operand_var.aval.dtype)
     boolean_operand = operand_val
-    if not np.issubdtype(operand_dtype, np.bool_):
+    if not jnp.issubdtype(operand_dtype, np.bool_):
         # jnp.any/all accept numeric inputs, whose truth value must be computed
         # elementwise before reducing. Reducing the raw numbers can cancel for
         # OR (for example [1, -1]) or hide a zero for AND ([0, -1]).

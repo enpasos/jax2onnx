@@ -55,18 +55,12 @@ def make_jnp_primitive(name: str) -> Primitive:
 
 
 def jnp_binding_specs(
-    prim: Primitive,
-    func_name: str,
-    *,
-    store_attr: str = "__orig_impl__",
-    operand_type: Any = np.generic,
+    prim: Primitive, func_name: str, *, store_attr: str = "__orig_impl__"
 ) -> list[AssignSpec | MonkeyPatchSpec]:
     """Return patch specs that bind ``jax.numpy.func_name`` to ``prim``.
 
     The monkey-patch stores the original callable on the primitive so that
     ``def_impl`` implementations can delegate without recursion concerns.
-    Calls whose operands do not promote to an ``operand_type``, such as
-    ``jnp.inexact``, are traced from the original.
     """
 
     attr_name = f"{func_name}_p"
@@ -78,10 +72,6 @@ def jnp_binding_specs(
         setattr(prim, storage_slot, orig)
 
         def _bound(*args: Any, **kwargs: Any) -> Any:
-            if operand_type is not np.generic:
-                dtype = jnp.result_type(*args)
-                if not jnp.issubdtype(dtype, operand_type):
-                    raise NotImplementedError(f"jnp.{func_name} of {dtype} values")
             return prim.bind(*args, **kwargs)
 
         return _bound
@@ -122,6 +112,6 @@ def promote_for_matmul(*operands: Any) -> list[jax.Array]:
     computes such a product in a wider type.
     """
     dtype = jnp.result_type(*operands)
-    if dtype == np.bool_ or (np.issubdtype(dtype, np.integer) and dtype.itemsize < 4):
+    if dtype == np.bool_ or (jnp.issubdtype(dtype, jnp.integer) and dtype.itemsize < 4):
         raise NotImplementedError(f"No ONNX matrix product for {dtype}")
     return [jnp.asarray(operand, dtype=dtype) for operand in operands]

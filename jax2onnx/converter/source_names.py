@@ -5,7 +5,8 @@
 Tracing replaces the weights of a model by anonymous constants, but it keeps the
 array objects. Their names are recovered from the exported callable: the path
 from the callable to the array, such as ``layers.0.kernel`` for a Flax NNX model
-or ``params.dense.bias`` for a function that reads the variable ``params``.
+or ``params.dense.bias`` for a function that reads the variable ``params``. A path
+through a global variable or a class attribute starts with its name.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from contextvars import ContextVar
 import dis
 import functools
 import inspect
+import sys
 from types import CodeType, FunctionType, MethodType, ModuleType
 from typing import Any, Final, TypeAlias
 
@@ -29,10 +31,12 @@ from jax2onnx.plugins._optional_libraries import is_usable
 
 from .pytree_io import path_name
 
-_Child: TypeAlias = tuple[str, object]
+# An empty name adds nothing to the path. A part without a name has no path.
+_Child: TypeAlias = tuple[str | None, object]
+_Path: TypeAlias = tuple[str, ...]
 _Memory: TypeAlias = tuple[int, tuple[int, ...], tuple[int, ...], str]
 
-# Functions of these packages do not hold the arrays of a model themselves.
+# Functions and objects of these packages do not hold the arrays of a model.
 _LIBRARIES: Final[frozenset[str]] = frozenset(
     {"builtins", "equinox", "flax", "functools", "jax", "jax2onnx", "jaxlib", "numpy"}
 )
@@ -43,15 +47,14 @@ _LEAF_TYPES: Final[tuple[type, ...]] = (
     complex,
     str,
     bytes,
-    type,
     type(None),
     np.dtype,
     np.generic,
     ModuleType,
 )
 # A model has far fewer parts; the limits bound the search through large objects
-# and through the functions of a library that is not listed above.
-_MAX_OBJECTS: Final[int] = 200_000
+# and through the functions of a large program.
+_MAX_OBJECTS: Final[int] = 100_000
 _MAX_FUNCTIONS: Final[int] = 2_000
 _MAX_ITEMS: Final[int] = 10_000
 
@@ -66,14 +69,77 @@ def _is_conversion(array: np.ndarray, converted: np.ndarray) -> bool:
     return np.array_equal(array.astype(converted.dtype), converted)
 
 
-def _global_names(code: CodeType) -> Iterator[str]:
-    """Names of the globals that a function and its inner functions read."""
+def _in_library(owner: object) -> bool:
+    """Whether a class or function belongs to a package that needs no search."""
+    return (getattr(owner, "__module__", None) or "").partition(".")[0] in _LIBRARIES
+
+
+@functools.cache
+def _is_installed(module: str) -> bool:
+    if module.partition(".")[0] in sys.stdlib_module_names:
+        return True
+    file = getattr(sys.modules.get(module), "__file__", None) or ""
+    return "site-packages" in file or "dist-packages" in file
+
+
+def _in_program(owner: object) -> bool:
+    """Whether a class or function is part of the program, not of a package."""
+    module = getattr(owner, "__module__", None) or "__main__"
+    return module == "__main__" or not (_in_library(owner) or _is_installed(module))
+
+
+def _global_reads(code: CodeType) -> Iterator[tuple[str, ...]]:
+    """The globals that a function and its inner functions read.
+
+    ``layers.first.weight`` is ``("layers", "first", "weight")``.
+    """
+    names: tuple[str, ...] = ()
     for instruction in dis.get_instructions(code):
-        if instruction.opname in ("LOAD_GLOBAL", "LOAD_NAME"):
-            yield instruction.argval
+        if instruction.opname == "EXTENDED_ARG":
+            continue
+        if names and instruction.opname in ("LOAD_ATTR", "LOAD_METHOD"):
+            names = (*names, instruction.argval)
+            continue
+        if names:
+            yield names
+        is_global = instruction.opname in ("LOAD_GLOBAL", "LOAD_NAME")
+        names = (instruction.argval,) if is_global else ()
     for constant in code.co_consts:
         if isinstance(constant, CodeType):
-            yield from _global_names(constant)
+            yield from _global_reads(constant)
+
+
+def _globals(function: FunctionType) -> Iterator[_Child]:
+    """The globals that a function reads, and what it reads of a Python module."""
+    for names in dict.fromkeys(_global_reads(function.__code__)):
+        stored: Mapping[str, object] = function.__globals__
+        for name in names:
+            if name not in stored:
+                break
+            part = stored[name]
+            if not issubclass(type(part), ModuleType):
+                yield name, part
+                break
+            stored = vars(part)
+
+
+def _class_attributes(cls: type) -> Iterator[_Child]:
+    """The values that a class defines, and its methods, which need no name."""
+    for name, stored in list(vars(cls).items()):
+        if name.startswith("__") and name != "__call__" and not callable(stored):
+            continue  # For example the annotations, which can fail to evaluate.
+        part = getattr(cls, name)
+        if isinstance(part, property):
+            part = part.fget
+        yield ("" if hasattr(type(part), "__get__") else name), part
+
+
+def _shared(value: object) -> Iterator[_Child]:
+    """Values that a function or class uses and that no object of the model holds."""
+    if isinstance(value, FunctionType) and _in_program(value):
+        yield from _globals(value)
+    elif isinstance(value, type) and _in_program(value):
+        yield from _class_attributes(value)
 
 
 def _function_children(function: FunctionType) -> Iterator[_Child]:
@@ -87,9 +153,6 @@ def _function_children(function: FunctionType) -> Iterator[_Child]:
         parameters = code.co_varnames[: code.co_argcount]
         yield from zip(parameters[-len(function.__defaults__) :], function.__defaults__)
     yield from (function.__kwdefaults__ or {}).items()
-    for name in dict.fromkeys(_global_names(code)):
-        if name in function.__globals__:
-            yield name, function.__globals__[name]
 
 
 def _bound_arguments(call: functools.partial[Any]) -> Iterator[_Child]:
@@ -102,11 +165,40 @@ def _bound_arguments(call: functools.partial[Any]) -> Iterator[_Child]:
     yield from call.keywords.items()
 
 
-def _attributes(value: object) -> Mapping[str, object]:
+def _items(value: object) -> Iterator[_Child]:
+    """The entries of a dictionary, a list or a similar container."""
+    if isinstance(value, (list, tuple, dict, deque)) and len(value) <= _MAX_ITEMS:
+        pairs: Iterable[tuple[object, object]] = (
+            value.items() if isinstance(value, dict) else enumerate(value)
+        )
+        yield from ((str(key), part) for key, part in pairs)
+
+
+def _attributes(value: object) -> Iterator[tuple[str, object]]:
+    """The attributes that an object stores; no property of it is evaluated."""
+    yield from ((str(name), part) for name, part in _stored(value).items())
+    for cls in type(value).__mro__:
+        slots = vars(cls).get("__slots__", ())
+        for name in (slots,) if isinstance(slots, str) else slots:
+            if not name.startswith("__") and hasattr(value, name):
+                yield name, getattr(value, name)
+
+
+def _stored(value: object) -> Mapping[str, object]:
     try:
         return vars(value)
     except TypeError:
         return {}
+
+
+def _wrapped(value: object) -> object:
+    """The function inside of, for example, the result of jax.vmap or jax.jit."""
+    if not callable(value):
+        return None
+    try:
+        return getattr(value, "__wrapped__", None)
+    except Exception:  # Some classes answer an unknown name with another error.
+        return None
 
 
 @functools.cache
@@ -116,18 +208,13 @@ def _flax_types() -> tuple[tuple[type, ...], tuple[type, ...], tuple[type[Any], 
         return (), (), ()
     from flax import linen, nnx
 
-    variables = (nnx.Variable, getattr(nnx, "VariableState", nnx.Variable))
-    return variables, (nnx.Pytree,), (linen.Module,)
+    return (nnx.Variable,), (nnx.Pytree,), (linen.Module,)
 
 
 def _children(value: object) -> Iterator[_Child]:
-    """The named parts of ``value``; an empty name adds nothing to the path."""
-    if isinstance(value, (list, tuple, dict)) and type(value) in (list, tuple, dict):
-        if len(value) <= _MAX_ITEMS:
-            items: Iterable[tuple[object, object]] = (
-                value.items() if isinstance(value, dict) else enumerate(value)
-            )
-            yield from ((str(key), part) for key, part in items)
+    """The parts that ``value`` holds."""
+    if type(value) in (list, tuple, dict):
+        yield from _items(value)
         return
     if isinstance(value, functools.partial):
         yield "", value.func
@@ -137,33 +224,66 @@ def _children(value: object) -> Iterator[_Child]:
         yield "", value.__self__
         yield "", value.__func__
         return
-    wrapped = getattr(value, "__wrapped__", None)
-    if callable(wrapped):  # For example the result of jax.vmap or jax.jit.
+    if isinstance(value, type):
+        if _in_program(value):
+            yield from (("", base) for base in value.__bases__)
+        return
+    wrapped = _wrapped(value)
+    if callable(wrapped):
         yield "", wrapped
     if isinstance(value, FunctionType):
-        if (value.__module__ or "").partition(".")[0] not in _LIBRARIES:
+        if not _in_library(value):
             yield from _function_children(value)
         return
 
     variables, nnx_module, linen_module = _flax_types()
-    if isinstance(value, linen_module):
-        if value.scope is not None:  # The module was bound to its variables.
-            yield "", value.variables
-        return
+    if isinstance(value, linen_module) and value.scope is not None:
+        yield "", value.variables  # The module was bound to its variables.
     try:
         entries = tree_flatten_with_path(value, is_leaf=lambda part: part is not value)
     except (TypeError, ValueError):  # For example keys that cannot be sorted.
         entries = ([], None)
-    parts = [(path, part) for path, part in entries[0] if path]
-    if parts:
-        for path, part in parts:
+    for path, part in entries[0]:
+        if path:
             yield ("" if isinstance(value, variables) else path_name(path)), part
+    if isinstance(value, variables):
         return
-    if callable(value) or isinstance(value, nnx_module):
-        # An object that is not a pytree, such as a plain Python class.
-        for name, part in _attributes(value).items():
-            if not name.startswith("_"):
+    yield from _items(value)
+    # The parts of a pytree do not include its static attributes.
+    searched = not _in_library(type(value))
+    if searched or callable(value) or isinstance(value, nnx_module):
+        named = _in_program(type(value))
+        for name, part in _attributes(value):
+            if named or not name.startswith("_"):
                 yield name, part
+            elif searched:  # The internal names of a package tell nothing.
+                yield None, part
+    if searched:
+        yield "", type(value)
+
+
+def _searched(children: Iterator[_Child]) -> Iterator[_Child]:
+    """The children that can hold arrays.
+
+    Any object of the program can appear here. One that raises an error when it is
+    inspected, such as a configuration that rejects unknown names, is left out.
+    """
+    while True:
+        try:
+            name, part = next(children)
+            searched = not isinstance(part, _LEAF_TYPES)
+        except StopIteration:
+            return
+        except Exception:
+            continue
+        if searched:
+            yield name, part
+
+
+def _joined(path: _Path | None, name: str | None) -> _Path | None:
+    if path is None or name is None:
+        return None
+    return (*path, name) if name else path
 
 
 class SourceNames:
@@ -171,33 +291,57 @@ class SourceNames:
 
     def __init__(self, function: Callable[..., Any]) -> None:
         # The first path is the shortest one, because the search goes level by level.
-        self._paths: dict[int, str] = {id(function): ""}
+        self._paths: dict[int, str | None] = {id(function): ""}
         self._memory: dict[_Memory, str] = {}
         self._numpy_arrays: list[tuple[np.ndarray, str]] = []
         self._alive: list[object] = [function]
-        pending: deque[tuple[tuple[str, ...], object]] = deque([((), function)])
+        pending: deque[tuple[_Path | None, object]] = deque([((), function)])
         functions = 0
         while pending and len(self._alive) < _MAX_OBJECTS:
             path, value = pending.popleft()
             functions += isinstance(value, FunctionType)
             if isinstance(value, FunctionType) and functions > _MAX_FUNCTIONS:
                 continue
-            for name, part in _children(value):
-                if isinstance(part, _LEAF_TYPES) or id(part) in self._paths:
-                    continue
-                child = (*path, name) if name else path
-                self._paths[id(part)] = ".".join(child)
-                self._alive.append(part)
-                if isinstance(part, np.ndarray):
-                    self._memory.setdefault(_memory(part), ".".join(child))
-                    self._numpy_arrays.append((part, ".".join(child)))
-                elif not isinstance(part, jax.Array):
-                    pending.append((child, part))
+            for name, part in _searched(_children(value)):
+                self._add(_joined(path, name), part, pending)
+            for name, part in _searched(_shared(value)):
+                self._add(_joined((), name), part, pending)
+
+    def _add(
+        self,
+        path: _Path | None,
+        part: object,
+        pending: deque[tuple[_Path | None, object]],
+    ) -> None:
+        known = id(part) in self._paths
+        if known and (path is None or self._paths[id(part)] is not None):
+            return
+        name = None if path is None else ".".join(path)
+        self._paths[id(part)] = name
+        if not known:
+            self._alive.append(part)
+        if isinstance(part, np.ndarray):
+            if name:
+                self._memory.setdefault(_memory(part), name)
+                self._numpy_arrays.append((part, name))
+        elif not isinstance(part, jax.Array):
+            pending.append((path, part))
 
     @property
     def objects(self) -> Sequence[object]:
         """The callable and the modules, variables and arrays that it holds."""
         return self._alive
+
+    @contextmanager
+    def including(self, copy: Callable[..., Any]) -> Iterator[None]:
+        """Also know the objects of ``copy``, the callable with other arrays."""
+        paths = self._paths
+        names = SourceNames(copy)
+        self._paths = paths | names._paths
+        try:
+            yield
+        finally:
+            self._paths = paths
 
     def path(self, value: object) -> str | None:
         """Path of an array or module object; None if the callable does not hold it."""

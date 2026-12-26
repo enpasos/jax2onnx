@@ -22,6 +22,7 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.numpy._common import (
     get_orig_impl,
     make_jnp_primitive,
@@ -523,6 +524,10 @@ class JnpEinsumPlugin(PrimitiveLeafPlugin):
         return ShapedArray(shape, dtype)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
+        if any(0 in var.aval.shape for var in eqn.invars):
+            # The Einsum kernel can end the process for an empty operand.
+            lower_decomposition(ctx, eqn, _einsum_impl, **eqn.params)
+            return
         params = getattr(eqn, "params", {})
         equation = _normalize_equation(params["equation"])
 

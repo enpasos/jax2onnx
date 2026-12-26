@@ -11,7 +11,6 @@ from jax2onnx._compat.jax import (
     AbstractValue,
     JaxprEqn,
     ShapedArray,
-    ad,
     batching,
 )
 import jax.numpy as jnp
@@ -280,15 +279,18 @@ class JnpStackPlugin(PrimitiveLeafPlugin):
             if getattr(cls._PRIM, storage_slot, None) is None:
                 setattr(cls._PRIM, storage_slot, orig)
 
-            def _patched(arrays: object, axis: int = 0) -> jax.Array:
+            def _patched(arrays: Sequence[Any] | jax.Array, axis: int = 0) -> jax.Array:
                 # As in JAX, a single array (tracers included) stacks its rows
                 # along the leading axis.
                 if isinstance(arrays, (np.ndarray, jax.Array)):
                     return jnp.moveaxis(arrays, 0, axis)
-                flat, _ = tree_util.tree_flatten(arrays)
-                if not flat:
-                    raise ValueError("jnp.stack expects a non-empty sequence")
-                return cls._PRIM.bind(*flat, axis=int(axis))
+                if not arrays or not tree_util.all_leaves(arrays):
+                    raise NotImplementedError(
+                        "JAX names the argument that is no array."
+                    )
+                dtype = jnp.result_type(*arrays)
+                converted = [jnp.asarray(array, dtype) for array in arrays]
+                return cls._PRIM.bind(*converted, axis=int(axis))
 
             return _patched
 
@@ -350,43 +352,7 @@ def _stack_impl(*arrays: ArrayLike, axis: int = 0) -> jax.Array:
     return orig(arrays, axis=axis)
 
 
-def _stack_fallback_jvp_impl(*arrays: ArrayLike, axis: int = 0) -> jax.Array:
-    try:
-        orig = get_orig_impl(JnpStackPlugin._PRIM, JnpStackPlugin._FUNC_NAME)
-    except RuntimeError:
-        orig = jnp.stack
-    return orig(tuple(arrays), axis=axis)
-
-
 JnpStackPlugin._PRIM.def_abstract_eval(JnpStackPlugin.abstract_eval)
 
 
 batching.primitive_batchers[JnpStackPlugin._PRIM] = _stack_batch_rule
-
-
-def _stack_transpose_rule(
-    ct: jax.Array, *args: object, axis: int = 0
-) -> tuple[object, ...]:
-    if isinstance(ct, ad.Zero):
-        return tuple(
-            (
-                ad.Zero(arg.aval.to_tangent_aval())
-                if isinstance(arg, ad.UndefinedPrimal)
-                else None
-            )
-            for arg in args
-        )
-
-    pieces = tuple(jnp.unstack(ct, axis=axis))
-    if len(pieces) != len(args):
-        raise RuntimeError(
-            f"stack transpose arity mismatch: expected {len(args)} pieces, "
-            f"got {len(pieces)}"
-        )
-    return tuple(
-        piece if isinstance(arg, ad.UndefinedPrimal) else None
-        for arg, piece in zip(args, pieces)
-    )
-
-
-ad.primitive_transposes[JnpStackPlugin._PRIM] = _stack_transpose_rule

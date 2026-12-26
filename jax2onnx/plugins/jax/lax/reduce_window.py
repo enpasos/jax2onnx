@@ -60,7 +60,7 @@ from jax2onnx.plugins.plugin_system import (
             ),
             "input_shapes": [(3, 3)],
             "post_check_onnx_graph": EG(
-                ["Unsqueeze -> Unsqueeze -> Conv -> Squeeze"],
+                ["Unsqueeze -> Conv -> Squeeze"],
                 no_unused_inputs=True,
             ),
             "run_only_f32_variant": True,
@@ -82,7 +82,7 @@ from jax2onnx.plugins.plugin_system import (
                 )
             ],
             "post_check_onnx_graph": EG(
-                ["Unsqueeze -> Unsqueeze -> MaxPool -> Squeeze"],
+                ["Unsqueeze -> MaxPool -> Squeeze"],
                 no_unused_inputs=True,
             ),
             "run_only_f32_variant": True,
@@ -104,7 +104,7 @@ from jax2onnx.plugins.plugin_system import (
                 )
             ],
             "post_check_onnx_graph": EG(
-                ["Unsqueeze -> Unsqueeze -> Neg -> MaxPool -> Neg -> Squeeze"],
+                ["Unsqueeze -> Neg -> MaxPool -> Neg -> Squeeze"],
                 no_unused_inputs=True,
             ),
             "run_only_f32_variant": True,
@@ -151,8 +151,8 @@ class ReduceWindowPlugin(PrimitiveLeafPlugin):
         elif not starts_with_identity(name, eqn):
             lower_decomposition(ctx, eqn, _reduce_windows, name=name, **geometry)
         elif name == "add":
-            # Reuse the already-featured Conv/LpPool reduce_window_sum lowering.
-            ReduceWindowSumPlugin().lower(ctx, eqn)
+            # The start value is zero, which ``lax.reduce_window_sum`` does not take.
+            ReduceWindowSumPlugin().lower(ctx, eqn.replace(invars=eqn.invars[:1]))
         else:
             lower_window_extreme(ctx, eqn, minimum=name == "min", name="reduce_window")
 

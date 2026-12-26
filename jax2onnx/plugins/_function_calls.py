@@ -41,11 +41,13 @@ from jax2onnx._compat.jax import (
     outside_named_scopes,
 )
 from jax2onnx.converter.interface_names import default_output_names
-from jax2onnx.converter.name_scopes import inside_module
+from jax2onnx.converter.name_scopes import inside_module, linen_path
 from jax2onnx.converter.pytree_io import path_name, unique_names
 from jax2onnx.converter.source_names import SourceNames, active_source_names
+from jax2onnx.ir_utils import same_payload
 from jax2onnx.plugins._function_keys import snapshot_static_value
 from jax2onnx.plugins._module_state import (
+    name_in_errors,
     trace_call_state,
     trace_module_state,
     watch_callable,
@@ -92,12 +94,24 @@ class _Operand:
     index: int
 
 
+@dataclass(frozen=True)
+class FunctionSettings:
+    """What ``@onnx_function`` makes of a class or function."""
+
+    qualified_name: str  # of the class or function in Python
+    name: str
+    namespace: str
+    unique: bool
+
+
 @dataclass(frozen=True, eq=False)
 class FunctionCall:
     """One call. As a parameter of a primitive, it is only equal to itself."""
 
+    settings: FunctionSettings
     function: Callable[..., Any]
     owner: object  # the module that is called, or the function itself
+    path: str | None  # of the owner in the exported callable
     arguments: tuple[tuple[Any, ...], dict[str, Any]]
     names: tuple[str, ...]  # one for each operand
     result_names: tuple[str, ...]
@@ -286,7 +300,7 @@ _Traced = TypeVar("_Traced")
 def _trace(
     trace: Callable[..., _Traced],
     function: Callable[..., Any],
-    owner: object,
+    path: str | None,
     arguments: tuple[tuple[Any, ...], dict[str, Any]],
     specs: Sequence[jax.ShapeDtypeStruct],
     context: TraceContext,
@@ -301,8 +315,9 @@ def _trace(
         returned[:] = [result]
         return arrays
 
-    names = active_source_names()
-    path = None if names is None else names.path(owner)
+    # The operands are the arrays in the arguments, so they need other names.
+    setattr(call, "__signature__", inspect.signature(call))
+    name_in_errors(call, function)
     # A double precision operand keeps its type where the call itself turns
     # double precision off.
     with inside_module(path or ""), outside_named_scopes(), jax.enable_x64(True):
@@ -343,6 +358,7 @@ class _Typed:
 
 
 def record_call(
+    settings: FunctionSettings,
     function: Callable[..., Any],
     owner: object,
     args: tuple[Any, ...],
@@ -356,8 +372,10 @@ def record_call(
     context = TraceContext.current()
     arguments, operands, names = _split_arguments(function, args, kwargs)
     specs = [_specification(value) for value in operands]
+    exported = active_source_names()
+    path = (None if exported is None else exported.path(owner)) or linen_path(owner)
     (body, state), result = _trace(
-        trace_call_state, function, owner, arguments, specs, context
+        trace_call_state, function, path, arguments, specs, context
     )
     taken = tuple(value for value in body.consts if isinstance(value, Tracer))
     if taken:
@@ -370,8 +388,10 @@ def record_call(
     operands += taken
     body, state_names = state.select(body, operands)
     call = FunctionCall(
+        settings,
         function,
         owner,
+        path,
         _snapshot(arguments),
         tuple(unique_names(names)),
         (*result.names, *state_names),
@@ -411,7 +431,7 @@ def record_with_flags(call: FunctionCall, flags: Sequence[str]) -> ClosedJaxpr:
     body, _ = _trace(
         trace,
         call.function,
-        call.owner,
+        call.path,
         (tuple(positional), {**kwargs, **given}),
         specs,
         call.context,
@@ -511,12 +531,11 @@ def _same_array(first: Any, second: Any) -> bool:
         return True
     if not (_is_array(first) and _is_array(second)):
         return type(first) is type(second) and bool(first == second)
-    if first.shape != second.shape or first.dtype != second.dtype:
+    if first.dtype != second.dtype:
         return False
     if jax.dtypes.issubdtype(first.dtype, jax.dtypes.prng_key):
         first, second = jax.random.key_data(first), jax.random.key_data(second)
-    # Bytes also tell apart zeros with different signs.
-    return bool(np.asarray(first).tobytes() == np.asarray(second).tobytes())
+    return same_payload(np.asarray(first), np.asarray(second))
 
 
 def _same_type(first: Any, second: Any) -> bool:
@@ -582,7 +601,9 @@ def _same_parameter(first: Any, second: Any) -> bool:
     if first is second:
         return True
     if isinstance(first, FunctionCall) and isinstance(second, FunctionCall):
-        return _same_closed(first.body, second.body)
+        return first.settings == second.settings and _same_closed(
+            first.body, second.body
+        )
     if isinstance(first, ClosedJaxpr) and isinstance(second, ClosedJaxpr):
         return _same_closed(first, second)
     if isinstance(first, Jaxpr) and isinstance(second, Jaxpr):

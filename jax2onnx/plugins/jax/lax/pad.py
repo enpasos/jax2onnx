@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any, Iterable, cast
+from typing import Any, cast
 
 import jax
 import jax.numpy as jnp
-import numpy as np
-import numpy.typing as npt
 import onnx_ir as ir
 from jax import lax
 
@@ -16,14 +14,11 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
+from jax2onnx.plugins.jax.lax._index_utils import _lower_i64_vector
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
 )
-
-
-def _flatten(seq: Iterable[int]) -> list[int]:
-    return [int(v) for v in seq]
 
 
 def _pad_parts(x: jax.Array, value: jax.Array, **config: Any) -> jax.Array:
@@ -227,15 +222,9 @@ class PadPlugin(PrimitiveLeafPlugin):
             _stamp_type_and_shape(pad_val, pad_shape)
             _ensure_value_metadata(ctx, pad_val)
 
-        begins = _flatten(lo for (lo, _, _) in padding_config)
-        ends = _flatten(hi for (_, hi, _) in padding_config)
-        pads_vec: npt.NDArray[np.int64] = np.asarray(begins + ends, dtype=np.int64)
-        pads_name = ctx.fresh_name("pad_pads")
-        pads_val = ctx.builder.add_initializer_from_array(
-            name=pads_name, array=pads_vec
-        )
-        _stamp_type_and_shape(pads_val, (pads_vec.size,))
-        _ensure_value_metadata(ctx, pads_val)
+        begins = [low for low, _, _ in padding_config]
+        ends = [high for _, high, _ in padding_config]
+        pads_val = _lower_i64_vector(ctx, begins + ends, "pad_pads")
 
         pad_inputs = [data_val, pads_val, pad_val]
 

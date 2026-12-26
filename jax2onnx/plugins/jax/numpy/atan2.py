@@ -20,6 +20,7 @@ from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax._batching_utils import broadcast_batcher_compat
 from jax2onnx.plugins.jax.lax.atan2 import Atan2Plugin as LaxAtan2Plugin
 from jax2onnx.plugins.jax.numpy._common import (
+    abstract_eval_via_jax,
     get_orig_impl,
     jnp_binding_specs,
     make_jnp_primitive,
@@ -31,25 +32,6 @@ from jax2onnx.plugins.plugin_system import (
 
 
 _ATAN2_PRIM: Final = make_jnp_primitive("jax.numpy.atan2")
-
-
-def _abstract_eval_via_orig_binary(
-    prim: Any,
-    func_name: str,
-    x: AbstractValue,
-    y: AbstractValue,
-) -> ShapedArray:
-    x_shape = tuple(getattr(x, "shape", ()))
-    y_shape = tuple(getattr(y, "shape", ()))
-    x_dtype: np.dtype[Any] = np.dtype(getattr(x, "dtype", np.float32))
-    y_dtype: np.dtype[Any] = np.dtype(getattr(y, "dtype", np.float32))
-    x_spec = jax.ShapeDtypeStruct(x_shape, x_dtype)
-    y_spec = jax.ShapeDtypeStruct(y_shape, y_dtype)
-    orig = get_orig_impl(prim, func_name)
-    out = jax.eval_shape(lambda a, b: orig(a, b), x_spec, y_spec)
-    out_shape = tuple(getattr(out, "shape", ()))
-    out_dtype = np.dtype(getattr(out, "dtype", x_dtype))
-    return ShapedArray(out_shape, out_dtype)
 
 
 @register_native_primitive(
@@ -113,11 +95,8 @@ class JnpAtan2Plugin(PrimitiveLeafPlugin):
         x: AbstractValue,
         y: AbstractValue,
     ) -> ShapedArray:
-        return _abstract_eval_via_orig_binary(
-            JnpAtan2Plugin._PRIM,
-            JnpAtan2Plugin._FUNC_NAME,
-            x,
-            y,
+        return abstract_eval_via_jax(
+            get_orig_impl(JnpAtan2Plugin._PRIM, JnpAtan2Plugin._FUNC_NAME), x, y
         )
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:

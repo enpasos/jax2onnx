@@ -20,6 +20,7 @@ from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax._batching_utils import broadcast_batcher_compat
 from jax2onnx.plugins.jax.lax._shift_utils import lower_shift
 from jax2onnx.plugins.jax.numpy._common import (
+    abstract_eval_via_jax,
     get_orig_impl,
     jnp_binding_specs,
     make_jnp_primitive,
@@ -33,25 +34,6 @@ from jax2onnx.plugins.plugin_system import (
 _RIGHT_SHIFT_PRIM: Final = make_jnp_primitive("jax.numpy.right_shift")
 
 
-def abstract_eval_via_orig_binary(
-    prim: Any,
-    func_name: str,
-    x: AbstractValue,
-    y: AbstractValue,
-) -> ShapedArray:
-    x_shape = tuple(getattr(x, "shape", ()))
-    y_shape = tuple(getattr(y, "shape", ()))
-    x_dtype: np.dtype[Any] = np.dtype(getattr(x, "dtype", np.int32))
-    y_dtype: np.dtype[Any] = np.dtype(getattr(y, "dtype", np.int32))
-    x_spec = jax.ShapeDtypeStruct(x_shape, x_dtype)
-    y_spec = jax.ShapeDtypeStruct(y_shape, y_dtype)
-    orig = get_orig_impl(prim, func_name)
-    out = jax.eval_shape(lambda a, b: orig(a, b), x_spec, y_spec)
-    out_shape = tuple(getattr(out, "shape", ()))
-    out_dtype = np.dtype(getattr(out, "dtype", x_dtype))
-    return ShapedArray(out_shape, out_dtype)
-
-
 def lower_right_shift_core(
     ctx: NativeLoweringContext, eqn: JaxprEqn, *, prefix: str
 ) -> None:
@@ -61,7 +43,7 @@ def lower_right_shift_core(
         ctx,
         eqn,
         direction="RIGHT",
-        arithmetic=not np.issubdtype(out_var.aval.dtype, np.unsignedinteger),
+        arithmetic=not jnp.issubdtype(out_var.aval.dtype, np.unsignedinteger),
         prefix=prefix,
     )
 
@@ -190,9 +172,8 @@ class JnpRightShiftPlugin(PrimitiveLeafPlugin):
         x: AbstractValue,
         y: AbstractValue,
     ) -> ShapedArray:
-        return abstract_eval_via_orig_binary(
-            JnpRightShiftPlugin._PRIM,
-            JnpRightShiftPlugin._FUNC_NAME,
+        return abstract_eval_via_jax(
+            get_orig_impl(JnpRightShiftPlugin._PRIM, JnpRightShiftPlugin._FUNC_NAME),
             x,
             y,
         )

@@ -67,7 +67,7 @@ def _batched_rms_norm(*, dtype: Any, in_axes: int = 0) -> Callable[..., jax.Arra
             ),
             "input_shapes": [(16,)],
             "post_check_onnx_graph": expect_graph(
-                ["Div:16 -> Mul:16 -> Add:16 -> Identity:16"],
+                ["Div:16 -> Mul:16 -> Add:16"],
                 no_unused_inputs=True,
             ),
         },
@@ -78,7 +78,7 @@ def _batched_rms_norm(*, dtype: Any, in_axes: int = 0) -> Callable[..., jax.Arra
             ),
             "input_shapes": [(8,)],
             "post_check_onnx_graph": expect_graph(
-                ["Div:8 -> Mul:8 -> Add:8 -> Identity:8"],
+                ["Div:8 -> Mul:8 -> Add:8"],
                 no_unused_inputs=True,
             ),
         },
@@ -90,7 +90,7 @@ def _batched_rms_norm(*, dtype: Any, in_axes: int = 0) -> Callable[..., jax.Arra
             "input_shapes": [(16,)],
             "normalization_mode": "prefer_native",
             "post_check_onnx_graph": expect_graph(
-                ["RMSNormalization:16 -> Add:16 -> Identity:16"],
+                ["RMSNormalization:16 -> Add:16"],
                 must_absent=["ReduceMean"],
                 no_unused_inputs=True,
             ),
@@ -103,7 +103,7 @@ def _batched_rms_norm(*, dtype: Any, in_axes: int = 0) -> Callable[..., jax.Arra
             "input_shapes": [(4, 8)],
             "normalization_mode": "prefer_native",
             "post_check_onnx_graph": expect_graph(
-                ["RMSNormalization:4x8 -> Add:4x8 -> Identity:4x8"],
+                ["RMSNormalization:4x8 -> Add:4x8"],
                 must_absent=["ReduceMean"],
                 no_unused_inputs=True,
             ),
@@ -116,7 +116,7 @@ def _batched_rms_norm(*, dtype: Any, in_axes: int = 0) -> Callable[..., jax.Arra
             "input_shapes": [("B", 16)],
             "normalization_mode": "prefer_native",
             "post_check_onnx_graph": expect_graph(
-                ["RMSNormalization:Bx16 -> Add:Bx16 -> Identity:Bx16"],
+                ["RMSNormalization:Bx16 -> Add:Bx16"],
                 symbols={"B": None},
                 must_absent=["ReduceMean"],
                 no_unused_inputs=True,
@@ -133,7 +133,7 @@ def _batched_rms_norm(*, dtype: Any, in_axes: int = 0) -> Callable[..., jax.Arra
                 [
                     {
                         "path": "Transpose:16x16 -> RMSNormalization:16x16 -> "
-                        "Add:16x16 -> Identity:16x16",
+                        "Add:16x16",
                         "attrs": {"Transpose": {"perm": [1, 0]}},
                     }
                 ],
@@ -150,7 +150,7 @@ def _batched_rms_norm(*, dtype: Any, in_axes: int = 0) -> Callable[..., jax.Arra
             "normalization_mode": "prefer_native",
             "opset_version": 22,
             "post_check_onnx_graph": expect_graph(
-                ["Div:16 -> Mul:16 -> Add:16 -> Identity:16"],
+                ["Div:16 -> Mul:16 -> Add:16"],
                 must_absent=["RMSNormalization"],
                 no_unused_inputs=True,
             ),
@@ -164,7 +164,7 @@ def _batched_rms_norm(*, dtype: Any, in_axes: int = 0) -> Callable[..., jax.Arra
             "input_shapes": [(16,)],
             "opset_version": 17,
             "post_check_onnx_graph": expect_graph(
-                ["Div:16 -> Mul:16 -> Add:16 -> Identity:16"],
+                ["Div:16 -> Mul:16 -> Add:16"],
                 must_absent=["RMSNormalization"],
                 no_unused_inputs=True,
             ),

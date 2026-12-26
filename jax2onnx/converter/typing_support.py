@@ -26,6 +26,7 @@ from jax2onnx._compat.jax import JaxprEqn
 if TYPE_CHECKING:
     from jax2onnx.utils.debug import RecordedPrimitiveCallLog
     from .function_scope import FunctionRegistry
+    from .index_calculations import Steps
     from .ir_context import IRContext
 
 ResolverFn = Callable[[object], object | None]
@@ -294,8 +295,12 @@ class ConverterContext(NativeLoweringContext, Protocol):
 
     def known_integers(self, var: object) -> tuple[Any, ...] | None: ...
 
+    def known_steps(self, var: object) -> tuple[Steps, ...] | None: ...
+
     def captured_indices(
-        self, indices: np.ndarray[Any, np.dtype[Any]]
+        self,
+        indices: np.ndarray[Any, np.dtype[Any]],
+        types: tuple[type[np.integer[Any]], ...],
     ) -> ir.Value | None: ...
 
     @property
@@ -332,9 +337,9 @@ class ConverterContext(NativeLoweringContext, Protocol):
         self, value: ir.Value, outer: ir.Value, parent: ConverterContext
     ) -> None: ...
 
-    def enter_module(self, module: object) -> None: ...
+    def enter_module(self, path: str | None, own_scope: str | None) -> None: ...
 
-    def module_name(self, module: object) -> str | None: ...
+    def call_name(self, path: str | None, function: str) -> str: ...
 
     def get_function_registry(self) -> FunctionRegistry | None: ...
 

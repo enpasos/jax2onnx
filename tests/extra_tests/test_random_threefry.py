@@ -389,7 +389,7 @@ def test_onnx_random_operators_are_an_explicit_choice() -> None:
         opset=21,
         prng_mode="onnx",
     )
-    assert "RandomNormalLike" in {node.op_type for node in model.graph.node}
+    assert "RandomNormal" in {node.op_type for node in model.graph.node}
 
 
 def test_unknown_prng_mode_is_rejected() -> None:

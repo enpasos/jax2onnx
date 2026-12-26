@@ -103,11 +103,10 @@ def test_comparison_keeps_the_imaginary_part_of_complex_outputs() -> None:
     pairs = {"y": np.asarray([[1.0, 2.0]], dtype=bfloat16)}
     assert compare_outputs(expected, pairs, rtol=1e-2, atol=1e-2).problem is None
 
-    real = compare_outputs(
-        expected, {"y": np.asarray([1.0], dtype=bfloat16)}, rtol=1e-2, atol=1e-2
+    real = {"y": np.asarray([1.0], dtype=np.float32)}
+    assert compare_outputs(expected, real, rtol=1e-2, atol=1e-2).problem == (
+        "Output 0 (y) type mismatch (expected complex64, got float32)"
     )
-    assert real.problem is not None and "Output 0 (y) mismatch" in real.problem
-    assert real.largest_error == 2.0
 
 
 def test_graph_connectivity_and_optimizer_fast_paths() -> None:

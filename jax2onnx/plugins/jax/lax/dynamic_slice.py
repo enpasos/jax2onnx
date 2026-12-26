@@ -22,7 +22,101 @@ from jax2onnx.plugins.jax.lax._index_utils import (
     _const_i64,
     _lower_i64_vector,
 )
-from jax2onnx.plugins.jax.lax._slice_bounds import emit_slice, is_at_most
+from jax2onnx.plugins.jax.lax._positions import nearest_positions
+from jax2onnx.plugins.jax.lax._slice_bounds import (
+    cut_at_window,
+    emit_slice,
+    is_at_most,
+)
+
+
+def _read_positions(
+    ctx: LoweringContextProtocol,
+    x: ir.Value,
+    shape: tuple[Any, ...],
+    start_vars: Sequence[Any],
+    known: Sequence[Any],
+    sizes: tuple[Any, ...],
+) -> ir.Value:
+    """Read one position on every axis where the start is unknown.
+
+    Each of these axes takes one ``Gather``. Only then, the other axes are sliced.
+    """
+    read = [
+        axis
+        for axis, (total, size) in enumerate(zip(shape, sizes, strict=True))
+        if total != size and size == 1 and isinstance(known[axis], (int, type(None)))
+    ]
+    remaining = list(range(len(shape)))
+    for axis in read:
+        if known[axis] is None:
+            position = ctx.require_value_for_var(start_vars[axis])
+            if position.dtype not in (ir.DataType.INT32, ir.DataType.INT64):
+                position = _cast_to_i64(ctx, position, "dyn_slice_start_i64")
+            position = nearest_positions(ctx, position, [shape[axis]])
+        else:
+            position = ctx.builder.add_initializer_from_scalar(
+                name=ctx.fresh_name("position"), value=np.int64(known[axis])
+            )
+        place = remaining.index(axis)
+        remaining.remove(axis)
+        x = _builder_op(
+            ctx,
+            "Gather",
+            [x, position],
+            name_hint="dyn_slice_read",
+            dtype=x.dtype,
+            shape=[shape[index] for index in remaining],
+            attributes={"axis": place},
+        )
+    starts = [known[axis] for axis in remaining]
+    lengths = [sizes[axis] for axis in remaining]
+    totals = [shape[axis] for axis in remaining]
+    if lengths != totals:
+        ends = [start + length for start, length in zip(starts, lengths, strict=True)]
+        x = emit_slice(ctx, x, totals, starts, ends, result_shape=lengths)
+    return _builder_op(
+        ctx,
+        "Unsqueeze",
+        [x, _const_i64(ctx, read, "dyn_slice_read_axes")],
+        name_hint="dyn_slice_out",
+        dtype=x.dtype,
+        shape=sizes,
+    )
+
+
+def _cut_at_known_starts(
+    ctx: LoweringContextProtocol,
+    x: ir.Value,
+    shape: tuple[Any, ...],
+    start_vars: Sequence[Any],
+    sizes: tuple[Any, ...],
+) -> tuple[ir.Value, tuple[Any, ...], list[Any]]:
+    """Cut ``x`` so that a window with a known start is inside of it for every size.
+
+    The result is the part of ``x``, its shape, and the starts of the window in it. A
+    start is None if the graph has to calculate it.
+    """
+    starts: list[Any] = [0] * len(shape)
+    firsts, ends = [0] * len(shape), list(shape)
+    for axis, (total, size) in enumerate(zip(shape, sizes, strict=True)):
+        if total == size:
+            continue
+        (start,) = ctx.known_integers(start_vars[axis]) or (None,)
+        limit = total - size
+        if isinstance(start, int) and isinstance(limit, int):
+            start = min(max(start, 0), limit)
+        elif start is not None and not (
+            is_at_most(0, start) and is_at_most(start, limit)
+        ):
+            cut = cut_at_window(start, size, total)
+            start = None
+            if cut is not None:
+                firsts[axis], ends[axis], start = cut
+        starts[axis] = start
+    lengths = tuple(end - first for first, end in zip(firsts, ends, strict=True))
+    x = emit_slice(ctx, x, shape, firsts, ends, result_shape=lengths)
+    return x, lengths, starts
 
 
 def _emit_dynamic_slice(
@@ -33,25 +127,13 @@ def _emit_dynamic_slice(
     sizes: tuple[Any, ...],
 ) -> ir.Value:
     """Slice ``x`` at start indices that JAX moves so that the slice stays inside."""
-    axes = [
-        axis
-        for axis, (total, size) in enumerate(zip(shape, sizes, strict=True))
-        if total != size
-    ]
-    known: list[Any] = [0] * len(shape)
-    for axis in axes:
-        (start,) = ctx.known_integers(start_vars[axis]) or (None,)
-        limit = shape[axis] - sizes[axis]
-        if isinstance(start, int) and isinstance(limit, int):
-            start = min(max(start, 0), limit)
-        elif start is not None and not (
-            is_at_most(0, start) and is_at_most(start, limit)
-        ):
-            start = None
-        known[axis] = start
+    x, shape, known = _cut_at_known_starts(ctx, x, shape, start_vars, sizes)
+    axes = [axis for axis, size in enumerate(sizes) if shape[axis] != size]
     if all(start is not None for start in known):
         ends = [start + size for start, size in zip(known, sizes, strict=True)]
         return emit_slice(ctx, x, shape, known, ends, result_shape=sizes)
+    if all(sizes[axis] == 1 for axis in axes if known[axis] is None):
+        return _read_positions(ctx, x, shape, start_vars, known, sizes)
 
     def vector(op_type: str, *inputs: ir.Value, **attributes: Any) -> ir.Value:
         return _builder_op(
@@ -114,7 +196,11 @@ def _emit_dynamic_slice(
         {
             "component": "Slice",
             "doc": "https://onnx.ai/onnx/operators/onnx__Slice.html",
-        }
+        },
+        {
+            "component": "Gather",
+            "doc": "https://onnx.ai/onnx/operators/onnx__Gather.html",
+        },
     ],
     since="0.1.0",
     context="primitives.lax",
@@ -145,6 +231,27 @@ def _emit_dynamic_slice(
             "post_check_onnx_graph": EG(
                 ["Concat:2 -> Max:2 -> Min:2 -> Slice:2x3"],
                 no_unused_inputs=True,
+            ),
+        },
+        {
+            "testcase": "dynamic_slice_one_row",
+            "callable": lambda x, i: x[i],
+            "input_values": [
+                np.arange(24, dtype=np.float32).reshape(4, 6),
+                np.asarray(-9, dtype=np.int32),
+            ],
+            "post_check_onnx_graph": EG(["Clip -> Gather:6"], no_unused_inputs=True),
+        },
+        {
+            "testcase": "dynamic_slice_position_and_window",
+            "callable": lambda x, i, j: x[i, 1:3, j],
+            "input_values": [
+                np.arange(60, dtype=np.float32).reshape(3, 4, 5),
+                np.asarray(2, dtype=np.int32),
+                np.asarray(7, dtype=np.int32),
+            ],
+            "post_check_onnx_graph": EG(
+                ["Gather:4x5 -> Gather:4 -> Slice:2"], no_unused_inputs=True
             ),
         },
         {

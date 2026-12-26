@@ -27,6 +27,8 @@ from jax2onnx.plugins._ir_shapes import (
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._utils import cast_value_to_dtype
 from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
+from jax2onnx.plugins.jax.lax._positions import are_given, lie_on_axis
+from jax2onnx.utils.shape_poly import is_dim_expr
 from jax2onnx.plugins.jax.numpy._common import get_orig_impl, make_jnp_primitive
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -40,11 +42,15 @@ from jax2onnx.plugins.plugin_system import (
 _TAKE_PRIM: Final = make_jnp_primitive("jax.numpy.take")
 
 
-def _known_to_be_outside(indices: np.ndarray[Any, Any] | None, size: DimInput) -> bool:
-    """Whether a constant index lies outside an axis of a known size."""
-    if indices is None or not isinstance(size, int):
-        return False
-    return bool(np.any((indices < -size) | (indices >= size)))
+def _calculates_invalid(
+    ctx: LoweringContextProtocol, indices: Any, positions: ir.Value, size: Any
+) -> bool:
+    """Whether the program itself can read a position outside of the axis."""
+    known = ctx.try_evaluate_const(indices)
+    if known is not None:
+        outside = isinstance(size, int) and ((known < -size) | (known >= size))
+        return bool(np.any(outside))
+    return not (are_given(positions) or lie_on_axis(positions, size))
 
 
 def _take_positions(*, dtype: DTypeLike, key: jax.Array) -> Callable[..., jax.Array]:
@@ -162,14 +168,21 @@ class JnpTakePlugin(PrimitiveLeafPlugin):
         indices_dtype: np.dtype[Any] = np.dtype(
             getattr(indices_var.aval, "dtype", np.int64)
         )
-        if not np.issubdtype(indices_dtype, np.integer):
+        if not jnp.issubdtype(indices_dtype, np.integer):
             raise TypeError("jnp.take indices must be integer typed")
 
         arr_shape = tuple(getattr(arr_var.aval, "shape", ()))
         axis = _canonical_axis(int(axis_param), len(arr_shape))
-        if _known_to_be_outside(ctx.try_evaluate_const(indices_var), arr_shape[axis]):
-            # JAX marks these entries as invalid, for instance with NaN. At run
-            # time ONNX Runtime reports an index outside the array instead.
+        # JAX cannot trace the size of ``jnp.arange(start, stop)`` for traced numbers.
+        is_traceable = all(
+            isinstance(size, int) or is_dim_expr(size)
+            for size in (*arr_shape, *indices_var.aval.shape)
+        )
+        if is_traceable and _calculates_invalid(
+            ctx, indices_var, indices_val, arr_shape[axis]
+        ):
+            # JAX marks these entries as invalid, for instance with NaN. For invalid
+            # positions from the caller, ONNX Runtime reports an error instead.
             original = get_orig_impl(self._PRIM, self._FUNC_NAME)
             lower_decomposition(
                 ctx, eqn, lambda arr, indices: original(arr, indices, axis=axis)

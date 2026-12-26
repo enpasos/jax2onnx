@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, ClassVar, Final, TypeAlias
+import math
+from typing import Callable, ClassVar, Final, TypeAlias
 
 import jax
 from jax2onnx._compat.jax import (
@@ -17,10 +18,10 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.plugins._ir_shapes import _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax.lax._opset_utils import builder_reduce_with_axes
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
+from jax2onnx.plugins.jax.lax._formulas import logsumexp
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -57,14 +58,28 @@ def _normalize_axes(axes: tuple[int, ...] | None, rank: int) -> tuple[int, ...] 
     return tuple(out)
 
 
+def _logmeanexp(
+    x: jax.Array, *, axes: tuple[int, ...] | None, keepdims: bool
+) -> jax.Array:
+    total = logsumexp(x, axes=axes, keepdims=keepdims)
+    sizes = x.shape if axes is None else [x.shape[axis] for axis in axes]
+    return total - np.log(math.prod(sizes)).astype(total.dtype)
+
+
 @register_native_primitive(
     jaxpr_primitive=_LOGMEANEXP_PRIM.name,
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.nn.logmeanexp.html",
     onnx=[
         {
-            "component": "ReduceLogSumExp",
-            "doc": "https://onnx.ai/onnx/operators/onnx__ReduceLogSumExp.html",
+            "component": "ReduceMax",
+            "doc": "https://onnx.ai/onnx/operators/onnx__ReduceMax.html",
         },
+        {"component": "Exp", "doc": "https://onnx.ai/onnx/operators/onnx__Exp.html"},
+        {
+            "component": "ReduceSum",
+            "doc": "https://onnx.ai/onnx/operators/onnx__ReduceSum.html",
+        },
+        {"component": "Log", "doc": "https://onnx.ai/onnx/operators/onnx__Log.html"},
         {"component": "Sub", "doc": "https://onnx.ai/onnx/operators/onnx__Sub.html"},
     ],
     since="0.12.1",
@@ -76,7 +91,7 @@ def _normalize_axes(axes: tuple[int, ...] | None, rank: int) -> tuple[int, ...] 
             "callable": lambda x: jax.nn.logmeanexp(x, axis=1),
             "input_shapes": [(2, 3)],
             "post_check_onnx_graph": EG(
-                ["ReduceLogSumExp:2 -> Sub:2"],
+                ["Exp:2x3 -> ReduceLogSum:2 -> Add:2 -> Sub:2"],
                 no_unused_inputs=True,
             ),
         },
@@ -86,7 +101,7 @@ def _normalize_axes(axes: tuple[int, ...] | None, rank: int) -> tuple[int, ...] 
             "input_shapes": [(2, 3, 4)],
             "expected_output_shapes": [(2, 1, 1)],
             "post_check_onnx_graph": EG(
-                ["ReduceLogSumExp:2x1x1 -> Sub:2x1x1"],
+                ["Exp:2x3x4 -> ReduceLogSum:2 -> Add:2", "Sub:2x1x1"],
                 no_unused_inputs=True,
             ),
         },
@@ -96,7 +111,7 @@ def _normalize_axes(axes: tuple[int, ...] | None, rank: int) -> tuple[int, ...] 
             "input_shapes": [("B", 5)],
             "expected_output_shapes": [("B",)],
             "post_check_onnx_graph": EG(
-                ["ReduceLogSumExp:B -> Sub:B"],
+                ["Exp:Bx5 -> ReduceLogSum:B -> Add:B -> Sub:B"],
                 symbols={"B": None},
                 no_unused_inputs=True,
             ),
@@ -104,7 +119,7 @@ def _normalize_axes(axes: tuple[int, ...] | None, rank: int) -> tuple[int, ...] 
     ],
 )
 class LogMeanExpPlugin(PrimitiveLeafPlugin):
-    """Lower ``jax.nn.logmeanexp`` as ``ReduceLogSumExp - log(count)``."""
+    """Lower ``jax.nn.logmeanexp`` as ``logsumexp - log(count)``."""
 
     _PRIM: ClassVar[Primitive] = _LOGMEANEXP_PRIM
     _ABSTRACT_EVAL_BOUND: ClassVar[bool] = False
@@ -130,71 +145,7 @@ class LogMeanExpPlugin(PrimitiveLeafPlugin):
         return ShapedArray(out.shape, out.dtype)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
-        (x_var,) = eqn.invars
-        (out_var,) = eqn.outvars
-
-        x_shape = tuple(getattr(getattr(x_var, "aval", None), "shape", ()))
-        rank = len(x_shape)
-        axes = eqn.params.get("axes")
-        keepdims = bool(eqn.params.get("keepdims", False))
-
-        axes_norm = _normalize_axes(axes, rank) if axes is not None else None
-        reduce_axes = tuple(range(rank)) if axes_norm is None else axes_norm
-
-        reduce_count = 1
-        for ax in reduce_axes:
-            dim = x_shape[ax]
-            if not isinstance(dim, (int, np.integer)):
-                raise NotImplementedError(
-                    "jax.nn.logmeanexp lowering requires static reduced dimensions"
-                )
-            reduce_count *= int(dim)
-
-        x_val = ctx.get_value_for_var(x_var, name_hint=ctx.fresh_name("logmeanexp_in"))
-        out_spec = ctx.get_value_for_var(
-            out_var,
-            name_hint=ctx.fresh_name("logmeanexp_out"),
-        )
-
-        desired_name = getattr(out_spec, "name", None) or ctx.fresh_name(
-            "logmeanexp_out"
-        )
-        producer = getattr(out_spec, "producer", None)
-        if callable(producer) and producer() is not None:
-            desired_name = ctx.fresh_name("logmeanexp_out")
-
-        out_type = getattr(out_spec, "type", None) or getattr(x_val, "type", None)
-        out_shape = tuple(out_var.aval.shape)
-        x_dtype: np.dtype[Any] = np.dtype(
-            getattr(getattr(x_var, "aval", None), "dtype", np.float32)
-        )
-
-        reduced = builder_reduce_with_axes(
-            ctx,
-            x_val,
-            op_type="ReduceLogSumExp",
-            axes=axes_norm,
-            keepdims=1 if keepdims else 0,
-            name_hint="logmeanexp_reduced",
-        )
-        if out_type is not None:
-            reduced.type = out_type
-        _stamp_type_and_shape(reduced, out_shape)
-
-        log_count_const = ctx.builder.add_initializer_from_array(
-            name=ctx.fresh_name("logmeanexp_log_count"),
-            array=np.asarray(np.log(float(reduce_count)), dtype=x_dtype),
-        )
-
-        result = ctx.builder.Sub(
-            reduced,
-            log_count_const,
-            _outputs=[desired_name],
-        )
-        if out_type is not None:
-            result.type = out_type
-        _stamp_type_and_shape(result, out_shape)
-        ctx.bind_value_for_var(out_var, result)
+        lower_decomposition(ctx, eqn, _logmeanexp, **eqn.params)
 
     @classmethod
     def ensure_abstract_eval_bound(cls) -> None:

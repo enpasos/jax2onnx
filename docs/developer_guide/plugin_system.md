@@ -59,7 +59,7 @@ During conversion, `_activate_plugin_worlds()` does this:
 2. apply registered function patches through `apply_monkey_patches()`;
 3. enter every `PrimitiveLeafPlugin.plugin_binding()` context;
 4. bind leaf-plugin abstract eval where needed;
-5. backfill allowlisted transpose rules for custom primitives;
+5. derive the missing derivative and batching rules of custom primitives;
 6. trace with `jax.make_jaxpr`;
 7. restore all patches when tracing exits.
 
@@ -193,15 +193,21 @@ Patch rules:
   `primitive.bind(x, approximate=approximate)` even when the caller passes
   `approximate` positionally; forwarding both values as operands changes the
   primitive's arity and loses the requested option during lowering.
-- The wrapper must call the original implementation for unsupported modes, not
-  silently lower an unsupported case.
+- For a call that the plugin cannot lower, the wrapper calls the original
+  implementation or raises `NotImplementedError`. The converter then traces the
+  original function, whose simpler operations may have an ONNX equivalent. The same
+  happens if a call passes an argument that the wrapper does not declare, and if the
+  wrapper needs a number that is not known during tracing, as in
+  `int(upper)` for a calculated bound of `lax.fori_loop`.
+- Results that JAX types weakly, such as `jnp.full((2,), 2.0)`, need no extra code.
+  The patch wrapper compares such calls with the original function and restores the
+  weak type. If the dtype differs, it traces the original function instead.
+- The wrapper runs only in the thread that exports a program. A call from another
+  thread reaches the original function.
 - Do not seed, allocate modules, or capture mutable state inside the patch
   wrapper.
 - `patch_info()` exists for older compatibility paths. Prefer
   `binding_specs()` for new primitive plugins.
-- Results that JAX types weakly, such as `jnp.full((2,), 2.0)`, need no extra code.
-  The patch wrapper compares such calls with the original function and restores the
-  weak type. If the dtype differs, it traces the original function instead.
 
 ## Abstract Eval, Batching, and Autodiff
 
@@ -325,7 +331,30 @@ If a formula takes one step per row or column, write the steps as
 same for every size. `plugins/jax/lax/_matrix_formulas.py` does this for matrix
 factorizations.
 
+A formula can read `x[i]` at positions that are always valid. Lower it inside
+`with_valid_positions()` from `plugins/jax/lax/_positions.py` then. Without this context,
+the model moves every position into the array, as JAX does for `x[i]`.
+
+### Paddings and Unknown Sizes
+
+`pad_spatial_axes(...)` in `plugins/_paddings.py` translates the padding of a convolution
+or a pool. It returns the attributes of the ONNX operator. If no attribute can express the
+padding, or if a supported runtime calculates it wrongly, a `Pad` node adds the elements.
+Do not write `auto_pad` by hand: runtimes calculate it differently for dilated windows and
+for windows smaller than the stride (see the [kernel gaps](../about/dependencies.md)).
+
+`lower_pool(...)` in `plugins/_pooling.py` exports a pooling layer as one `MaxPool` or
+`AveragePool`. The layers of Flax and Equinox share it.
+
+`_lower_i64_vector(ctx, values, name)` in `plugins/jax/lax/_index_utils.py` turns a list
+of numbers and unknown sizes, such as `[3, H // 2]`, into one INT64 vector. Known numbers
+become a constant.
+
 ### Primitives Owned by Another Library
+
+A primitive without a plugin is exported through its `def_impl`, if this function consists
+of JAX operations (`plugins/jax/core/_own_implementation.py`). Write a plugin only if the
+model needs other operators.
 
 A library can define its own JAX primitive, including abstract evaluation and
 batching, and leave only the ONNX lowering to jax2onnx. Register such a plugin
@@ -359,6 +388,12 @@ A decorated function gets a permanent wrapper, so every reference to it works,
 also one imported by name. Outside an export the wrapper calls the function. The
 `__call__` of a decorated class is patched during the export.
 
+Several targets can have the same qualified name, for example a function inside of
+another one, or a class that a notebook defines again. They share the primitive,
+and a recorded call carries the `FunctionSettings` of its own target. A plugin
+refers to its target weakly, so a function that a model decorates in every call
+does not stay in memory.
+
 ### Recording a call
 
 `_function_calls.py` traces the body at the moment of the call. The call
@@ -386,7 +421,7 @@ differentiate the recorded JAXPR in place and add no function.
 
 ### Lowering a call
 
-`FunctionKey` holds the qualified name, the owner, the `RecordedBody` and the
+`FunctionKey` holds the `FunctionSettings`, the owner, the `RecordedBody` and the
 precision settings of the call. The owner is the function or the module instance,
 or `None` with `unique=True`. `RecordedBody` compares two recorded JAXPRs with all
 their constants by value. Calls with equal keys share one `ir.Function`.
@@ -546,7 +581,7 @@ Before adding or changing a plugin:
 
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
-| `No plugins registered for primitive ...` | Plugin module was not imported, wrong `jaxpr_primitive`, or binding did not emit the intended primitive. | Check plugin import path, registry key, and `binding_specs()`. |
+| `No plugins registered for primitive ...` | Plugin module was not imported, wrong `jaxpr_primitive`, or binding did not emit the intended primitive. The primitive also has no `def_impl` that JAX can trace. | Check plugin import path, registry key, and `binding_specs()`. The cause of the error shows why `def_impl` was not used. |
 | JAX tracing recurses or hangs | `abstract_eval` or a patch wrapper calls the patched public function again. | Call a `lax.*` helper, the stored original implementation, or pure shape logic. |
 | `unbound input` before lowering | A nested body/function input was not mapped, or a literal/const was not bound. | Fix body input wiring or use `require_value_for_var` to expose the missing var. |
 | `did not bind output` | Lowering forgot to bind or return a produced value. | Bind every non-drop outvar or return the exact `ir.Value` sequence. |

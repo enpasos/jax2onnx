@@ -6,12 +6,29 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, nullcontext
+from functools import partial
+import inspect
+from types import BuiltinFunctionType, FunctionType, MethodType
 from typing import Any, Protocol
 
 import jax
 
 from jax2onnx._compat.jax import ClosedJaxpr
 from jax2onnx.plugins._optional_libraries import is_usable
+
+
+def name_in_errors(wrapper: Callable[..., Any], function: Callable[..., Any]) -> None:
+    """Let JAX name ``function`` in its errors when it traces ``wrapper``.
+
+    JAX reads the name and the file of a function, also of one that a transformation
+    such as ``jax.jit`` wraps. For another object, that function is its ``__call__``.
+    """
+    functions = (FunctionType, MethodType, BuiltinFunctionType, partial)
+    if not isinstance(function, functions) and not inspect.getattr_static(
+        function, "__wrapped__", None
+    ):
+        function = getattr(function, "__call__")
+    setattr(wrapper, "__wrapped__", function)
 
 
 def watch_module_state() -> AbstractContextManager[object]:

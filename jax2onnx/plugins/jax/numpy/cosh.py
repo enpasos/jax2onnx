@@ -120,7 +120,7 @@ class JnpCoshPlugin(PrimitiveLeafPlugin):
         if callable(producer) and producer() is not None:
             desired_name = ctx.fresh_name("jnp_cosh_out")
 
-        if np.issubdtype(out_dtype, np.floating):
+        if jnp.issubdtype(out_dtype, np.floating):
             neg_x = ctx.builder.Neg(
                 op_input,
                 _outputs=[ctx.fresh_name("jnp_cosh_neg")],

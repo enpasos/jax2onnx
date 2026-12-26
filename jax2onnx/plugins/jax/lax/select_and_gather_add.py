@@ -35,7 +35,7 @@ def _pool(x: jax.Array, name: str) -> jax.Array:
             "doc": "https://onnx.ai/onnx/operators/onnx__GatherElements.html",
         },
     ],
-    since="1.0.0",
+    since="0.22.0",
     context="primitives.lax",
     component="select_and_gather_add",
     testcases=[

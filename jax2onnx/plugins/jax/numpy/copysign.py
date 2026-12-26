@@ -22,6 +22,7 @@ from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax._batching_utils import broadcast_batcher_compat
 from jax2onnx.plugins.jax.numpy._common import (
+    abstract_eval_via_jax,
     get_orig_impl,
     jnp_binding_specs,
     make_jnp_primitive,
@@ -33,25 +34,6 @@ from jax2onnx.plugins.plugin_system import (
 
 
 _COPYSIGN_PRIM: Final = make_jnp_primitive("jax.numpy.copysign")
-
-
-def _abstract_eval_via_orig_binary(
-    prim: Any,
-    func_name: str,
-    x: AbstractValue,
-    y: AbstractValue,
-) -> ShapedArray:
-    x_shape = tuple(getattr(x, "shape", ()))
-    y_shape = tuple(getattr(y, "shape", ()))
-    x_dtype: np.dtype[Any] = np.dtype(x.dtype)
-    y_dtype: np.dtype[Any] = np.dtype(y.dtype)
-    x_spec = jax.ShapeDtypeStruct(x_shape, x_dtype)
-    y_spec = jax.ShapeDtypeStruct(y_shape, y_dtype)
-    orig = get_orig_impl(prim, func_name)
-    out = jax.eval_shape(lambda a, b: orig(a, b), x_spec, y_spec)
-    out_shape = tuple(getattr(out, "shape", ()))
-    out_dtype = np.dtype(out.dtype)
-    return ShapedArray(out_shape, out_dtype)
 
 
 def _cast_to_dtype(
@@ -97,6 +79,8 @@ def _stamp_shape_like(
         {"component": "Abs", "doc": "https://onnx.ai/onnx/operators/onnx__Abs.html"},
         {"component": "Neg", "doc": "https://onnx.ai/onnx/operators/onnx__Neg.html"},
         {"component": "Less", "doc": "https://onnx.ai/onnx/operators/onnx__Less.html"},
+        {"component": "Div", "doc": "https://onnx.ai/onnx/operators/onnx__Div.html"},
+        {"component": "Or", "doc": "https://onnx.ai/onnx/operators/onnx__Or.html"},
         {
             "component": "Where",
             "doc": "https://onnx.ai/onnx/operators/onnx__Where.html",
@@ -117,6 +101,14 @@ def _stamp_shape_like(
                 ["Abs:3 -> Neg:3 -> Where:3"],
                 no_unused_inputs=True,
             ),
+        },
+        {
+            "testcase": "jnp_copysign_of_zeros_and_infinities",
+            "callable": lambda x, y: jnp.copysign(x, y),
+            "input_values": [
+                np.array([1.5, -2.0, 3.0, -np.inf], dtype=np.float32),
+                np.array([-0.0, 0.0, -np.inf, np.inf], dtype=np.float32),
+            ],
         },
         {
             "testcase": "jnp_copysign_int_promote",
@@ -158,11 +150,8 @@ class JnpCopysignPlugin(PrimitiveLeafPlugin):
         x: AbstractValue,
         y: AbstractValue,
     ) -> ShapedArray:
-        return _abstract_eval_via_orig_binary(
-            JnpCopysignPlugin._PRIM,
-            JnpCopysignPlugin._FUNC_NAME,
-            x,
-            y,
+        return abstract_eval_via_jax(
+            get_orig_impl(JnpCopysignPlugin._PRIM, JnpCopysignPlugin._FUNC_NAME), x, y
         )
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
@@ -213,15 +202,26 @@ class JnpCopysignPlugin(PrimitiveLeafPlugin):
         _stamp_shape_like(neg_abs_x, abs_x, x_shape)
         _ensure_value_metadata(ctx, neg_abs_x)
 
+        def emit(op_type: str, *inputs: ir.Value, dtype: ir.DataType) -> ir.Value:
+            value = ir.Value(
+                name=ctx.fresh_name(f"jnp_copysign_{op_type.lower()}"),
+                type=ir.TensorType(dtype),
+            )
+            _stamp_shape_like(value, y_ready, y_shape)
+            return ctx.builder.op(op_type, list(inputs), output=value)
+
         zero = ctx.bind_const_for_var(object(), np.asarray(0, dtype=out_dtype))
-        y_negative = ctx.builder.Less(
-            y_ready,
-            zero,
-            _outputs=[ctx.fresh_name("jnp_copysign_y_negative")],
-        )
-        y_negative.type = ir.TensorType(ir.DataType.BOOL)
-        _stamp_shape_like(y_negative, y_ready, y_shape)
-        _ensure_value_metadata(ctx, y_negative)
+        y_negative = emit("Less", y_ready, zero, dtype=ir.DataType.BOOL)
+        if jnp.issubdtype(y_var.aval.dtype, np.floating):
+            # Only the reciprocal tells a negative zero from a positive one.
+            one = ctx.bind_const_for_var(object(), np.asarray(1, dtype=out_dtype))
+            reciprocal = emit("Div", one, y_ready, dtype=numpy_dtype_to_ir(out_dtype))
+            y_negative = emit(
+                "Or",
+                y_negative,
+                emit("Less", reciprocal, zero, dtype=ir.DataType.BOOL),
+                dtype=ir.DataType.BOOL,
+            )
 
         result = ctx.builder.Where(
             y_negative, neg_abs_x, abs_x, _outputs=[desired_name]

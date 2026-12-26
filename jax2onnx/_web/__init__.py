@@ -117,7 +117,7 @@ def run_on_web(
         WebRuntimeError: If Node.js, an npm package or the browser is missing.
     """
     if runtime != "node" and runtime not in BROWSERS:
-        choices = ", ".join(("node", *BROWSERS))
+        choices = ", ".join(("cpu", "node", *BROWSERS))
         raise ValueError(f"Unknown runtime {runtime!r}; choose one of {choices}")
     request = {
         "models": [

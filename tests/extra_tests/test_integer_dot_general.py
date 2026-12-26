@@ -405,9 +405,7 @@ def test_symbolic_integer_contraction_reports_pad_opset_requirement() -> None:
 
 
 @pytest.mark.parametrize("opset", [10, 11, 13])
-def test_zero_free_dimension_reports_grouped_reshape_opset_requirement(
-    opset: int,
-) -> None:
+def test_free_dimension_of_unknown_size_requires_opset14(opset: int) -> None:
     def dot(lhs: jax.Array, rhs: jax.Array) -> jax.Array:
         return jax.lax.dot_general(
             lhs, rhs, (((2,), (0,)), ((), ())), preferred_element_type=jnp.int32
@@ -416,12 +414,16 @@ def test_zero_free_dimension_reports_grouped_reshape_opset_requirement(
     with pytest.raises(NotImplementedError, match="grouped-reshape.*opset >= 14"):
         to_onnx(
             dot,
-            [np.empty((2, 0, 4), dtype=np.int8), np.ones((4, 3), dtype=np.int8)],
+            [
+                jax.ShapeDtypeStruct((2, "N", 4), jnp.int8),
+                jax.ShapeDtypeStruct((4, 3), jnp.int8),
+            ],
             opset=opset,
         )
 
 
-def test_zero_free_dimension_grouped_reshape_works_at_opset14() -> None:
+@pytest.mark.parametrize("opset", [10, 13, 14, 23])
+def test_empty_free_dimension(opset: int) -> None:
     lhs = np.empty((2, 0, 4), dtype=np.int8)
     rhs = np.ones((4, 3), dtype=np.int8)
 
@@ -431,7 +433,7 @@ def test_zero_free_dimension_grouped_reshape_works_at_opset14() -> None:
         )
 
     expected = _native_reference(dot, [lhs, rhs])
-    _, actual = _run(dot, [lhs, rhs], opset=14)
+    _, actual = _run(dot, [lhs, rhs], opset=opset, expect_integer_matmul=False)
     assert actual.dtype == np.int32
     assert actual.shape == (2, 0, 3)
     np.testing.assert_array_equal(actual, expected)

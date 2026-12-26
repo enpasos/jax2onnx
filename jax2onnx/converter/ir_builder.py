@@ -27,6 +27,7 @@ from jax2onnx.ir_utils import (
     const_value_to_numpy,
     ir_shape_from_dims,
     numpy_dtype_to_ir,
+    same_payload,
     tensor_attr,
 )
 
@@ -220,12 +221,7 @@ class _InitializerList(MutableSequence[ir.Value]):
             arr_new = const_value_to_numpy(value)
             arr_old = const_value_to_numpy(existing)
             if arr_new is not None and arr_old is not None:
-                same = (
-                    arr_new.shape == arr_old.shape
-                    and arr_new.dtype == arr_old.dtype
-                    and arr_new.tobytes() == arr_old.tobytes()
-                )
-                if same:
+                if same_payload(arr_new, arr_old):
                     # Keep using the existing initializer to preserve
                     # value connections; do not re-add.
                     return
@@ -436,11 +432,7 @@ class IRBuilder:
             arr_existing = const_value_to_numpy(existing)
             arr_new = np.asarray(value)
             if arr_existing is not None:
-                if (
-                    arr_existing.shape == arr_new.shape
-                    and arr_existing.dtype == arr_new.dtype
-                    and arr_existing.tobytes() == arr_new.tobytes()
-                ):
+                if same_payload(arr_existing, arr_new):
                     return existing
                 raise ValueError(
                     f"Initializer '{name}' already exists with different data"

@@ -8,7 +8,7 @@ The optimizer runs as **Step 2** in the conversion pipeline (see [architecture.m
 
 1. Build raw IR (`to_onnx`)
 2. **`optimize_graph`** ← runs here
-3. Types that the target opset or ONNX Runtime does not support
+3. Types and patterns that the target opset or ONNX Runtime does not support
 4. Finalize shapes
 5. Return from `conversion_api`
 6. Post-process (shape loosening, export prep)
@@ -26,9 +26,8 @@ work:
 - `converter/bfloat16_legalization.py` keeps bfloat16 inside the ONNX schemas.
 - `converter/runtime_types.py` runs an operator in another type where ONNX
   Runtime has no kernel for integers, booleans or float16.
-- `converter/unsupported_fusions.py` rewrites float64 patterns and products
-  with a vector that ONNX Runtime would fuse into an operator that cannot compute
-  them.
+- `converter/unsupported_fusions.py` rewrites patterns that ONNX Runtime would fuse
+  into an operator that rejects them or returns other values.
 - `converter/int64_extrema.py` replaces INT64 extrema that ONNX Runtime before 1.32
   computes wrongly.
 
@@ -45,35 +44,44 @@ the model in place, so it can compute something else after a failure.
 finishes on the main graph and on all function bodies before the next one
 starts, so the removal of unused nodes also sees what the passes before it left
 behind in functions. Each entry declares its name and whether it runs on the
-model, on the main graph or on function bodies.
+model, on the main graph, on function bodies or on nested graphs.
+
+A nested graph is the body of a `Loop`, `Scan` or `If`. Most passes know nothing about
+them: `optimize_graph` runs such a pass on every body in turn (`nested_graphs=True`).
+A body must return results of its own nodes. For the time of the pass, its outputs are
+therefore `Identity` copies, so that a rewrite can also lead back to an input of the body
+or to a value around it.
 
 Current order:
 
 1. `name_fix`
-2. `remove_redundant_casts`
-3. `remove_redundant_transpose_reduce`
-4. `remove_redundant_transpose_add_forests`
-5. `remove_redundant_transpose_pairs`
-6. `remove_redundant_reshape_pairs`
-7. `remove_identity_reshapes`
-8. `dequantize_in_loop_bodies`
-9. `move_dequantize_below_layout_ops`
-10. `dequantize_unfusable_operands_apart`
-11. `carry_sub_byte_loop_state_as_bytes`
-12. `store_known_shapes`
-13. `common_subexpression_elimination`
-14. `lift_constants_to_initializers`
-15. `fold_conv_transpose_constant_bias`
-16. `rewrite_mul_sigmoid_as_swish`
-17. `rewrite_mul_rsqrt_as_div`
-18. `inline_dropout_training_mode_constants`
-19. `complete_value_metadata`
-20. `broadcast_in_operators`
-21. `remove_redundant_casts_again`
-22. `remove_dead_nodes`
-23. `remove_orphan_transposes`
-24. `prune_unused_graph_inputs`
-25. `separate_nested_value_names`
+2. `remove_identities`
+3. `store_known_shapes`
+4. `remove_redundant_casts`
+5. `remove_redundant_transpose_reduce`
+6. `remove_redundant_transpose_add_forests`
+7. `remove_redundant_transpose_pairs`
+8. `remove_redundant_reshape_pairs`
+9. `merge_layout_changes`
+10. `read_single_positions`
+11. `remove_identity_reshapes`
+12. `dequantize_in_loop_bodies`
+13. `move_dequantize_below_layout_ops`
+14. `dequantize_unfusable_operands_apart`
+15. `carry_sub_byte_loop_state_as_bytes`
+16. `common_subexpression_elimination`
+17. `lift_constants_to_initializers`
+18. `fold_conv_transpose_constant_bias`
+19. `rewrite_mul_sigmoid_as_swish`
+20. `rewrite_mul_rsqrt_as_div`
+21. `inline_dropout_training_mode_constants`
+22. `complete_value_metadata`
+23. `broadcast_in_operators`
+24. `remove_redundant_casts_again`
+25. `remove_dead_nodes`
+26. `remove_orphan_transposes`
+27. `prune_unused_graph_inputs`
+28. `separate_nested_value_names`
 
 `prune_unused_graph_inputs` runs on the main graph only: the inputs of an ONNX
 Function are its signature. The model passes (`name_fix`, CSE, constant lifting
@@ -90,6 +98,7 @@ shared functions in `converter/optimizer_graph_utils.py` for discovery:
 producer = producer_in_graph(graph, value)
 consumers = consumers_in_graph(graph, value)
 belongs_here = node_in_graph(graph, node)
+observed = is_read_outside(graph, value)
 ```
 
 These functions use `Value.producer()`, `Value.consumers()`, and `Node.graph`.
@@ -97,6 +106,11 @@ They match object identity within the supplied graph. A captured outer value
 can have consumers in a child graph while its producer belongs to the parent.
 Consumer discovery therefore checks each consumer's ownership rather than
 assuming that `value.graph` equals the consumer graph.
+
+`consumers_in_graph` does not list all readers of a value. The caller reads the
+outputs of the graph, and the body of an `If`, `Loop` or `Scan` can read any value
+around it. A pass that changes the shape, the axis order or the type of a value must
+ask `is_read_outside(graph, value)` first and leave the value alone if it returns true.
 
 Keep `list(graph)` snapshots when a pass removes or inserts nodes during
 iteration. Pass the live graph to discovery functions: a snapshot records an
@@ -186,26 +200,29 @@ belongs to the [canonical plugin example](../plugin_system.md#primitive-plugins)
 | Pass | Scope | Purpose |
 | --- | --- | --- |
 | `name_fix` | model | Normalize generated names with `onnx_ir.passes.common.NameFixPass`. |
-| `remove_redundant_casts` | graph + functions | Drop casts whose input already has the target dtype, and fold immediate cast pairs with no net dtype change. |
-| `remove_redundant_transpose_reduce` | graph + functions | Remove transpose/reduce patterns where axes and shapes prove the transpose has no semantic effect. |
-| `remove_redundant_transpose_add_forests` | graph + functions | Collapse broadcast-add forests introduced by layout conversions when every branch can be safely rewired. |
-| `remove_redundant_transpose_pairs` | graph + functions | Fold inverse transpose pairs across shape-preserving elementwise chains. |
-| `remove_redundant_reshape_pairs` | graph + functions | Fold flatten/unflatten pairs across shape-preserving elementwise chains. |
-| `remove_identity_reshapes` | graph + functions | Drop `Reshape`, `Squeeze` and `Unsqueeze` nodes that lead back to a shape the elements had before. |
+| `remove_identities` | model | Remove `Identity` nodes with `onnx_ir.passes.common.IdentityEliminationPass`. One stays if a graph, a branch or a loop body returns an input, a constant or a value of the graph around it. |
+| `store_known_shapes` | model + nested graphs | Replace the calculated target of a `Reshape` or `Expand` by a constant, such as `[0, 196, 768]`. `Reshape` copies a size for 0 and calculates one for -1; `Expand` keeps a size for 1. `Unsqueeze` and `Squeeze` replace a `Reshape` that only adds or removes axes of size 1. Runs early, because a value that is read to know its size keeps its layout. |
+| `remove_redundant_casts` | graph + functions + nested graphs | Drop casts whose input already has the target dtype, and fold immediate cast pairs with no net dtype change. |
+| `remove_redundant_transpose_reduce` | graph + functions + nested graphs | Remove transpose/reduce patterns where axes and shapes prove the transpose has no semantic effect. |
+| `remove_redundant_transpose_add_forests` | graph + functions + nested graphs | Collapse broadcast-add forests introduced by layout conversions when every branch can be safely rewired. |
+| `remove_redundant_transpose_pairs` | graph + functions + nested graphs | Fold inverse transpose pairs across shape-preserving elementwise chains. |
+| `remove_redundant_reshape_pairs` | graph + functions + nested graphs | Fold flatten/unflatten pairs across shape-preserving elementwise chains. At most one size may be unknown: `(B, 4)` and `(4, B)` have as many elements but differ. |
+| `merge_layout_changes` | model + nested graphs | Let one `Reshape` do what several `Reshape`, `Squeeze` and `Unsqueeze` nodes in a row do. An axis of size 1 that the positions of a `Gather` or `GatherND` add only for a `Squeeze` to remove is not added. |
+| `read_single_positions` | model + nested graphs | Read one position of an axis, as in `x[:, 0]`, with a `Gather` in place of a `Slice` and a `Squeeze`. |
+| `remove_identity_reshapes` | graph + functions + nested graphs | Drop `Reshape`, `Squeeze` and `Unsqueeze` nodes that lead back to a shape the elements had before. |
 | `dequantize_in_loop_bodies` | graph + functions + nested graphs | Dequantize inside a `Loop` body what was dequantized before the loop and what the body hands on unchanged: the body receives the codes of a weight, and it repeats `QuantizeLinear` → `DequantizeLinear` for an activation. Constant scales and zero points that a body receives as loop inputs become constants of the body, so loops nested in it are covered. |
 | `move_dequantize_below_layout_ops` | graph + functions + nested graphs | Apply layout operators before a `QuantizeLinear` → `DequantizeLinear` pair, or on the codes of a weight, so that `DequantizeLinear` feeds its consumer directly. |
-| `store_known_shapes` | model + nested graphs | Replace the calculated target of a `Reshape` or `Expand` by a constant, such as `[0, 196, 768]`. `Reshape` copies a size for 0 and calculates one for -1; `Expand` keeps a size for 1. |
 | `common_subexpression_elimination` | model | Merge equivalent computations with `onnx_ir.passes.common.CommonSubexpressionEliminationPass`, preserving [signed zero attributes and independent Dropout calls](../../about/dependencies.md#why-jax2onnx-requires-onnx-ir-120). |
 | `lift_constants_to_initializers` | model | Lift eligible `Constant` nodes to graph initializers. |
-| `fold_conv_transpose_constant_bias` | graph + functions | Attach a direct immutable channel bias as an absent ConvTranspose bias input. |
-| `rewrite_mul_sigmoid_as_swish` | graph + functions | Replace an exact input-times-sigmoid pattern with Swish in opset 24. ONNX Runtime cannot load the operator in later opsets. |
-| `rewrite_mul_rsqrt_as_div` | graph + functions | Rewrite multiplication by reciprocal square root into direct division where the producer chain is exact. |
-| `inline_dropout_training_mode_constants` | graph + functions | Omit a Dropout `training_mode` computed as `Not(True)`; ONNX treats the missing input as False. Dynamic flags and direct constants stay unchanged. |
+| `fold_conv_transpose_constant_bias` | graph + functions + nested graphs | Attach a direct immutable channel bias as an absent ConvTranspose bias input. |
+| `rewrite_mul_sigmoid_as_swish` | graph + functions + nested graphs | Replace an exact input-times-sigmoid pattern with Swish in opset 24. ONNX Runtime cannot load the operator in later opsets. |
+| `rewrite_mul_rsqrt_as_div` | graph + functions + nested graphs | Rewrite multiplication by reciprocal square root into direct division where the producer chain is exact. |
+| `inline_dropout_training_mode_constants` | graph + functions + nested graphs | Omit a Dropout `training_mode` computed as `Not(True)`; ONNX treats the missing input as False. Dynamic flags and direct constants stay unchanged. |
 | `complete_value_metadata` | graph + functions + nested graphs | Give the results of common operators the type and the shape that a lowering left out. Known types and shapes come from JAX and are never replaced. |
 | `broadcast_in_operators` | graph + functions + nested graphs | Pass an array to an elementwise operator as it is before an `Expand`, if the operator broadcasts it to the same shape. |
-| `remove_redundant_casts_again` | graph + functions | Repeat the cast cleanup, because the types that `complete_value_metadata` adds can show that more casts do nothing. |
+| `remove_redundant_casts_again` | graph + functions + nested graphs | Repeat the cast cleanup, because the types that `complete_value_metadata` adds can show that more casts do nothing. |
 | `remove_dead_nodes` | model | Remove nodes that are unreachable from graph outputs, and initializers that nothing reads, in `Loop`, `Scan` and `If` bodies too. |
-| `remove_orphan_transposes` | graph + functions | Remove layout transposes whose outputs no longer feed live consumers. |
+| `remove_orphan_transposes` | graph + functions + nested graphs | Remove layout transposes whose outputs no longer feed live consumers. |
 | `prune_unused_graph_inputs` | graph only | Remove unused top-level graph inputs while preserving ONNX Function signatures. |
 | `separate_nested_value_names` | graph + functions + nested graphs | Rename a value of a `Loop`, `Scan` or `If` body whose name an enclosing graph also defines, wherever that definition is; see [names shared with a body](../../about/dependencies.md#names-shared-between-a-body-and-its-enclosing-graph). Runs last so that it covers values the other passes create. |
 
@@ -265,7 +282,8 @@ Anything that crosses non-elementwise operators such as `AveragePool`, `Conv`, o
 
 - Follow the consumer chain by value identity within the current `ir.Graph`.
 - Skip helper nodes on side branches (`Const`, `Shape`, etc.) that do not consume the current tensor.
-- Require **single consumer** at each hop (no branching rewires).
+- Require **single consumer** at each hop (no branching rewires), and no value that
+  is a graph output or that a nested graph reads: folding changes its axis order.
 - Read permutations from the `perm` attribute when available.
 - When `perm` is missing, treat the pair as cancellable only if the input and output shapes match and the middle segment is strictly elementwise.
 

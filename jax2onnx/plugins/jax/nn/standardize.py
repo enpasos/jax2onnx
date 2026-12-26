@@ -20,7 +20,10 @@ from numpy.typing import ArrayLike
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
-from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+from jax2onnx.plugins._post_check_onnx_graph import (
+    expect_by_precision,
+    expect_graph as EG,
+)
 from jax2onnx.plugins.jax.nn._builder_utils import floating_like
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -67,21 +70,31 @@ def _normalize_axes(axis: int | Sequence[int] | None, rank: int) -> tuple[int, .
             "testcase": "jaxnn_standardize_axis_last_eps0",
             "callable": lambda x: jax.nn.standardize(x, axis=-1, epsilon=0.0),
             "input_shapes": [(2, 4)],
-            "run_only_f32_variant": True,
-            "post_check_onnx_graph": EG(
-                ["MeanVarianceNormalization:2x4"],
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                EG(["MeanVarianceNormalization:2x4"], no_unused_inputs=True),
+                EG(
+                    ["ReduceSumSquare:2"],
+                    must_absent=["MeanVarianceNormalization"],
+                    no_unused_inputs=True,
+                ),
             ),
         },
         {
             "testcase": "jaxnn_standardize_axis_tuple_eps0",
             "callable": lambda x: jax.nn.standardize(x, axis=(2, 3), epsilon=0.0),
             "input_shapes": [("B", 3, 4, 5)],
-            "run_only_f32_variant": True,
-            "post_check_onnx_graph": EG(
-                ["MeanVarianceNormalization:Bx3x4x5"],
-                symbols={"B": None},
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                EG(
+                    ["MeanVarianceNormalization:Bx3x4x5"],
+                    symbols={"B": None},
+                    no_unused_inputs=True,
+                ),
+                EG(
+                    ["ReduceSumSquare:Bx3"],
+                    symbols={"B": None},
+                    must_absent=["MeanVarianceNormalization"],
+                    no_unused_inputs=True,
+                ),
             ),
         },
         {
@@ -90,18 +103,25 @@ def _normalize_axes(axis: int | Sequence[int] | None, rank: int) -> tuple[int, .
                 lambda y: jax.nn.standardize(y, axis=(0, 1), epsilon=0.0), in_axes=2
             )(x),
             "input_shapes": [(3, 4, 3)],
-            "run_only_f32_variant": True,
-            "post_check_onnx_graph": EG(
-                [
-                    {
-                        "path": "Transpose:3x3x4 -> MeanVarianceNormalization:3x3x4",
-                        "attrs": {
-                            "Transpose": {"perm": [2, 0, 1]},
-                            "MeanVarianceNormalization": {"axes": [1, 2]},
-                        },
-                    }
-                ],
-                no_unused_inputs=True,
+            "post_check_onnx_graph": expect_by_precision(
+                EG(
+                    [
+                        {
+                            "path": "Transpose:3x3x4 -> "
+                            "MeanVarianceNormalization:3x3x4",
+                            "attrs": {
+                                "Transpose": {"perm": [2, 0, 1]},
+                                "MeanVarianceNormalization": {"axes": [1, 2]},
+                            },
+                        }
+                    ],
+                    no_unused_inputs=True,
+                ),
+                EG(
+                    ["ReduceSumSquare:3"],
+                    must_absent=["MeanVarianceNormalization"],
+                    no_unused_inputs=True,
+                ),
             ),
         },
         {
@@ -110,7 +130,6 @@ def _normalize_axes(axis: int | Sequence[int] | None, rank: int) -> tuple[int, .
                 lambda y: jnp.sum(jax.nn.standardize(y, axis=1, epsilon=0.0) ** 2)
             )(x),
             "input_shapes": [(2, 3)],
-            "run_only_f32_variant": True,
         },
     ],
 )
@@ -128,7 +147,7 @@ class StandardizePlugin(PrimitiveLeafPlugin):
         epsilon: float = 0.0,
     ) -> ShapedArray:
         del axis, epsilon
-        return floating_like(x)
+        return floating_like(x, float64=False)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         (x_var,) = eqn.invars

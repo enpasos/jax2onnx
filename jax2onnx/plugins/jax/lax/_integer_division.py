@@ -164,12 +164,11 @@ def truncated_quotient(
     x_shape: tuple[Any, ...],
     y_shape: tuple[Any, ...],
     name_hint: str,
-) -> tuple[ir.Value, ir.Value | None]:
+) -> ir.Value:
     """Divide integers of one type and round toward zero.
 
     For a zero divisor JAX continues with all bits set, a value that programs
-    often discard with ``jnp.where``. The second result marks these places, or
-    is None if there cannot be any.
+    often discard with ``jnp.where``.
     """
     divisor, is_zero = safe_divisor(
         ctx, x, y, shape=shape, x_shape=x_shape, y_shape=y_shape
@@ -178,13 +177,13 @@ def truncated_quotient(
         ctx, "Div", [x, divisor], name_hint=name_hint, dtype=x.dtype, shape=shape
     )
     if is_zero is None or y.dtype is None:
-        return quotient, None
+        return quotient
     limits = jnp.iinfo(y.dtype.numpy())
     no_quotient = ctx.bind_const_for_var(
         object(),
         np.asarray(-1 if limits.min < 0 else limits.max, dtype=y.dtype.numpy()),
     )
-    quotient = _builder_op(
+    return _builder_op(
         ctx,
         "Where",
         [is_zero, no_quotient, quotient],
@@ -192,4 +191,3 @@ def truncated_quotient(
         dtype=x.dtype,
         shape=shape,
     )
-    return quotient, is_zero

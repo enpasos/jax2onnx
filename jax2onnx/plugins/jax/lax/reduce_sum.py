@@ -188,7 +188,7 @@ class ReduceSumPlugin(PrimitiveLeafPlugin):
 
         # Integer sums need source-width modular arithmetic; ReduceL1 and
         # ReduceSumSquare cannot replace the explicit integer producer.
-        if dtype is not None or np.issubdtype(operand_var.aval.dtype, np.integer):
+        if dtype is not None or jnp.issubdtype(operand_var.aval.dtype, np.integer):
             lower_reduction(ctx, eqn, op_type="ReduceSum", allow_dtype_param=True)
             return
 

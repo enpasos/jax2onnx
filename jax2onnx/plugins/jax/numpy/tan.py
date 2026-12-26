@@ -16,8 +16,6 @@ import numpy as np
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
-from jax2onnx.plugins.jax.lax import _formulas
 from jax2onnx.plugins.jax.numpy._common import (
     get_orig_impl,
     jnp_binding_specs,
@@ -35,10 +33,6 @@ from jax2onnx.plugins.plugin_system import (
 
 
 _TAN_PRIM: Final = make_jnp_primitive("jax.numpy.tan")
-
-
-def _tan64(x: jax.Array) -> jax.Array:
-    return _formulas.tan(jax.lax.convert_element_type(x, jnp.float64))
 
 
 @register_native_primitive(
@@ -95,19 +89,14 @@ class JnpTanPlugin(PrimitiveLeafPlugin):
 
     @staticmethod
     def abstract_eval(x: AbstractValue) -> ShapedArray:
+        # ONNX Runtime has no float64 kernel for Tan.
         return abstract_eval_via_orig_unary(
-            JnpTanPlugin._PRIM,
-            JnpTanPlugin._FUNC_NAME,
-            x,
+            JnpTanPlugin._PRIM, JnpTanPlugin._FUNC_NAME, x, float64=False
         )
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         (x_var,) = eqn.invars
         (out_var,) = eqn.outvars
-        if out_var.aval.dtype == np.float64:
-            # ONNX Runtime has no float64 kernel for Tan.
-            lower_decomposition(ctx, eqn, _tan64)
-            return
 
         x_val = ctx.get_value_for_var(x_var, name_hint=ctx.fresh_name("jnp_tan_in"))
         out_spec = ctx.get_value_for_var(

@@ -43,30 +43,22 @@ _WITHOUT_CALLBACK: Final[tuple[str, ...]] = (
     "compute the result with JAX operations",
     "export the parts before and after the call as separate models",
 )
-_REMOVE_CALL: Final[tuple[str, ...]] = (
-    "remove the call from the exported function; it does not change the outputs",
+_WITHOUT_CHECKS: Final[str] = (
+    "if the call belongs to eqx.error_if, leave out these checks: set the environment "
+    "variable EQX_ON_ERROR=off before you import Equinox"
 )
-_PYTHON_CALLBACKS: Final[Mapping[str, tuple[str, str, tuple[str, ...]]]] = (
-    MappingProxyType(
-        {
-            "pure_callback": ("jax.pure_callback", _NO_PYTHON, _WITHOUT_CALLBACK),
-            "io_callback": (
-                "jax.experimental.io_callback",
-                _NO_PYTHON,
-                _WITHOUT_CALLBACK,
-            ),
-            "debug_callback": ("jax.debug.callback", _NO_PYTHON, _REMOVE_CALL),
-            "debug_print": (
-                "jax.debug.print",
-                "an ONNX model cannot print values while it runs.",
-                _REMOVE_CALL,
-            ),
-        }
-    )
+_PYTHON_CALLBACKS: Final[Mapping[str, tuple[str, tuple[str, ...]]]] = MappingProxyType(
+    {
+        "pure_callback": ("jax.pure_callback", (*_WITHOUT_CALLBACK, _WITHOUT_CHECKS)),
+        "io_callback": ("jax.experimental.io_callback", _WITHOUT_CALLBACK),
+    }
 )
 
 
 def python_callback_error(primitive_name: str) -> UnfaithfulExportError | None:
-    """Return the error for a primitive that calls back into Python."""
+    """Return the error for a primitive whose result comes from Python."""
     entry = _PYTHON_CALLBACKS.get(primitive_name)
-    return None if entry is None else UnfaithfulExportError(*entry)
+    if entry is None:
+        return None
+    operation, choices = entry
+    return UnfaithfulExportError(operation, _NO_PYTHON, choices)

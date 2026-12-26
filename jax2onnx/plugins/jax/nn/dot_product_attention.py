@@ -38,6 +38,7 @@ from jax2onnx.plugins.plugin_system import (
     register_native_primitive,
 )
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata
+from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.lax._index_utils import (
     _builder_op,
     _gather_int_scalar,
@@ -916,10 +917,8 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
                 "jax.nn.dot_product_attention requires a static head dimension"
             )
         if not (num_heads_static and key_num_heads_static and value_num_heads_static):
-            raise NotImplementedError(
-                "jax.nn.dot_product_attention requires static query/key/value "
-                "head counts"
-            )
+            lower_decomposition(ctx, eqn, _impl, **eqn.params)
+            return
         q_len_v, _ = _coerce_dim(q_len, "query length")
         k_len_v, _ = _coerce_dim(k_len, "key length")
 
@@ -1063,36 +1062,30 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
         # Boolean masks to combine, each with its (broadcastable) BNTS dims.
         mask_terms: list[tuple[ir.Value, Tuple[DimLike, ...]]] = []
 
-        if is_causal:
-            if not (
-                isinstance(num_heads_v, (int, np.integer))
-                and isinstance(q_len_v, (int, np.integer))
-                and isinstance(k_len_v, (int, np.integer))
-            ):
-                raise NotImplementedError(
-                    "jax.nn.dot_product_attention with is_causal=True "
-                    "requires static num_heads/query/key dimensions"
-                )
-            causal_num_heads = int(num_heads_v)
-            q_len_static = int(q_len_v)
-            k_len_static = int(k_len_v)
-            tril: np.ndarray[Any, np.dtype[np.bool_]] = np.tril(
-                np.ones((q_len_static, k_len_static), dtype=bool)
+        # With unknown lengths, the model calculates the causal mask.
+        calculates_causal_mask = is_causal and not (
+            isinstance(q_len_v, (int, np.integer))
+            and isinstance(k_len_v, (int, np.integer))
+        )
+        if is_causal and not calculates_causal_mask:
+            causal_shape = (1, 1, int(q_len_v), int(k_len_v))
+            causal_mask: np.ndarray[Any, np.dtype[np.bool_]] = np.tril(
+                np.ones(causal_shape, dtype=bool)
             )
-            tril_broadcast = np.broadcast_to(
-                tril, (causal_num_heads, q_len_static, k_len_static)
-            ).reshape(1, causal_num_heads, q_len_static, k_len_static)
             mask_const = ctx.builder.add_initializer_from_array(
-                name=ctx.fresh_name("dpa_causal_mask"), array=tril_broadcast
+                name=ctx.fresh_name("dpa_causal_mask"), array=causal_mask
             )
-            mask_terms.append(
-                (mask_const, (1, causal_num_heads, q_len_static, k_len_static))
-            )
+            mask_terms.append((mask_const, causal_shape))
 
         q_idx_broadcast: ir.Value | None = None
         k_idx_broadcast: ir.Value | None = None
         q_mask: ir.Value | None = None
-        if has_query_lengths or has_key_value_lengths or local_window_size is not None:
+        if (
+            has_query_lengths
+            or has_key_value_lengths
+            or local_window_size is not None
+            or calculates_causal_mask
+        ):
             q_shape_val = _shape_of(ctx, q_val, "dpa_q_shape")
             q_len_scalar = _gather_int_scalar(
                 ctx, q_shape_val, axis=1, name_hint="dpa_q_len"
@@ -1131,6 +1124,20 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
                 shape=(1, 1, 1, k_len),
             )
             _stamp_type_and_shape(k_idx_broadcast, (1, 1, 1, k_len_i))
+
+        if calculates_causal_mask:
+            if q_idx_broadcast is None or k_idx_broadcast is None:
+                raise RuntimeError("A causal mask requires query/key indices")
+            causal = _builder_tensor_op(
+                ctx,
+                "GreaterOrEqual",
+                [q_idx_broadcast, k_idx_broadcast],
+                base="dpa_causal_mask",
+                dtype=ir.DataType.BOOL,
+                shape=(1, 1, q_len, k_len),
+            )
+            _stamp_type_and_shape(causal, (1, 1, q_len_i, k_len_i))
+            mask_terms.append((causal, (1, 1, q_len_i, k_len_i)))
 
         if has_query_lengths or has_key_value_lengths:
             if q_idx_broadcast is None or k_idx_broadcast is None:

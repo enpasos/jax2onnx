@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
-
 import jax
-import onnx_ir as ir
+from jax import lax
+import jax.numpy as jnp
 
+from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
+from jax2onnx.plugins.jax.lax._copies import copy_values
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -39,6 +39,16 @@ from jax2onnx.plugins.plugin_system import (
             ),
         },
         {
+            "testcase": "device_put_several_arrays",
+            "callable": lambda x, y: jax.device_put({"sum": x + y, "y": y}),
+            "input_shapes": [(3, 4), (4,)],
+        },
+        {
+            "testcase": "device_put_complex",
+            "callable": lambda x: jnp.abs(jax.device_put(lax.complex(x, 2 * x))),
+            "input_shapes": [(3, 4)],
+        },
+        {
             "testcase": "device_put_scalar",
             "callable": lambda: jax.device_put(42),
             "input_shapes": [],
@@ -55,32 +65,7 @@ from jax2onnx.plugins.plugin_system import (
     ],
 )
 class DevicePutPlugin(PrimitiveLeafPlugin):
-    """Lower ``lax.device_put`` to an IR Identity node."""
+    """Lower ``lax.device_put``, which returns its operands, to ``Identity`` nodes."""
 
-    def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
-        in_var = eqn.invars[0]
-        out_var = eqn.outvars[0]
-
-        in_val = ctx.get_value_for_var(
-            in_var, name_hint=ctx.fresh_name("device_put_in")
-        )
-        out_spec = ctx.get_value_for_var(
-            out_var, name_hint=ctx.fresh_name("device_put_out")
-        )
-
-        desired_name = getattr(out_spec, "name", None) or ctx.fresh_name("Identity")
-        result = cast(
-            ir.Value,
-            ctx.builder.Identity(
-                in_val,
-                _outputs=[desired_name],
-            ),
-        )
-
-        out_shape = tuple(getattr(out_var.aval, "shape", ()))
-        src_dtype = getattr(getattr(in_val, "type", None), "dtype", None)
-        if src_dtype is not None:
-            result.type = ir.TensorType(src_dtype)
-        _stamp_type_and_shape(result, out_shape)
-        _ensure_value_metadata(ctx, result)
-        ctx.bind_value_for_var(out_var, result)
+    def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
+        copy_values(ctx, eqn, name="device_put")
