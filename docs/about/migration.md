@@ -47,9 +47,9 @@ to_onnx(lambda x: jnp.sin(x), [("B", 3)], output_names=["jnp_sin_out_0"])
 ## Models in training mode
 
 BatchNorm layers in training mode were exported in inference mode, with a warning in the
-log. Dropout layers became an ONNX `Dropout` node, which ONNX Runtime 1.25 to 1.32 removes
-in a default session. Now the model computes what JAX computes. If a Flax NNX model would
-lose its new statistics or random state, the export raises `UnfaithfulExportError`.
+log. Active Dropout layers drew random numbers of their own, and attention layers left out
+their dropout. Now the model computes what JAX computes. If a Flax NNX model would lose its
+new statistics or random state, the export raises `UnfaithfulExportError`.
 
 Switch to inference mode before the export:
 
