@@ -42,9 +42,9 @@ from jax2onnx._compat.jax import (
     outside_named_scopes,
 )
 from jax2onnx.converter.interface_names import default_output_names
-from jax2onnx.converter.name_scopes import inside_module, linen_path, linen_scopes
+from jax2onnx.converter.name_scopes import inside_module, linen_scopes, module_path
 from jax2onnx.converter.pytree_io import leaves_with_paths, path_name, unique_names
-from jax2onnx.converter.source_names import SourceNames, active_source_names
+from jax2onnx.converter.source_names import SourceNames
 from jax2onnx.ir_utils import same_payload
 from jax2onnx.plugins._module_state import (
     CallState,
@@ -477,8 +477,7 @@ def _record_call(
     count = len(operands)
     arguments = _with_flag_operands(function, arguments, flags, first=count)
     specs = [_specification(value) for value in (*operands, *flags.values())]
-    exported = active_source_names()
-    path = (None if exported is None else exported.name(owner)) or linen_path(owner)
+    path = module_path(owner)
     place = path if path or is_module(owner) else ""
     body, state, result = _trace(function, place, arguments, specs, flags, context)
     taken = [value for value in body.consts if isinstance(value, Tracer)]
