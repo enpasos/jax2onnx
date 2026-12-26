@@ -76,8 +76,9 @@ happens. It computes what JAX computes at that moment.
   between two calls, both calls used the same values, without an error.
 - **Every reference works.** A function that was imported by name, stored in a table or
   wrapped in `functools.partial` lost its ONNX function. So did a class that a notebook
-  defines again. A decorated lambda, local function or method made every later export in
-  the process fail.
+  defines again, or that was transformed before the export, as in
+  `RematBlock = nn.remat(Block)`. A decorated lambda, local function or method made every
+  later export in the process fail.
 - **Arguments and results can be any pytree.** Functions can take dictionaries, `None` and
   strings, and return several arrays, a new Flax variable or a changed Equinox module.
 - **A Python number stays a number,** so a function can use it in an `if`. It is no longer

@@ -70,6 +70,7 @@ from jax2onnx.converter.function_scope import FunctionScope, FunctionKey
 from jax2onnx.converter.name_scopes import (
     bound_method,
     linen_scope,
+    module_call_scope,
 )
 from jax2onnx.converter.lowering_dispatch import (
     lower_jaxpr_with_plugins,
@@ -115,8 +116,9 @@ ONNX_FUNCTION_PRIMITIVE_PREFIX: Final[str] = "onnx_fn::"
 # Attribute of the function that takes the place of a decorated one: its plugin.
 _WRAPPER_PLUGIN: Final[str] = "__j2o_onnx_function_plugin__"
 
-# Attribute of the patched ``__call__`` of a decorated class: what the class stores.
-_PATCHED_CALL: Final[str] = "__j2o_patched_call__"
+# Attribute of the function that replaces the ``__call__`` of a decorated class: the
+# function itself and what it replaces.
+_REPLACED_CALL: Final[str] = "__j2o_replaced_call__"
 
 # Qualified target name -> FunctionPlugin (for reference)
 ONNX_FUNCTION_PLUGIN_REGISTRY: Dict[str, "FunctionPlugin"] = {}
@@ -563,18 +565,34 @@ class FunctionPlugin(PrimitivePlugin):
     def _wrap_method(self, original: Callable[..., Any]) -> Callable[..., Any]:
         # ``original`` no longer tells whether the class stores a static method.
         stored = inspect.getattr_static(self.target, "__call__")
-        # A call inherited from another decorated class is not a second call.
-        stored = getattr(stored, "__dict__", {}).get(_PATCHED_CALL, stored)
+        # A call inherited from another decorated class is not a second call. Functions
+        # that wrap the replacement receive a copy of its attributes.
+        marks = getattr(stored, "__dict__", {})
+        replacement, replaced = marks.get(_REPLACED_CALL, (None, None))
+        if replacement is stored:
+            stored = replaced
 
         @functools.wraps(original)
         def wrapper(instance: Any, /, *args: Any, **kwargs: Any) -> Any:
             method = bound_method(stored, instance)
             if is_outside_export((args, kwargs)):
                 return method(*args, **kwargs)
-            return self._call(method, instance, args, kwargs)
+            with module_call_scope(instance):
+                return self._call(method, instance, args, kwargs)
 
-        setattr(wrapper, _PATCHED_CALL, stored)
+        setattr(wrapper, _REPLACED_CALL, (wrapper, stored))
         return wrapper
+
+    def wrap_class(self) -> None:
+        """Let the calls of the class become ONNX functions in exports.
+
+        ``nn.remat(Block)`` and ``block.__call__`` take the method from the class,
+        maybe before an export. A method of another kind, or of a base class, is
+        replaced during an export only.
+        """
+        call = vars(self.target).get("__call__")
+        if inspect.isfunction(call):
+            setattr(self.target, "__call__", self._wrap_method(call))
 
     def wrap_function(self) -> Callable[..., Any]:
         """A function that calls the target and becomes an ONNX function in exports."""
@@ -737,7 +755,7 @@ class FunctionPlugin(PrimitivePlugin):
                         shape=declared.shape,
                     ),
                 )
-        name = ctx.call_name(call.path, definition.name)
+        name = ctx.call_name(call.path, linen_scope(call.owner), definition.name)
         outputs = [
             ctx.allocate_value_for_var(
                 var, name_hint=ctx.builder.reserve_name(f"{name}/{declared.name}")
@@ -889,9 +907,10 @@ def onnx_function(
 ) -> Any:
     """Mark a class or function as an ONNX function boundary.
 
-    The calls of a class are intercepted during an export only. A function is
-    replaced by a wrapper, so that every reference to it works the same: an
-    import by name, an entry of a table, a method or a function in a function.
+    A function and the ``__call__`` of a class are replaced by a wrapper, so that
+    every reference works the same: an import by name, an entry of a table, a
+    method, or a function in a function. Outside of an export, the wrapper only
+    calls what it replaces.
     """
     if target is None:
         return functools.partial(
@@ -919,6 +938,7 @@ def onnx_function(
         override_name=override_name,
     )
     if inspect.isclass(target):
+        plugin.wrap_class()
         return target
     return plugin.wrapper or plugin.wrap_function()
 
