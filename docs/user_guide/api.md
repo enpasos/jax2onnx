@@ -73,14 +73,29 @@ in place, so export a copy made between two steps with `nnx.clone(model)`.
 | Option | Effect |
 | --- | --- |
 | `opset` | Target ONNX opset, 23 by default. Some functions need a [newer opset](known_limitations.md#minimum-opsets). |
-| `input_params` | Keyword arguments for the function, such as `{"deterministic": True}`. They are fixed at export. If an ONNX function needs such a value at run time, it becomes a graph input. |
-| `input_names`, `output_names` | Names of the graph inputs and outputs. Without them, inputs are called `in_0`, `in_1`, … |
+| `input_params` | Keyword arguments for the function, such as `{"deterministic": True}`. They are fixed at export. If a dropout layer or an ONNX function receives such a value, it becomes a graph input. |
+| `input_names`, `output_names` | Names of the graph inputs and outputs, instead of the [default names](#names-of-inputs-and-outputs). |
 | `inputs_as_nchw`, `outputs_as_nchw` | Use [NCHW layout](layout_optimization.md) for the listed inputs or outputs. |
 | `state`, `allow_unused_state` | Export weights as [named inputs](state_inputs.md). |
 | `prng_mode` | How [random numbers](#random-numbers) are generated. |
 | `normalization_mode` | Which form [normalization layers](#normalization-representation) take. |
 | `model_name` | Name of the ONNX graph. |
 | `record_primitive_calls_file` | Write each JAX primitive that the export meets to this file, for debugging. |
+
+### Names of inputs and outputs
+
+By default, the inputs are called `in_0`, `in_1`, and so on, or `in_0_nchw` for an input
+listed in `inputs_as_nchw`. The names of the outputs follow from the result of the function:
+
+| Result | Names |
+| --- | --- |
+| An array | `out_0` |
+| A tuple or a list | `out_0`, `out_1`, … |
+| A dictionary, a dataclass or a named tuple | The names of the keys or fields |
+| A container in another one | The path, for example `out_1.mean` |
+
+A change inside the function does not change these names. If a name is already taken, it
+gets a counter, as in `mean_1`.
 
 ## Dtypes and precision
 

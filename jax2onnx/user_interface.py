@@ -47,7 +47,6 @@ import logging
 import importlib
 import json
 import os
-import re
 import subprocess
 import tempfile
 import threading
@@ -81,7 +80,6 @@ import onnx_ir as ir
 from jax import core
 
 from jax2onnx._compat.jax import preserve_precision_globals
-from jax2onnx.converter.branch_outputs import copy_output
 from jax2onnx.converter.conversion_api import (
     InputSpec,
     ShapeDimSpec,
@@ -91,8 +89,6 @@ from jax2onnx.converter.conversion_api import (
 from jax2onnx.converter.four_bit_weights import orient_four_bit_weights
 from jax2onnx.converter.ir_postprocess import postprocess_ir_model
 from jax2onnx.converter.state_inputs import StateInput, prepare_state_inputs
-from jax2onnx.converter.work_types import FreshNames
-from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins.plugin_system import onnx_function as onnx_function_impl
 from jax2onnx.plugins.jax.random._prng_mode import (
     PrngMode,
@@ -222,75 +218,6 @@ def _normalize_input_specs(raw_inputs: Sequence[UserInputSpec]) -> List[InputSpe
     return normalized
 
 
-def _maybe_int_dim(dim: Any) -> int:
-    return int(dim)
-
-
-def _materialize_input_params_on_ir(
-    model: ir.Model, param_map: Mapping[str, object]
-) -> None:
-    if not param_map:
-        return
-
-    graph = model.graph
-    existing_inputs = {
-        value.name for value in graph.inputs if getattr(value, "name", None)
-    }
-    initializer_names = {name for name in graph.initializers.keys() if name}
-
-    referenced_names: set[str] = set()
-    value_by_name: Dict[str, ir.Value] = {}
-
-    def _record(value: Optional[ir.Value]) -> None:
-        if value is None:
-            return
-        name = getattr(value, "name", None)
-        if not name:
-            return
-        referenced_names.add(name)
-        value_by_name.setdefault(name, value)
-
-    for node in graph:
-        for val in node.inputs:
-            _record(val)
-    for output in graph.outputs:
-        _record(output)
-
-    for name, python_value in param_map.items():
-        if not name:
-            continue
-        if name in existing_inputs or name in initializer_names:
-            continue
-        if name not in referenced_names:
-            continue
-
-        existing_value = value_by_name.get(name)
-        if existing_value is not None:
-            graph.inputs.append(existing_value)
-            existing_inputs.add(name)
-            continue
-
-        arr = np.asarray(python_value)
-        try:
-            ir_dtype = numpy_dtype_to_ir(arr.dtype)
-        except Exception:
-            ir_dtype = None
-        if ir_dtype is None:
-            continue
-
-        shape = tuple(_maybe_int_dim(dim) for dim in arr.shape)
-        new_value = ir.Value(
-            name=name,
-            type=ir.TensorType(ir_dtype),
-            shape=ir.Shape(shape),
-        )
-        graph.inputs.append(new_value)
-        existing_inputs.add(name)
-
-
-_POSITIONAL_INPUT_NAME_RE = re.compile(r"^in_(\d+)(?:_nchw)?$")
-
-
 _STATE_VALUE_ERRORS: tuple[type[Exception], ...] = (
     jax.errors.ConcretizationTypeError,
     jax.errors.TracerArrayConversionError,
@@ -335,97 +262,6 @@ def _normalize_io_names(
         seen.add(entry)
         normalized.append(entry)
     return normalized
-
-
-def _top_graph_value_map(graph: ir.Graph) -> Dict[str, ir.Value]:
-    """Return named values from the top graph only."""
-
-    return ir.convenience.create_value_mapping(graph, include_subgraphs=False)
-
-
-def _resolve_positional_inputs(
-    graph: ir.Graph, positional_input_count: int
-) -> List[ir.Value]:
-    if positional_input_count == 0:
-        return []
-
-    indexed: Dict[int, ir.Value] = {}
-    for value in graph.inputs:
-        name = getattr(value, "name", None)
-        if not isinstance(name, str):
-            continue
-        match = _POSITIONAL_INPUT_NAME_RE.fullmatch(name)
-        if match is None:
-            continue
-        idx = int(match.group(1))
-        indexed.setdefault(idx, value)
-
-    if all(idx in indexed for idx in range(positional_input_count)):
-        return [indexed[idx] for idx in range(positional_input_count)]
-
-    fallback = list(graph.inputs)[:positional_input_count]
-    if len(fallback) != positional_input_count:
-        raise ValueError(
-            "Cannot map custom input_names to graph inputs: positional inputs were pruned."
-        )
-    return fallback
-
-
-def _apply_custom_io_names_on_ir(
-    model: ir.Model,
-    *,
-    input_names: Optional[Sequence[str]],
-    output_names: Optional[Sequence[str]],
-    positional_input_count: int,
-) -> None:
-    if not input_names and not output_names:
-        return
-
-    graph = model.graph
-    names: Dict[ir.Value, str] = {}
-
-    if input_names is not None:
-        positional_inputs = _resolve_positional_inputs(graph, positional_input_count)
-        if len(positional_inputs) != len(input_names):
-            raise ValueError(
-                f"input_names length ({len(input_names)}) does not match positional graph inputs ({len(positional_inputs)})."
-            )
-        names.update(zip(positional_inputs, input_names))
-
-    if output_names is not None:
-        if len(graph.outputs) != len(output_names):
-            raise ValueError(
-                f"output_names length ({len(output_names)}) does not match graph outputs ({len(graph.outputs)})."
-            )
-        fresh = FreshNames(model)
-        for index, (value, name) in enumerate(zip(list(graph.outputs), output_names)):
-            current = value.name if value.is_graph_input() else name
-            if names.get(value, current) != name:
-                # An input can be an output, and a value can be an output twice.
-                value = copy_output(graph, index, fresh)
-            names[value] = name
-
-    if not names:
-        return
-
-    targets = list(names.values())
-    if len(set(targets)) != len(targets):
-        raise ValueError("Custom input/output names must be globally unique.")
-
-    occupied_by_other: set[str] = {
-        value.name
-        for value in _top_graph_value_map(graph).values()
-        if value.name and value not in names
-    }
-    collisions = sorted(name for name in targets if name in occupied_by_other)
-    if collisions:
-        joined = ", ".join(collisions)
-        raise ValueError(
-            f"Custom names collide with existing graph value names: {joined}."
-        )
-
-    renamed = [value for value in names if value.name is not None]
-    ir.convenience.rename_values(renamed, [names[value] for value in renamed])
 
 
 def _write_files(model: ir.Model, path: str, mode: ExportMode) -> None:
@@ -565,8 +401,8 @@ def to_onnx(
             which only the shape and the dtype are used. A string in a shape names
             a variable dimension.
         input_params: Keyword arguments for `fn`, such as
-            `{"deterministic": True}`. They are fixed at export. If an ONNX
-            function needs such a value at run time, it becomes a graph input.
+            `{"deterministic": True}`. They are fixed at export. If a dropout layer
+            or an ONNX function receives such a value, it becomes a graph input.
         model_name: Name of the ONNX graph.
         opset: Target ONNX opset.
         record_primitive_calls_file: Path of a file to which the export writes each
@@ -578,8 +414,10 @@ def to_onnx(
             layout NCHW, while `fn` expects NHWC.
         outputs_as_nchw: Indices of the outputs that the ONNX model returns in the
             layout NCHW, while `fn` returns NHWC.
-        input_names: Names of the graph inputs, in the order of `inputs`.
-        output_names: Names of the graph outputs.
+        input_names: Names of the graph inputs, in the order of `inputs`. By default,
+            they are called `in_0`, `in_1`, and so on.
+        output_names: Names of the graph outputs. By default, they are called
+            `out_0`, `out_1`, and so on, or like the keys of a returned dictionary.
         export_mode: `"standard"` stores large weights in a second file next to
             `output_path`. `"web"` writes a single file for ONNX Runtime Web. This
             option only matters for `return_mode="file"`.
@@ -716,7 +554,7 @@ def to_onnx(
     )
     export_fn: Callable[..., Any] = fn
     export_inputs: List[InputSpec] = normalized_inputs
-    export_input_names = normalized_input_names
+    export_input_names: Optional[Sequence[Optional[str]]] = normalized_input_names
     if state_inputs is not None:
         if inputs_as_nchw is not None and any(
             isinstance(index, (int, np.integer)) and index >= len(normalized_inputs)
@@ -726,8 +564,8 @@ def to_onnx(
         # A state export is the ordinary export of g(*data, *state).
         export_fn = state_inputs.traced
         export_inputs = [*normalized_inputs, *state_inputs.specs]
-        if normalized_input_names is not None:
-            export_input_names = [*normalized_input_names, *state_inputs.names]
+        unnamed: List[Optional[str]] = [None] * len(normalized_inputs)
+        export_input_names = [*(normalized_input_names or unnamed), *state_inputs.names]
 
     with (
         _ONE_EXPORT,
@@ -752,33 +590,11 @@ def to_onnx(
         )
         postprocess_ir_model(result)
 
-    _materialize_input_params_on_ir(result, param_map)
     protected: set[ir.Value] = set()
-    if state_inputs is None:
-        _apply_custom_io_names_on_ir(
-            result,
-            input_names=normalized_input_names,
-            output_names=normalized_output_names,
-            positional_input_count=len(normalized_inputs),
-        )
-    else:
-        positional_count = len(export_inputs)
-        positional = _resolve_positional_inputs(result.graph, positional_count)
-        data_values = positional[: len(normalized_inputs)]
-        data_names = (
-            normalized_input_names
-            if normalized_input_names is not None
-            else [str(value.name) for value in data_values]
-        )
-        _apply_custom_io_names_on_ir(
-            result,
-            input_names=[*data_names, *state_inputs.names],
-            output_names=normalized_output_names,
-            positional_input_count=positional_count,
-        )
+    if state_inputs is not None:
         # State remains abstract through general optimization and naming.
         protected = state_inputs.attach_defaults(
-            result, positional[len(normalized_inputs) :]
+            result, result.graph.inputs[len(normalized_inputs) : len(export_inputs)]
         )
     orient_four_bit_weights(result.graph, protected)
     if normalized_mode == "ir":
