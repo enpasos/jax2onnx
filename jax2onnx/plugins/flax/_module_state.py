@@ -464,8 +464,13 @@ class CallState(CallStateProtocol):
         self._counter: list[int | None] = []
         self._values: list[Any] = []
 
-    def collect(self) -> list[Any]:
-        """Find the new contents after the call, and return their arrays."""
+    def collect(self, flags: Sequence[Any]) -> list[Any]:
+        """Find the new contents after the call, and return their arrays.
+
+        ``flags`` are flags of the model in this trace. A module cannot store one: the
+        program around the call would read the value that the flag has now, and the
+        user of the model can choose the other one.
+        """
         arrays: list[Any] = []
 
         def split(old: Any, new: Any, name: str, counter: int | None) -> Any | None:
@@ -482,6 +487,8 @@ class CallState(CallStateProtocol):
                     else:
                         return None
                     continue
+                if any(leaf is flag for flag in flags):
+                    raise ValueError("A module stores a flag of the model")
                 places.append(_Place(len(arrays)))
                 arrays.append(leaf)
                 self._old.append(old if treedef.num_leaves == 1 else None)
@@ -614,18 +621,23 @@ class CallState(CallStateProtocol):
 
 
 def trace_call_state(
-    function: Callable[..., Any], objects: Callable[..., Any], *specs: Any
+    function: Callable[..., Any],
+    objects: Callable[..., Any],
+    *specs: Any,
+    flags: int = 0,
 ) -> tuple[ClosedJaxpr, CallState]:
     """Trace a call of a function that can reach the modules in ``objects``.
 
-    The arrays that the call assigned to modules follow its results.
+    The arrays that the call assigned to modules follow its results. The last ``flags``
+    arguments are flags of the model.
     """
     reachable = SourceNames(objects)
     try:
-        return _trace_call(function, [reachable], *specs)
+        return _trace_call(function, [reachable], *specs, flags=flags)
     except _UnknownModuleError:
         # A method can also use another module of the model, such as a global one.
-        return _trace_call(function, [active_source_names(), reachable], *specs)
+        modules = [active_source_names(), reachable]
+        return _trace_call(function, modules, *specs, flags=flags)
 
 
 def _copy_counters(counters: dict[Any, Any]) -> dict[Any, Any]:
@@ -669,7 +681,10 @@ def _rewound_after_an_error(modules: Sequence[SourceNames | None]) -> Iterator[N
 
 
 def _trace_call(
-    function: Callable[..., Any], modules: Sequence[SourceNames | None], *specs: Any
+    function: Callable[..., Any],
+    modules: Sequence[SourceNames | None],
+    *specs: Any,
+    flags: int,
 ) -> tuple[ClosedJaxpr, CallState]:
     states: list[CallState] = []
 
@@ -679,7 +694,7 @@ def _trace_call(
             state = CallState(changes, surrounding)
             result = function(*values)
             states[:] = [state]
-            return result, state.collect()
+            return result, state.collect(values[len(values) - flags :])
 
     name_in_errors(traced, function)
     with _rewound_after_an_error(modules):

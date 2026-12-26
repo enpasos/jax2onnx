@@ -179,12 +179,32 @@ class _RemembersFlag(nnx.Module):
         self.active = False
 
     def __call__(self, x: jax.Array, active: bool) -> jax.Array:
-        self.active = active  # Flax accepts no array for this attribute.
+        self.active = active  # Except with Python 3.11, Flax accepts no array here.
         return x * 2
 
 
+@onnx_function
+class _StoresFlag(nnx.Module):
+    def __init__(self) -> None:
+        self.active = nnx.Variable(jnp.asarray(False))
+
+    def __call__(self, x: jax.Array, active: bool) -> jax.Array:
+        self.active.value = active
+        return x
+
+
+def _reads_stored_flag(x: jax.Array, active: bool) -> jax.Array:
+    module = _StoresFlag()
+    return module(x, active) * jnp.where(module.active.value, 2, 1)
+
+
 @pytest.mark.parametrize(
-    "function", [_double, lambda x, active: _RemembersFlag()(x, active)]
+    "function",
+    [
+        _double,
+        lambda x, active: _RemembersFlag()(x, active),
+        _reads_stored_flag,
+    ],
 )
 def test_a_flag_that_python_code_needs_is_fixed(function: Dropout) -> None:
     model = to_onnx(
