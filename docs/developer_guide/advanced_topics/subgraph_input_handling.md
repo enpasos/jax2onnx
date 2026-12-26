@@ -76,7 +76,7 @@ the program contains one equation for the call:
 | Part | Content |
 | --- | --- |
 | Operands | The arrays among the arguments, also those in lists and dictionaries. Every other argument keeps its Python value, for example a number, a string or a module. A NumPy array counts as an array only if it is passed by position. |
-| Further operands | Arrays that the body takes from outside and that the program calculates or declares as [state](../../user_guide/state_inputs.md). Known arrays become constants of the function. |
+| Further operands | Arrays that the body takes from outside and that the program calculates or declares as [state](../../user_guide/state_inputs.md). Known arrays become constants of the function. The [flags of the model](#flags-from-input_params) come last. |
 | Results | All arrays in the result. If the body changes a Flax module of the program, such as the statistics of `nnx.BatchNorm`, its new state follows, unless nothing reads it. |
 
 Under `jax.vmap`, the body for the whole batch is recorded as a call. A derivative is
@@ -103,9 +103,9 @@ JAXPR of a body does not contain it. It is added where a nested function needs i
 - A branch of `If` reads it from the enclosing graph.
 - A `Loop` body gets it as an additional input after all others and returns it
   unchanged (`LoopCallParameters`).
-- A function gets it as an additional input. Its body is recorded again with the
-  flag as an operand (`record_with_flags`). If Python code in the function needs the
-  value, as in `if deterministic:`, the flag stays a constant.
+- A function gets it as an additional input, because `record_call` makes it an operand
+  of the call. If Python code in the function needs the value, as in
+  `if deterministic:`, the body is recorded again with the flag as a constant.
 
 This applies to functions that the model calls directly or in a loop or branch.
 If a decorated function calls another one, a Python value such as `True` stays a

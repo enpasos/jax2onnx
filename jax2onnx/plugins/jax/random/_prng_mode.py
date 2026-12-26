@@ -11,8 +11,9 @@ exported model reproduces ``jax.random`` for a given key.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from contextvars import ContextVar
 from typing import Final, Iterator, Literal, cast
+
+import jax
 
 from jax2onnx.plugins._announcements import Change, announce
 
@@ -29,9 +30,8 @@ _NATIVE_RANDOM_CHOICE: Final[str] = (
 )
 VALID_PRNG_MODES: Final[frozenset[str]] = frozenset({"onnx", "threefry"})
 
-_PRNG_MODE: Final[ContextVar[PrngMode]] = ContextVar(
-    "jax2onnx_prng_mode", default=DEFAULT_PRNG_MODE
-)
+# The recordings that ``jax.jit`` keeps of a function are separate for each mode.
+_PRNG_MODE: Final = jax.make_user_context(default_value=DEFAULT_PRNG_MODE)
 
 
 def normalize_prng_mode(value: str) -> PrngMode:
@@ -47,16 +47,16 @@ def normalize_prng_mode(value: str) -> PrngMode:
 
 
 def current_prng_mode() -> PrngMode:
-    return _PRNG_MODE.get()
+    return cast(PrngMode, _PRNG_MODE.value)
 
 
 def threefry_enabled() -> bool:
-    return _PRNG_MODE.get() == "threefry"
+    return current_prng_mode() == "threefry"
 
 
 def announce_random_numbers(change: Change = Change.RANDOM_NUMBERS) -> None:
     """Announce ``change``, unless the caller chose the random operators of ONNX."""
-    mode = _PRNG_MODE.get()
+    mode = current_prng_mode()
     if mode is DEFAULT_PRNG_MODE or mode != "onnx":
         announce(change)
 
@@ -68,8 +68,5 @@ def random_choices(*choices: str) -> list[str]:
 
 @contextmanager
 def prng_mode_scope(mode: PrngMode) -> Iterator[None]:
-    token = _PRNG_MODE.set(mode)
-    try:
+    with _PRNG_MODE(mode):
         yield
-    finally:
-        _PRNG_MODE.reset(token)
