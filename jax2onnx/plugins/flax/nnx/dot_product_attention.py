@@ -18,6 +18,7 @@ from jax2onnx.plugins._ir_shapes import (
     _stamp_type_and_shape,
 )
 from jax2onnx.plugins._attention_utils import expand_grouped_kv_heads
+from jax2onnx.plugins._dropout import active_dropout
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._utils import cast_param_like, cast_value_to_dtype
@@ -367,8 +368,8 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
         v_head_dim_i: DimLike = v_head_dim_v
 
         call_param_values = getattr(ctx, "_call_param_value_by_name", {}) or {}
-        det_input = call_param_values.get("deterministic")
         dropout_rate = float(params.get("dropout_rate", 0.0) or 0.0)
+        det_input = call_param_values.get("deterministic") if dropout_rate else None
 
         use_native_attention = (
             _builder_opset(builder) >= 23
@@ -660,22 +661,13 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
             training_mode.type = ir.TensorType(ir.DataType.BOOL)
             _stamp_type_and_shape(training_mode, ())
             _ensure_value_metadata(ctx, training_mode)
-            ratio_val = ctx.builder.add_initializer_from_scalar(
-                name=ctx.fresh_name("dpa_dropout_ratio"),
-                value=np.asarray(dropout_rate, dtype=np.float32),
-            )
-            dropped_weights = builder.Dropout(
+            weights = active_dropout(
+                ctx,
                 weights,
-                ratio_val,
-                training_mode,
-                _outputs=[ctx.fresh_name("dpa_dropout_weights")],
+                (batch_dim_i, q_num_heads_i, q_len_i, k_len_i),
+                rate=dropout_rate,
+                training=training_mode,
             )
-            dropped_weights.type = ir.TensorType(_dtype_enum_from_value(weights))
-            _stamp_type_and_shape(
-                dropped_weights, (batch_dim_i, q_num_heads_i, q_len_i, k_len_i)
-            )
-            _ensure_value_metadata(ctx, dropped_weights)
-            weights = dropped_weights
 
         v_expanded = expand_grouped_kv_heads(
             ctx,

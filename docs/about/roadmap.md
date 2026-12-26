@@ -61,6 +61,7 @@ case.
 | Flax `Conv` with `kernel_dilation`, exported for images of unknown size | 0.9.0 |
 | A convolutional network that also returns an intermediate result | 0.9.0 |
 | `nnx.dot_product_attention` with `is_causal=True` | 0.9.0 |
+| A dropout layer that stays active in the model, used with ONNX Runtime 1.25 or later | 0.9.0 |
 | `jax.nn.dot_product_attention` with only one of `query_seq_lengths` and `key_value_seq_lengths` | 0.9.0 |
 | `jax.nn.logsumexp` of masked log-probabilities, that is of values with `-inf` | 0.12.1 |
 | Random numbers with the default `prng_mode`, for example from `truncated_normal` (0.9.0), `categorical` (0.12.1) or `randint` (0.21.0) | 0.9.0 |
@@ -214,6 +215,13 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   `process_heads`, for example a rotation of neighbouring pairs.
 - **Attention under `jax.vmap` with one mask for the whole batch loads.** ONNX Runtime
   rejected the model if the batch axis of a mask or a bias has the size 1.
+- **Dropout layers load and stay active.** ONNX Runtime 1.25 and later removed an active
+  dropout between two operations. With `input_params={"deterministic": True}`, a model did
+  not load if the dropout was its first operation.
+- **Dropout uses every argument.** If a program calculated the flag or received it as an
+  argument, the model ignored it and had another input `deterministic`. An always active
+  dropout next to one with a flag in `input_params` followed this flag, too. The layers of
+  Flax ignored `broadcast_dims`.
 - **Dense and normalization layers accept a single vector.** `nnx.Linear`,
   `nnx.LoRALinear`, `linen.Dense` and `BatchNorm` gave models that did not load.
 - **`nnx.Einsum` accepts a bias on any axis.** `eqx.nn.Linear` with `"scalar"` as input or

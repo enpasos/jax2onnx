@@ -6,7 +6,8 @@ from typing import Any, Callable, ClassVar
 
 from flax import linen as nn
 
-from jax2onnx._compat.jax import Primitive, Tracer
+from jax2onnx._compat.jax import Primitive
+from jax2onnx.plugins._dropout import register_dropout_primitive
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.flax.nnx import dropout as nnx_dropout
 from jax2onnx.plugins.flax.test_utils import linen_to_nnx
@@ -35,7 +36,15 @@ class _DropoutWithDefault(nn.Module):
         {
             "component": "Dropout",
             "doc": "https://onnx.ai/onnx/operators/onnx__Dropout.html",
-        }
+        },
+        {
+            "component": "Not",
+            "doc": "https://onnx.ai/onnx/operators/onnx__Not.html",
+        },
+        {
+            "component": "Where",
+            "doc": "https://onnx.ai/onnx/operators/onnx__Where.html",
+        },
     ],
     since="0.11.0",
     context="primitives.linen",
@@ -80,12 +89,6 @@ class DropoutPlugin(nnx_dropout.DropoutPlugin):
     _ORIGINAL_CALL: ClassVar[Callable[..., Any] | None] = None
 
     @staticmethod
-    def _dropout(x: Any, deterministic: Any, *, rate: float, call_time: bool) -> Any:
-        return DropoutPlugin._PRIM.bind(
-            x, deterministic, rate=rate, call_time=call_time
-        )
-
-    @staticmethod
     def _make_patch(orig_fn: Callable[..., Any] | None) -> Callable[..., Any]:
         DropoutPlugin._ORIGINAL_CALL = orig_fn
         prim = DropoutPlugin._PRIM
@@ -99,8 +102,13 @@ class DropoutPlugin(nnx_dropout.DropoutPlugin):
                 if orig_fn is None:
                     raise RuntimeError("flax.linen.Dropout.__call__ is not available.")
                 return orig_fn(self, x, deterministic=deterministic, rng=rng)
-            call_time = deterministic is not None
-            return prim.bind(x, det, rate=float(self.rate), call_time=call_time)
+            return prim.bind(
+                x,
+                det,
+                rate=float(self.rate),
+                call_time=deterministic is not None,
+                broadcast_dims=tuple(self.broadcast_dims),
+            )
 
         return patched
 
@@ -117,9 +125,4 @@ class DropoutPlugin(nnx_dropout.DropoutPlugin):
         ]
 
 
-@DropoutPlugin._PRIM.def_impl
-def _impl(x: Any, deterministic: Any, *, rate: float, call_time: bool = False) -> Any:
-    del call_time
-    if rate != 0 and (isinstance(deterministic, Tracer) or not bool(deterministic)):
-        raise NotImplementedError("Only the exported model draws the Dropout mask")
-    return x
+register_dropout_primitive(DropoutPlugin._PRIM)
