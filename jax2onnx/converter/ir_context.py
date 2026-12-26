@@ -243,8 +243,8 @@ class IRContext:
         self._source_names: SourceNames | None = None
         # Path of the module that a function body belongs to; names are relative.
         self._module_path: str = ""
-        # The scope that this module enters itself. Only Flax Linen modules do that.
-        self._own_scope: str = ""
+        # Flax does not know the objects around a Linen model, only its parts.
+        self._is_linen_module: bool = False
         self._captured_values: dict[str, list[ir.Value]] = {}
         # Paths of the arrays that the exported callable holds.
         self._captured_paths: dict[ir.Value, str] = {}
@@ -417,7 +417,7 @@ class IRContext:
 
         if scope == "control_flow":
             child._module_path = self._module_path
-            child._own_scope = self._own_scope
+            child._is_linen_module = self._is_linen_module
             # Local function definitions still belong to the enclosing model.
             child._ir_functions = self._ir_functions
             child._sym_origin = dict(self._sym_origin)
@@ -425,6 +425,7 @@ class IRContext:
             if implicit_captures:
                 child._implicit_capture_parent = self
 
+        child._name_scope = self._name_scope.function()
         if prefix is not None:
             child._set_name_scope(self._name_scope.body(self.fresh_name(prefix)))
         return child
@@ -439,9 +440,7 @@ class IRContext:
     def equation_name_scope(self, eqn: JaxprEqn) -> Iterator[None]:
         """Name what a lowering creates after the place of ``eqn`` in the program."""
         previous = self._name_scope
-        self._set_name_scope(
-            previous.enter(eqn, self._array_paths(eqn), self._own_scope)
-        )
+        self._set_name_scope(previous.enter(eqn, self._array_paths(eqn)))
         try:
             yield
         finally:
@@ -766,31 +765,39 @@ class IRContext:
         if path is not None:
             self._captured_paths[value] = path
 
-    def enter_module(self, path: str | None, own_scope: str | None) -> None:
-        """Name the parts of this function body relative to the module at ``path``.
+    def enter_module(self, path: str | None, scopes: tuple[str, ...]) -> None:
+        """Name the parts of this graph relative to the module at ``path``.
 
-        A Flax Linen module enters its ``own_scope``, which adds nothing here.
+        Flax Linen modules enter ``scopes`` in the graph, which add nothing here.
         """
         self._module_path = path or self._module_path
-        self._own_scope = own_scope or ""
+        self._is_linen_module = bool(scopes)
+        known = self._name_scope.model
+        if not set(scopes) <= set(known):
+            self._name_scope = NameScope(model=(*scopes, *known))
 
     def path_of_copy(self, eqn: JaxprEqn) -> str | None:
         """Path of the module that ``eqn`` calls if a transformation copied it."""
         return self._name_scope.path_of_copy(eqn)
 
-    def call_name(self, path: str | None, own_scope: str | None, function: str) -> str:
+    def call_name(
+        self, path: str | None, scopes: tuple[str, ...], function: str
+    ) -> str:
         """Unique name for a call of the module or function at ``path``.
 
-        A Flax Linen module that is a part of another one enters its ``own_scope``.
+        A Flax Linen module enters ``scopes`` itself. Without a name of its own, the
+        call has the name of ``function``.
         """
         scope = self._name_scope
-        if path is not None and own_scope is not None:
-            scope = scope.inside((own_scope,), self._own_scope)
-        elif path is not None:
-            scope = scope.call(self._relative_path(path))
-        elif scope.parts[-1:] != (function,):
-            return self.fresh_name(function)
-        return self.builder.reserve_name(scope.prefix)
+        module = scope.inside(scopes)
+        if path is not None and not (scopes and module.is_model):
+            if not scopes:
+                module = scope.call(self._relative_path(path))
+            return self.builder.reserve_name(module.prefix)
+        if scope.parts[-1:] == (function,):  # A method or a function under jax.jit.
+            return self.builder.reserve_name(scope.prefix)
+        around = module if module.is_model else scope
+        return self.builder.fresh_name(function, around.prefix)
 
     def _source_path(self, value: object) -> str | None:
         """Path of an array, relative to the module of this function."""
@@ -801,9 +808,9 @@ class IRContext:
         if not self._module_path:
             return path
         start = f"{self._module_path}."
-        if self._own_scope and f".{start}" in path:
+        if self._is_linen_module and not path.startswith(start):
             # The path of a Linen variable can start with the name of a dictionary.
-            return path.partition(f".{start}")[2]
+            path = path[path.find(f".{start}") + 1 :]
         return path.removeprefix(start)
 
     # Bind an existing IR Value to a JAX var (no new Value created).

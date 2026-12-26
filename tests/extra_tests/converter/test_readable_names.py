@@ -147,8 +147,15 @@ def test_methods_and_statistics_of_flax_linen() -> None:
     loop = to_onnx(lambda x: repeated.apply(second, x), [("B", 4)]).graph.node[-1]
     [body] = [attribute.g for attribute in loop.attribute if attribute.HasField("g")]
     scopes = {node.name.rpartition("/")[0] for node in body.node}
-    assert {f"scan_loop_0/layers/{name}" for name in ("Dense_0", "head")} <= scopes
-    assert not any("lambda" in name or name.count("layers") > 1 for name in scopes)
+    assert scopes == {"scan_loop_0", "scan_loop_0/Dense_0", "scan_loop_0/head"}
+
+    # All layers belong to one part of this model, so its name tells nothing.
+    model = linen.Sequential([encoder])
+    third = model.init(jax.random.key(0), x)
+    assert set(third) == {"params", "batch_stats"}
+    wrapped = to_onnx(model.bind(third), [("B", 4)])
+    assert _scopes(wrapped) == ["norm", "shift/dense", "shift", ""]
+    assert {"norm.scale", "norm.mean", "dense.kernel"} <= set(_weights(wrapped))
 
     # The class names tell two models apart.
     both = to_onnx(lambda x: repeated.apply(second, encoder.apply(first, x)), [(2, 4)])

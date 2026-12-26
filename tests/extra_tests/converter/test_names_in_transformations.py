@@ -124,6 +124,11 @@ class _LinenClass(linen.Module):
         return jnp.tanh(linen.Dense(4, name="first")(x)) + x
 
 
+class _Inherited(_LinenBlock):
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return jnp.tan(super().__call__(x))
+
+
 class _LinenNet(linen.Module):
     transform: Callable[[Any], Any]
     block: Any = _LinenBlock
@@ -181,6 +186,10 @@ def _equal_layers(transform: Callable[[Any], Any]) -> Iterator[linen.Module]:
         def __call__(self, x: jax.Array) -> jax.Array:
             return self.second(self.encode(x))
 
+    class Method(Methods):
+        def __call__(self, x: jax.Array) -> jax.Array:
+            return self.second(self.encode(x)) + x
+
     class Model(linen.Module):
         layer: Callable[[], Any]
 
@@ -198,7 +207,9 @@ def _equal_layers(transform: Callable[[Any], Any]) -> Iterator[linen.Module]:
     for layer in (
         block,
         function,
+        transform(_Inherited),
         Methods,
+        Method,
         lambda: stage(block),
         lambda: stage(function),
     ):
@@ -225,18 +236,68 @@ def test_equal_linen_layers_share_a_class(transform: Callable[[Any], Any]) -> No
             assert all(function in names[2] for function in transformed[2])
 
 
-def test_parts_with_the_name_of_their_module() -> None:
-    model = _Stage(lambda: _Stage(_LinenBlock))
+@pytest.mark.parametrize("block", [_LinenBlock, _Inherited])
+def test_parts_with_the_name_of_their_module(block: Callable[[], Any]) -> None:
+    model = _Stage(lambda: _Stage(block))
+    variables = model.init(jax.random.key(0), _X)
+    names = ["attention/first/Gemm_0", "attention/Tanh_0", "second/Gemm_0", "Add_0"]
+    if block is _Inherited:
+        names.append("Tan_0")
+    for _ in range(2):
+        names = [f"layers_{index}/{name}" for index in range(2) for name in names]
+        names.append("Sin_0")
+    assert _names(to_onnx(model.bind(variables), [_SHAPE]))[0] == names
+
+
+class _Wrapper(linen.Module):
+    layers_0: linen.Module  # Parts of a stage have this name, too.
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return self.layers_0(x)
+
+
+@pytest.mark.parametrize("transform", [lambda target: target, linen.jit, linen.remat])
+def test_a_linen_model_with_a_single_part(transform: Callable[[Any], Any]) -> None:
+    """The names are those of the part, because all layers belong to it."""
+    wrap = transform(_Wrapper)
+    for part in (
+        _Stage(lambda: _Stage(_LinenBlock)),
+        _Stage(lambda: _Stage(_LinenClass)),
+        _LinenClass(),
+        _LinenEncoder(),
+    ):
+        alone = part.init(jax.random.key(0), _X)
+        nodes, weights, functions = _names(to_onnx(part.bind(alone), [_SHAPE]))
+        for model in (wrap(part), wrap(wrap(part))):
+            variables = model.init(jax.random.key(0), _X)
+            for program in (
+                model.bind(variables),
+                partial(model.apply, variables),
+                lambda x: model.apply({"params": variables["params"]}, x),
+            ):
+                names = _names(to_onnx(program, [_SHAPE]))
+                assert names[0] == nodes and names[1] >= weights
+                assert all(function in functions for function in names[2])
+
+
+def test_a_layer_has_its_name_once() -> None:
+    """Its class can call a layer of Flax, and a plugin can leave the call to Flax."""
+
+    class Activated(linen.Dense):
+        def __call__(self, x: jax.Array) -> jax.Array:
+            return jnp.tanh(super().__call__(x))
+
+    class Model(linen.Module):
+        @linen.compact
+        def __call__(self, x: jax.Array) -> jax.Array:
+            x = linen.LayerNorm(name="norm")(x, mask=jnp.ones_like(x, bool))
+            return Activated(4, name="dense")(x)
+
+    model = Model()
     variables = model.init(jax.random.key(0), _X)
     nodes = _names(to_onnx(model.bind(variables), [_SHAPE]))[0]
-    for name in (
-        "layers_0/layers_0/attention/first/Gemm_0",
-        "layers_0/layers_0/Add_0",
-        "layers_0/Sin_0",
-        "layers_1/layers_0/Add_0",
-        "Sin_0",
-    ):
-        assert name in nodes
+    assert nodes[-2:] == ["dense/Gemm_0", "dense/Tanh_0"]
+    assert "norm/Sub_0" in nodes and not any("norm/norm" in name for name in nodes)
 
 
 class _EqxBlock(eqx.Module):
@@ -384,20 +445,23 @@ def test_loop_over_linen_layers() -> None:
             return _LinenBlock(name="block")(x), None
 
     class Model(linen.Module):
+        has_head: bool
+
         @linen.compact
         def __call__(self, x: jax.Array) -> Any:
             axes, rngs = {"params": 0}, {"params": True}
             layers = linen.scan(
                 linen.remat(Step), variable_axes=axes, split_rngs=rngs, length=3
             )
-            return layers(name="layers")(x, None)[0]
+            x = layers(name="layers")(x, None)[0]
+            return linen.Dense(4, name="head")(x) if self.has_head else x
 
-    module = Model()
-    variables = module.init(jax.random.key(0), _X)
-    nodes = _names(to_onnx(module.bind(variables), [_SHAPE]))[0]
-    assert nodes[0] == "Loop_0"
-    assert "scan_loop_0/layers/block/attention/first/Gemm_0" in nodes
-    assert "scan_loop_0/layers/block/Add_0" in nodes
+    for module, scope in ((Model(True), "layers/block/"), (Model(False), "")):
+        variables = module.init(jax.random.key(0), _X)
+        nodes = _names(to_onnx(module.bind(variables), [_SHAPE]))[0]
+        assert nodes[0] == "Loop_0"
+        assert f"scan_loop_0/{scope}attention/first/Gemm_0" in nodes
+        assert f"scan_loop_0/{scope}Add_0" in nodes
 
 
 class _LinenEncoder(linen.Module):

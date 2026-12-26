@@ -331,15 +331,21 @@ def _is_weight(value: object, holder: object) -> bool:
     )
 
 
+def _names(path: _Path) -> _Path:
+    return tuple(part for part in path if not isinstance(part, _Collection))
+
+
 def _path_name(path: _Path) -> str | None:
-    return ".".join(part for part in path if not isinstance(part, _Collection)) or None
+    return ".".join(_names(path)) or None
 
 
 def _path_to_model(layers: Collection[_Path]) -> _Path:
     """Path of the innermost object that contains all ``layers``.
 
-    A single layer keeps its name. So does a list, because numbers name nothing.
+    A single layer keeps its name. So does a list, because numbers name nothing. A
+    layer that has only the name of a collection is a whole Flax Linen model.
     """
+    layers = {(*_names(layer[:-1]), *layer[-1:]) for layer in layers}
     model: _Path = ()
     while len(parts := {layer[: len(model) + 1] for layer in layers}) == 1:
         (inner,) = parts
@@ -400,6 +406,11 @@ class SourceNames:
             pending.append((path, part, is_shared))
 
     @property
+    def model(self) -> _Path:
+        """Path of the innermost object that contains all layers."""
+        return self._model
+
+    @property
     def objects(self) -> Sequence[object]:
         """The callable and the modules, variables and arrays that it holds."""
         return self._alive
@@ -424,7 +435,7 @@ class SourceNames:
 
         It is None for the model itself and for an object around it.
         """
-        path = self.place(value) or ()
+        path = _names(self.place(value) or ())
         for part in self._model:
             if path[:1] != (part,):
                 break
