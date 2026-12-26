@@ -30,6 +30,7 @@ def test_optimizer_pass_registry_declares_order_and_function_scope():
         "name_fix",
         "remove_identities",
         "store_known_shapes",
+        "store_empty_results",
         "remove_redundant_casts",
         "remove_redundant_transpose_reduce",
         "remove_redundant_transpose_add_forests",

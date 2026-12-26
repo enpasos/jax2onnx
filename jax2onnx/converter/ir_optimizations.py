@@ -42,6 +42,7 @@ from .known_shapes import (
     broadcast_in_operators,
     merge_layout_changes,
     read_single_positions,
+    store_empty_results,
     store_known_shapes,
 )
 from .sub_byte_loop_state import carry_sub_byte_loop_state_as_bytes
@@ -2456,6 +2457,7 @@ _OPTIMIZER_PASSES: tuple[_OptimizerPass, ...] = (
     _model_pass("remove_identities", _run_identity_elimination_pass),
     # First, because a value that is read to know its size keeps its layout.
     _model_pass("store_known_shapes", store_known_shapes),
+    _model_pass("store_empty_results", store_empty_results),
     _graph_pass(
         "remove_redundant_casts", remove_redundant_casts_ir, nested_graphs=True
     ),
