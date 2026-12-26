@@ -252,6 +252,8 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 - **Empty arrays give the results of JAX.** `jnp.all` of an empty array is true. It was
   false in ONNX Runtime 1.24. `jnp.mean` over an axis of size 0 returns NaN instead of 0.
   `jnp.einsum` with an empty array no longer ends the process in ONNX Runtime 1.24.
+  Models with sums, products or quotients of an empty constant, or with `jnp.var` of an
+  empty array, did not load in ONNX Runtime before 1.27, or returned another shape.
 - **`jnp.mean` of integers loads.** It gave an invalid model. float16 numbers are now
   added in float32, as in JAX, so that a long axis does not overflow.
 

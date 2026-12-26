@@ -246,15 +246,7 @@ def _maybe_cast(
             "callable": lambda: jnp.linspace(0.0, 10.0, num=0),
             "input_values": [],
             "expected_output_shapes": [(0,)],
-            "post_check_onnx_graph": EG(
-                [
-                    {
-                        "inputs": {1: {"const": 0.0}},
-                        "path": "Range:0 -> Cast:0 -> Mul:0 -> Add:0",
-                    }
-                ],
-                no_unused_inputs=True,
-            ),
+            "post_check_onnx_graph": EG(["Constant:0"], no_unused_inputs=True),
         },
         {
             "testcase": "linspace_num_one",
@@ -276,15 +268,7 @@ def _maybe_cast(
             "callable": lambda: jnp.linspace(1.0, 2.0, num=0),
             "input_values": [],
             "expected_output_shapes": [(0,)],
-            "post_check_onnx_graph": EG(
-                [
-                    {
-                        "inputs": {1: {"const": 1.0}},
-                        "path": "Range:0 -> Cast:0 -> Mul:0 -> Add:0",
-                    }
-                ],
-                no_unused_inputs=True,
-            ),
+            "post_check_onnx_graph": EG(["Constant:0"], no_unused_inputs=True),
         },
         {
             "testcase": "linspace_static_num_1",

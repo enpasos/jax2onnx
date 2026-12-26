@@ -171,6 +171,7 @@ tables again when the minimum or the tested version changes.
 | If a branch returns a value twice, one of the outputs is not filled | 1.24.1, 1.32.0 | `lax.cond` and `lax.switch` | `converter/branch_outputs.py` returns a copy |
 | A function that returns one of its inputs does not load | 1.24.1, 1.32.0 | `@onnx_function` | The same module returns a copy |
 | An `If` with a constant condition does not load if a branch contains a constant of 128 bytes or more | Fails in 1.24.1, works in 1.32.0 | `lax.cond`, `lax.switch` | Writes only the selected branch if the condition is known |
+| `Add`, `Sub`, `Mul` and `Div` are removed if an operand is a constant without elements. The model then does not load, or the result has the wrong shape. | Fails in 1.24.1 to 1.26.0, works from 1.27.0 | Arithmetic with empty arrays, for example in `jnp.var` | `converter/known_shapes.py` writes the empty result as a constant |
 | An `Expand` with a constant shape that turns a size of 1 into 0 is removed | 1.24.1, 1.32.0 | `jnp.broadcast_to`, `repeat` and `pad` with an empty result | `converter/known_shapes.py` leaves the shape calculated |
 | Random operators without a seed return the same numbers at the same position of two loops or branches | 1.24.1, 1.32.0 | `prng_mode="onnx"` | `converter/random_seeds.py` sets different seeds |
 | Neighboring random operators without a seed return almost the same first number | 1.24.1, 1.32.0 | `prng_mode="onnx"` | `plugins/jax/random/_onnx_random.py` draws more numbers and leaves out or mixes the first ones |

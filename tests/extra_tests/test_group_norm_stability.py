@@ -360,7 +360,7 @@ def test_rank5_native_group_norm_flattens_only_spatial_dimensions() -> None:
 
 
 @pytest.mark.parametrize("shape", [(0, 3, 4), (2, 0, 4)])
-def test_prefer_native_group_norm_uses_explicit_path_for_static_empty_shapes(
+def test_prefer_native_group_norm_of_a_static_empty_shape_is_a_constant(
     shape: tuple[int, ...],
 ) -> None:
     norm = nnx.GroupNorm(
@@ -377,8 +377,7 @@ def test_prefer_native_group_norm_uses_explicit_path_for_static_empty_shapes(
         opset=21,
         normalization_mode="prefer_native",
     )
-    assert not any(node.op_type == "GroupNormalization" for node in model.graph.node)
-    assert sum(node.op_type == "ReduceMean" for node in model.graph.node) == 2
+    assert [node.op_type for node in model.graph.node] == ["Constant"]
     assert actual.shape == shape
     np.testing.assert_array_equal(actual, np.asarray(norm(x)))
 

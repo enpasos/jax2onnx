@@ -27,6 +27,7 @@ Functions before the next one starts. The list is `_OPTIMIZER_PASSES` in `conver
 | `dequantize_unfusable_operands_apart` | Protects products that ONNX Runtime would compute incorrectly |
 | `carry_sub_byte_loop_state_as_bytes` | Passes 2-bit and 4-bit integers through loops as 8-bit integers |
 | `store_known_shapes` ¹ | Replaces a calculated shape of `Reshape` or `Expand` by a constant such as `[0, 196, 768]` |
+| `store_empty_results` ¹ | Writes the result of `Add`, `Sub`, `Mul` and `Div` as a constant if it has no elements |
 | `common_subexpression_elimination` ¹ | Computes equal expressions only once |
 | `lift_constants_to_initializers` ¹ | Turns `Constant` nodes into initializers |
 | `fold_conv_transpose_constant_bias` | Turns the addition after a `ConvTranspose` into its bias input |
