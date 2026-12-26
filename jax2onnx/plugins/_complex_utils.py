@@ -107,7 +107,6 @@ def ensure_complex_dtype(
         inputs=[value],
         outputs=[cast_out],
         attributes={"to": int(target_dtype.value)},
-        name=ctx.fresh_name("Cast"),
     )
     _ensure_value_metadata(ctx, cast_out)
     return cast_out
