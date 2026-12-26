@@ -42,8 +42,8 @@ from jax2onnx.plugins.jax.lax._reducers import identity
 from jax2onnx.plugins.jax.lax.gather_utils import (
     offsets_in_window,
     positions_on_axis,
-    sizes_as_array,
     signed_positions,
+    sizes_as_array,
 )
 
 # Constant positions up to this number need no operator that repeats them.

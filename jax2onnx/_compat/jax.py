@@ -572,7 +572,6 @@ def resize_implementation() -> Callable[..., jax.Array] | None:
 
 
 __all__ = [
-    "as_weakly_typed",
     "AbstractToken",
     "AbstractValue",
     "ClosedJaxpr",
@@ -589,6 +588,7 @@ __all__ = [
     "TypePromotionError",
     "Var",
     "ad",
+    "as_weakly_typed",
     "batching",
     "batching_rule",
     "bind_eqn_primitive",
