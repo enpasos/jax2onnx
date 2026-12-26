@@ -778,14 +778,16 @@ class IRContext:
         """Path of the module that ``eqn`` calls if a transformation copied it."""
         return self._name_scope.path_of_copy(eqn)
 
-    def call_name(self, path: str | None, own_scope: str | None, function: str) -> str:
+    def call_name(
+        self, path: str | None, scopes: tuple[str, ...], function: str
+    ) -> str:
         """Unique name for a call of the module or function at ``path``.
 
-        A Flax Linen module that is a part of another one enters its ``own_scope``.
+        A Flax Linen module that is a part of another one enters ``scopes`` itself.
         """
         scope = self._name_scope
-        if path is not None and own_scope is not None:
-            scope = scope.inside((own_scope,), self._own_scope)
+        if path is not None and scopes:
+            scope = scope.inside(scopes, self._own_scope)
         elif path is not None:
             scope = scope.call(self._relative_path(path))
         elif scope.parts[-1:] != (function,):

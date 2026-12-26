@@ -69,7 +69,6 @@ from jax2onnx._compat.jax import (
 from jax2onnx.converter.function_scope import FunctionScope, FunctionKey
 from jax2onnx.converter.name_scopes import (
     bound_method,
-    linen_scope,
     module_call_scope,
 )
 from jax2onnx.converter.lowering_dispatch import (
@@ -714,7 +713,7 @@ class FunctionPlugin(PrimitivePlugin):
     ) -> ir.Function:
         name, domain = self._allocate_friendly_name(ctx, call.settings)
         scope = FunctionScope(ctx, name=name, domain=domain)
-        scope.ctx.enter_module(call.path, linen_scope(call.owner))
+        scope.ctx.enter_module(call.path, next(iter(call.scopes), None))
         formals = scope.begin(inputs, call.names)
         scope.ctx._call_param_value_by_name.update(zip(call.names, formals))
         for index, weight in call.weights.items():
@@ -755,7 +754,7 @@ class FunctionPlugin(PrimitivePlugin):
                         shape=declared.shape,
                     ),
                 )
-        name = ctx.call_name(call.path, linen_scope(call.owner), definition.name)
+        name = ctx.call_name(call.path, call.scopes, definition.name)
         outputs = [
             ctx.allocate_value_for_var(
                 var, name_hint=ctx.builder.reserve_name(f"{name}/{declared.name}")

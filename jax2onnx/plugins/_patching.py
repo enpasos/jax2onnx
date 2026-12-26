@@ -16,6 +16,7 @@ import numpy as np
 
 from jax2onnx._compat.jax import InconclusiveDimensionOperation, as_weakly_typed
 from jax2onnx.converter.faithfulness import UnfaithfulExportError
+from jax2onnx.converter.name_scopes import linen_call_scope
 from jax2onnx.plugins._compile_time import is_outside_export, original_results
 from jax2onnx.plugins._optional_libraries import is_usable
 
@@ -182,11 +183,6 @@ class _CallTranslator:
         return tuple(positional), values
 
 
-def _linen_scope(module: Any) -> Any:
-    """The scope that Flax Linen gives to the operations of ``module``."""
-    return jax.named_scope(module.name or type(module).__name__)
-
-
 def _is_linen_module(target: Any) -> bool:
     if not inspect.isclass(target) or not is_usable("flax"):
         return False
@@ -349,7 +345,7 @@ def apply_patches(specs: list[PatchSpec]) -> Iterator[None]:
                     new_val = _wrap_patch(
                         orig,
                         new_val,
-                        _linen_scope if is_call else None,
+                        linen_call_scope if is_call else None,
                         check_dtypes=not inspect.isclass(tgt),
                     )
                 setattr(tgt, s.attr, new_val)

@@ -42,7 +42,7 @@ from jax2onnx._compat.jax import (
     outside_named_scopes,
 )
 from jax2onnx.converter.interface_names import default_output_names
-from jax2onnx.converter.name_scopes import inside_module, linen_path
+from jax2onnx.converter.name_scopes import inside_module, linen_path, linen_scopes
 from jax2onnx.converter.pytree_io import leaves_with_paths, path_name, unique_names
 from jax2onnx.converter.source_names import SourceNames, active_source_names
 from jax2onnx.ir_utils import same_payload
@@ -112,6 +112,7 @@ class FunctionCall:
     settings: FunctionSettings
     owner: object  # the module that is called, or the function itself
     path: str | None  # of the owner in the exported callable
+    scopes: tuple[str, ...]  # that the owner enters, if it is a Flax Linen module
     names: tuple[str, ...]  # one for each operand
     arguments: int  # number of operands from the arguments, which come first
     flags: tuple[str, ...]  # the last operands, which are inputs of the model
@@ -494,6 +495,7 @@ def _record_call(
         settings,
         owner,
         path,
+        linen_scopes(owner),
         tuple(unique_names((*names, *flags))),
         count,
         tuple(flags),
