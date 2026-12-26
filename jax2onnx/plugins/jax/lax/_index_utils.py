@@ -60,7 +60,6 @@ def _const_i64(
             domain="",
             inputs=[],
             outputs=[val],
-            name=ctx.fresh_name("Constant"),
             attributes=attributes,
         )
         add_node_obj = getattr(builder, "add_node_obj", None)

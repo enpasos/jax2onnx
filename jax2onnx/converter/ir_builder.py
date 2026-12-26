@@ -63,12 +63,45 @@ def _output_name(op_type: str) -> str:
     return f"{op_type.lower()}_out"
 
 
+class _Names:
+    """The names of the values or of the nodes in a graph."""
+
+    def __init__(self) -> None:
+        self._taken: set[str] = set()
+        self._counters: dict[str, int] = {}
+
+    def fresh(self, base: str) -> str:
+        """Return an unused name: ``base`` and a counter."""
+        separator = "" if base.endswith(("_", "/")) else "_"
+        count = self._counters.get(base, 0)
+        while (name := f"{base}{separator}{count}") in self._taken:
+            count += 1
+        self._counters[base] = count + 1
+        self._taken.add(name)
+        return name
+
+    def reserve(self, name: str) -> str:
+        """Return ``name`` itself, or with a counter if it is taken."""
+        unused, count = name, 0
+        while unused in self._taken:
+            count += 1
+            unused = f"{name}_{count}"
+        self._taken.add(unused)
+        return unused
+
+
 class _DynamicTapeBuilder(Tape):
     """Preserve ``builder.Op(...)`` syntax on top of the public Tape API."""
 
-    def __init__(self, graph: ir.Graph, fresh_name: Callable[[str], str]) -> None:
+    def __init__(
+        self,
+        graph: ir.Graph,
+        value_name: Callable[[str], str],
+        node_name: Callable[[str], str],
+    ) -> None:
         super().__init__(graph)
-        self._fresh_name = fresh_name
+        self._value_name = value_name
+        self._node_name = node_name
 
     def __getattr__(self, op_type: str) -> Any:
         return lambda *args, **kwargs: self._make_node(op_type, args, kwargs)
@@ -84,7 +117,7 @@ class _DynamicTapeBuilder(Tape):
         outputs = kwargs.pop("_outputs", 1)
         names: Sequence[str]
         if isinstance(outputs, int):
-            names = [self._fresh_name(_output_name(op_type)) for _ in range(outputs)]
+            names = [self._value_name(_output_name(op_type)) for _ in range(outputs)]
         elif (
             isinstance(outputs, Sequence)
             and not isinstance(outputs, (str, bytes, bytearray))
@@ -101,7 +134,7 @@ class _DynamicTapeBuilder(Tape):
             domain=domain,
             version=version,
             outputs=[ir.Value(name=name) for name in names],
-            name=self._fresh_name(op_type),
+            name=self._node_name(op_type),
         )
         return values[0] if len(values) == 1 else values
 
@@ -269,7 +302,9 @@ class IRBuilder:
         self._outputs: MutableSequence[ir.Value] = graph.outputs
         self._nodes: ir.Graph = graph
         self._initializers = _InitializerList(graph)
-        self._tape_builder = _DynamicTapeBuilder(graph, self.fresh_name)
+        self._tape_builder = _DynamicTapeBuilder(
+            graph, self.fresh_name, self.fresh_node_name
+        )
         self.used_opsets: set[tuple[str, int | None]] = self._tape_builder.used_opsets
 
         # Intermediate ValueInfo entries (propagated to ir.Graph)
@@ -278,8 +313,8 @@ class IRBuilder:
         self._reshaped_initializers: dict[
             tuple[ir.Value, tuple[int, ...]], ir.Value
         ] = {}
-        self._counters: dict[str, int] = {}
-        self._names: set[str] = set()
+        self._value_names = _Names()
+        self._node_names = _Names()
         self._name_scope: str = ""
         # optional: symbolic dim origins used by some plugins
         self._sym_origin: dict[str, SymbolicDimOrigin] = {}
@@ -384,19 +419,17 @@ class IRBuilder:
         """Put ``scope``, such as ``layers.0``, in front of every new name."""
         self._name_scope = scope
 
-    def fresh_name(self, base: str, scope: str | None = None) -> str:
-        """Return an unused name: the current or the given scope, ``base`` and a
-        counter."""
-        if scope := self._name_scope if scope is None else scope:
+    def fresh_name(self, base: str) -> str:
+        """Return an unused name for a value: the scope, ``base`` and a counter."""
+        if self._name_scope:
             # A base that contains the name of a value brings the scope of that value.
-            base = f"{scope}/{base.rstrip('/').rsplit('/', 1)[-1]}"
-        separator = "" if base.endswith(("_", "/")) else "_"
-        count = self._counters.get(base, 0)
-        while (name := f"{base}{separator}{count}") in self._names:
-            count += 1
-        self._counters[base] = count + 1
-        self._names.add(name)
-        return name
+            base = f"{self._name_scope}/{base.rstrip('/').rsplit('/', 1)[-1]}"
+        return self._value_names.fresh(base)
+
+    def fresh_node_name(self, base: str, scope: str | None = None) -> str:
+        """Return an unused name for a node in the current or the given scope."""
+        scope = self._name_scope if scope is None else scope
+        return self._node_names.fresh(f"{scope}/{base}" if scope else base)
 
     def scoped_name(self, name: str) -> str:
         """Return ``name`` in the current scope, with a counter only if needed."""
@@ -405,13 +438,12 @@ class IRBuilder:
         )
 
     def reserve_name(self, name: str) -> str:
-        """Return ``name`` itself, or with a counter if this graph already uses it."""
-        unused, count = name, 0
-        while unused in self._names:
-            count += 1
-            unused = f"{name}_{count}"
-        self._names.add(unused)
-        return unused
+        """Return ``name`` for a value, with a counter if the graph already uses it."""
+        return self._value_names.reserve(name)
+
+    def reserve_node_name(self, name: str) -> str:
+        """Return ``name`` for a node, with a counter if the graph already uses it."""
+        return self._node_names.reserve(name)
 
     # ---------- values ----------
     def _make_value(
@@ -458,7 +490,6 @@ class IRBuilder:
                 domain="",
                 inputs=[],
                 outputs=[v],
-                name=self.fresh_name("Constant"),
                 attributes=attributes,
             )
             self.add_node_obj(node)
@@ -719,7 +750,7 @@ class IRBuilder:
             overload=overload,
             version=version,
             graph=graph,
-            name=name or self.fresh_name(op_type),
+            name=name or self.fresh_node_name(op_type),
             doc_string=doc_string,
             metadata_props=metadata_props,
             output=output,
@@ -758,7 +789,7 @@ class IRBuilder:
             overload=overload,
             version=version,
             graph=graph,
-            name=name or self.fresh_name(op_type),
+            name=name or self.fresh_node_name(op_type),
             doc_string=doc_string,
             metadata_props=metadata_props,
         )
@@ -766,6 +797,7 @@ class IRBuilder:
         return result
 
     def add_node_obj(self, node: ir.Node) -> None:
+        node.name = node.name or self.fresh_node_name(node.op_type)
         self._name_outputs(node.op_type, node.outputs)
         self.nodes.append(node)
         self._maybe_attach_stacktrace_to_nodes([node])
@@ -789,7 +821,7 @@ class IRBuilder:
             domain="",
             inputs=list(inputs),
             outputs=list(outputs),
-            name=name or self.fresh_name(op_type),
+            name=name,
             attributes=attrs,
         )
         self.add_node_obj(n)

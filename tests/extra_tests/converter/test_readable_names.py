@@ -282,6 +282,20 @@ def test_modules_with_the_same_name_inside_each_other() -> None:
     ]
 
 
+def test_the_nodes_of_a_layer_are_numbered_from_zero() -> None:
+    """The result of a node can have the name of the operator, too."""
+    rngs = nnx.Rngs(0)
+    model = nnx.Sequential(
+        nnx.Conv(2, 2, (3, 3), rngs=rngs),
+        nnx.BatchNorm(2, use_running_average=True, rngs=rngs),
+        lambda x: nnx.max_pool(x, (2, 2)),
+        lambda x: jax.lax.cumsum(x, axis=1),
+    )
+    nodes = _nodes(to_onnx(model, [("B", 8, 8, 2)]))
+    names = {"layers.0/Conv_0", "layers.1/BatchNormalization_0", "MaxPool_0"}
+    assert names | {"CumSum_0"} <= set(nodes)
+
+
 class _Noisy(nnx.Module):
     def __init__(self) -> None:
         self.net = _Net()

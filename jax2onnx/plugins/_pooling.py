@@ -46,20 +46,19 @@ def lower_pool(
     global_operator: str | None = None,
     minimum: bool = False,
     scale: int = 1,
-    output_name: str = "out",
 ) -> None:
     """Pool the operand of ``eqn`` with ``operator``, ``MaxPool`` or ``AveragePool``.
 
     The window moves along ``spatial_axes``. ``global_operator`` replaces a window that
     covers all of them. ONNX has no minimum pool, so ``minimum`` negates the operand and
     the result of a maximum. ``scale`` is a factor of the result. The names in the graph
-    contain ``name`` and ``output_name``.
+    contain ``name``.
     """
     (x_var,), (y_var,) = eqn.invars, eqn.outvars
     x_shape: tuple[DimInput, ...] = tuple(x_var.aval.shape)
     y_shape: tuple[DimInput, ...] = tuple(y_var.aval.shape)
     x = ctx.get_value_for_var(x_var, name_hint=ctx.fresh_name("x"))
-    y = ctx.get_value_for_var(y_var, name_hint=ctx.fresh_name(output_name))
+    y = ctx.get_value_for_var(y_var, name_hint=ctx.fresh_name(f"{name}_out"))
     assert y.dtype is not None
     x = cast_value_to_dtype(ctx, x, y.dtype, name_hint=f"{name}_cast")
     layout = WindowLayout(ctx, x_shape, spatial_axes, name=name, channels=True)

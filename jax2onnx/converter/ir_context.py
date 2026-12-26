@@ -560,7 +560,6 @@ class IRContext:
             domain="",
             inputs=[],
             outputs=[value],
-            name=self.fresh_name("Constant"),
             attributes=attributes,
         )
         self.add_node(node)
@@ -593,7 +592,6 @@ class IRContext:
                 domain="",
                 inputs=[tensor],
                 outputs=[out],
-                name=self.fresh_name("Cast"),
                 attributes=[ir.AttrInt64("to", int(dtype.value))],
             )
         )
@@ -644,7 +642,6 @@ class IRContext:
                     domain="",
                     inputs=[],
                     outputs=[value],
-                    name=self.fresh_name("Constant"),
                     attributes=[tensor_attr("value", tensor)],
                 )
             )
@@ -793,11 +790,11 @@ class IRContext:
         if path is not None and not (scopes and module.is_model):
             if not scopes:
                 module = scope.call(self._relative_path(path))
-            return self.builder.reserve_name(module.prefix)
+            return self.builder.reserve_node_name(module.prefix)
         if scope.parts[-1:] == (function,):  # A method or a function under jax.jit.
-            return self.builder.reserve_name(scope.prefix)
+            return self.builder.reserve_node_name(scope.prefix)
         around = module if module.is_model else scope
-        return self.builder.fresh_name(function, around.prefix)
+        return self.builder.fresh_node_name(function, around.prefix)
 
     def _source_path(self, value: object) -> str | None:
         """Path of an array, relative to the module of this function."""
