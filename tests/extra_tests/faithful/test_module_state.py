@@ -245,6 +245,33 @@ def test_lost_state_is_explained(
     assert all(before is now for before, now in zip(arrays, after, strict=True))
 
 
+class _Noise(nnx.Module):
+    def __init__(self, rngs: nnx.Rngs) -> None:
+        self.rngs = rngs
+
+    @nnx.jit
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return x + jax.random.normal(self.rngs.noise(), x.shape)
+
+
+@onnx_function
+class _FunctionNoise(_Noise):
+    pass
+
+
+@pytest.mark.parametrize("kind", [_Noise, _FunctionNoise])
+def test_random_operators_of_onnx_need_no_state(kind: Callable[..., Any]) -> None:
+    model = nnx.Sequential(kind(nnx.Rngs(0)))
+    with pytest.raises(UnfaithfulExportError, match="random numbers") as caught:
+        to_onnx(model, [(4, 3)], prng_mode="threefry")
+    assert any('prng_mode="onnx"' in choice for choice in caught.value.choices)
+
+    exported = to_onnx(model, [(4, 3)], prng_mode="onnx", opset=21)
+    session = ort.InferenceSession(exported.SerializeToString())
+    feed = {"in_0": np.zeros((4, 3), np.float32)}
+    assert not np.array_equal(session.run(None, feed), session.run(None, feed))
+
+
 def test_declared_state_does_not_hide_a_lost_update() -> None:
     model = _TrainingNorm(nnx.Rngs(0))
     state = [StateInput(model.norm.scale.get_value(), "scale")]

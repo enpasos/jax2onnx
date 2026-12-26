@@ -38,7 +38,10 @@ from jax2onnx.converter.faithfulness import UnfaithfulExportError
 from jax2onnx.converter.source_names import SourceNames, active_source_names
 from jax2onnx.plugins._module_state import CallState as CallStateProtocol
 from jax2onnx.plugins._module_state import name_in_errors
-from jax2onnx.plugins.jax.random._prng_mode import NATIVE_RANDOM_CHOICE
+from jax2onnx.plugins.jax.random._prng_mode import (
+    NATIVE_RANDOM_CHOICE,
+    threefry_enabled,
+)
 
 _INFERENCE_CHOICE: Final[str] = (
     "export inference behavior: call model.eval() before the export"
@@ -268,6 +271,8 @@ class StateChanges:
         count = len(closed.jaxpr.outvars) - len(self._assignments)
         closed, random_counts = _without_marks(closed, count)
         random_counts |= self._counts_in_calls
+        if not threefry_enabled():
+            random_counts.clear()  # The random operators of ONNX ignore the key.
         if not self._assignments:
             return closed
         jaxpr = closed.jaxpr
