@@ -75,6 +75,7 @@ These rules keep both parts separate and the exports correct:
 | `plugins/_function_calls.py` | Records the calls of decorated functions |
 | `_operator_schemas.py` | Compares every node with the operators of the target opset |
 | `_comparison.py`, `validation/` | Compares exported models with JAX |
+| `_web/` | Runs models with ONNX Runtime Web |
 | `_compat/jax.py` | Contains everything that differs between JAX versions |
 
 <a id="conversion-pipeline-detailed"></a>

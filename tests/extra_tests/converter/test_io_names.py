@@ -405,6 +405,42 @@ def test_output_names_length_mismatch_raises():
         to_onnx(_identity, inputs=[(2,)], output_names=["y0", "y1"])
 
 
+@pytest.mark.parametrize(
+    ("given", "names"),
+    [
+        (["y", "stats"], ["y", "stats.max", "stats.mean"]),
+        (["y", "largest", "average"], ["y", "largest", "average"]),
+    ],
+)
+def test_output_names_for_returned_elements_or_for_arrays(given, names):
+    def program(x):
+        return x + 1, {"mean": x.mean(), "max": x.max()}
+
+    model = to_onnx(program, [(3,)], output_names=given)
+    assert [output.name for output in model.graph.output] == names
+
+
+def test_one_output_name_for_a_dictionary():
+    model = to_onnx(lambda x: {"b": x + 1, "a": x}, [(3,)], output_names=["y"])
+    assert [output.name for output in model.graph.output] == ["y.a", "y.b"]
+
+
+@pytest.mark.parametrize(
+    ("given", "names"),
+    [
+        (None, ["in_0.a.0", "in_0.b", "in_1"]),
+        (["state", "x"], ["state.a.0", "state.b", "x"]),
+    ],
+)
+def test_inputs_are_named_after_their_place_in_an_argument(given, names):
+    def program(state, x):
+        return state["a"][0] * x + state["b"]
+
+    inputs = [{"b": (3,), "a": [(1,)]}, ("B", 3)]
+    model = to_onnx(program, inputs, input_names=given)
+    assert [value.name for value in model.graph.input] == names
+
+
 def test_duplicate_custom_names_raises():
     with pytest.raises(ValueError, match="must be unique"):
         to_onnx(_add, inputs=[(2,), (2,)], input_names=["x", "x"])
