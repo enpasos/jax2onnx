@@ -14,7 +14,7 @@ from jax2onnx.plugins._ir_shapes import _ensure_value_metadata
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax.random._onnx_random import uniform_bits
 from jax2onnx.plugins.jax.random._prng_mode import (
-    NATIVE_RANDOM_CHOICE,
+    random_choices,
     threefry_enabled,
 )
 from jax2onnx.plugins.jax.random._threefry import normalized_shape
@@ -71,11 +71,10 @@ class RngBitGeneratorPlugin(PrimitiveLeafPlugin):
                 "jax.lax.rng_bit_generator",
                 "XLA generates these bits with an algorithm that depends on the "
                 "backend, so the exported model cannot reproduce them.",
-                [
+                random_choices(
                     "use jax.random with a key of the default 'threefry2x32' "
-                    "generator, which exports exactly",
-                    NATIVE_RANDOM_CHOICE,
-                ],
+                    "generator, which exports exactly"
+                ),
             )
         key_var = eqn.invars[0]
         out_key_var, out_bits_var = eqn.outvars

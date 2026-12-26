@@ -31,7 +31,7 @@ from jax2onnx.plugins.jax.lax._index_utils import (
     _const_i64,
     _lower_i64_vector,
 )
-from jax2onnx.plugins.jax.random._prng_mode import NATIVE_RANDOM_CHOICE
+from jax2onnx.plugins.jax.random._prng_mode import random_choices
 
 _U32: Final[ir.DataType] = ir.DataType.UINT32
 _ROTATIONS: Final[tuple[tuple[int, int, int, int], ...]] = (
@@ -55,10 +55,7 @@ def require_partitionable() -> None:
             "jax.random with jax_threefry_partitionable=False",
             "the exported model draws the numbers JAX gives with "
             "jax_threefry_partitionable=True (the JAX default).",
-            [
-                "enable jax_threefry_partitionable",
-                NATIVE_RANDOM_CHOICE,
-            ],
+            random_choices("enable jax_threefry_partitionable"),
         )
 
 
@@ -69,7 +66,7 @@ def require_threefry_impl(impl: Any, what: str) -> None:
         raise UnfaithfulExportError(
             f"{what} with a key of the '{name}' generator",
             f"jax2onnx reproduces JAX's default '{_THREEFRY_IMPL}' generator only.",
-            [f"use a '{_THREEFRY_IMPL}' key", NATIVE_RANDOM_CHOICE],
+            random_choices(f"use a '{_THREEFRY_IMPL}' key"),
         )
 
 
@@ -84,7 +81,7 @@ def _require_opset(ctx: LoweringContextProtocol) -> None:
             f"jax.random with opset {opset}",
             "reproducing JAX's Threefry generator needs BitwiseXor and BitwiseOr, "
             f"which exist from opset {_MIN_OPSET}.",
-            [f"export with opset={_MIN_OPSET} or newer", NATIVE_RANDOM_CHOICE],
+            random_choices(f"export with opset={_MIN_OPSET} or newer"),
         )
 
 
