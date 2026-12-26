@@ -156,12 +156,14 @@ def merge_test_results(
     for (context, component), testcases in grouped.items():
         for tc in testcases:
             tc_name = tc["testcase"]
+            # The tests write the model to this file, see tests/t_generator.py.
+            file_name = tc_name.replace(".", "_").replace(" ", "_")
             # Sanitize testcase name to match pytest nodeid convention (as in tests/t_generator.py)
-            safe_tc_name = tc_name.replace(".", "_").replace(" ", "_").replace("-", "_")
+            safe_tc_name = file_name.replace("-", "_")
             result = test_results.get(
                 (context, component, safe_tc_name), "➖"
             )  # Always set a result
-            url = f"{NETRON_BASE_URL}{context.replace('.', '/')}/{tc_name}.onnx"
+            url = f"{NETRON_BASE_URL}{context.replace('.', '/')}/{file_name}.onnx"
             tc["result"] = f"[`{tc_name}`]({url}) {result}"
         grouped[(context, component)] = _dedupe_testcases(testcases)
 
