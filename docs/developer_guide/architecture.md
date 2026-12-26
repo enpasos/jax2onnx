@@ -57,6 +57,7 @@ These rules keep both parts separate and the exports correct:
 | `converter/pytree_io.py` | Turns arguments and results that are pytrees into inputs and outputs |
 | `converter/interface_names.py`, `source_names.py`, `name_scopes.py` | Names inputs and outputs, weights, nodes and values |
 | `converter/faithfulness.py` | Contains `UnfaithfulExportError`, for exports that would change the behavior of the program |
+| `converter/announcements.py` | Collects warnings about what version 1.0 will do differently |
 | `converter/lowering_dispatch.py` | Calls the plugin of each equation |
 | `converter/lowering_registry.py` | Stores the registered plugins |
 | `converter/output_binding.py` | Checks that the inputs and outputs of an equation are bound |
