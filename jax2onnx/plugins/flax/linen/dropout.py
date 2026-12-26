@@ -36,7 +36,15 @@ class _DropoutWithDefault(nn.Module):
         {
             "component": "Dropout",
             "doc": "https://onnx.ai/onnx/operators/onnx__Dropout.html",
-        }
+        },
+        {
+            "component": "Not",
+            "doc": "https://onnx.ai/onnx/operators/onnx__Not.html",
+        },
+        {
+            "component": "Where",
+            "doc": "https://onnx.ai/onnx/operators/onnx__Where.html",
+        },
     ],
     since="0.11.0",
     context="primitives.linen",
@@ -96,10 +104,7 @@ class DropoutPlugin(nnx_dropout.DropoutPlugin):
                 return orig_fn(self, x, deterministic=deterministic, rng=rng)
             call_time = deterministic is not None
             if orig_fn is not None and not uses_onnx_dropout(
-                "deterministic",
-                det,
-                call_time=call_time,
-                broadcast_dims=self.broadcast_dims,
+                "deterministic", det, call_time=call_time
             ):
                 return orig_fn(self, x, deterministic=deterministic, rng=rng)
             return prim.bind(

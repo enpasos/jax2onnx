@@ -37,6 +37,10 @@ from jax2onnx.plugins.plugin_system import (
             "component": "Not",
             "doc": "https://onnx.ai/onnx/operators/onnx__Not.html",
         },
+        {
+            "component": "Where",
+            "doc": "https://onnx.ai/onnx/operators/onnx__Where.html",
+        },
     ],
     since="0.8.0",
     context="primitives.eqx",
@@ -71,7 +75,8 @@ from jax2onnx.plugins.plugin_system import (
                         "path": "Dropout:64",
                         "inputs": {1: {"const": 0.5}, 2: {"const_bool": True}},
                         "must_absent": ["Not"],
-                    }
+                    },
+                    "Dropout:64 -> Where:64",
                 ],
                 no_unused_inputs=True,
             ),
@@ -88,7 +93,8 @@ from jax2onnx.plugins.plugin_system import (
                     {
                         "path": "Not -> Dropout:64",
                         "inputs": {1: {"const": 0.5}},
-                    }
+                    },
+                    "Not -> Dropout:64 -> Where:64",
                 ],
                 no_unused_inputs=True,
             ),

@@ -59,8 +59,9 @@ def _tp_to_numpy(tp: Any) -> Any:
 
 # Structural sanity check for call-params path:
 #  - ensure a Not feeds Dropout with expected shapes (primitive vs MLP)
+#  - ensure a Where reads the mask, so that ONNX Runtime keeps the Dropout
 _CALL_CHECK: Final = EG(
-    ["Not -> Dropout:Bx10", "Not -> Dropout:Bx20"],
+    ["Not -> Dropout:Bx10 -> Where:Bx10", "Not -> Dropout:Bx20 -> Where:Bx20"],
     symbols={"B": None},
     mode="any",
     search_functions=False,
@@ -184,6 +185,14 @@ def post_check_onnx_graph(model: Any) -> bool:
             "component": "Dropout",
             "doc": "https://onnx.ai/onnx/operators/onnx__Dropout.html",
         },
+        {
+            "component": "Not",
+            "doc": "https://onnx.ai/onnx/operators/onnx__Not.html",
+        },
+        {
+            "component": "Where",
+            "doc": "https://onnx.ai/onnx/operators/onnx__Where.html",
+        },
     ],
     since="0.1.0",
     context="primitives.nnx",
@@ -274,10 +283,7 @@ class DropoutPlugin(PrimitiveLeafPlugin):
                 det = deterministic
                 call_time = True
             if orig_fn is not None and not uses_onnx_dropout(
-                "deterministic",
-                det,
-                call_time=call_time,
-                broadcast_dims=self.broadcast_dims,
+                "deterministic", det, call_time=call_time
             ):
                 return orig_fn(self, x, deterministic=deterministic, rngs=rngs)
             return DropoutPlugin._dropout(

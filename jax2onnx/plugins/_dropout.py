@@ -20,13 +20,7 @@ from jax2onnx.plugins.jax.lax._index_utils import _builder_op, _lower_i64_vector
 from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
 
 
-def uses_onnx_dropout(
-    flag_name: str,
-    inference: object,
-    *,
-    call_time: bool,
-    broadcast_dims: Sequence[int] = (),
-) -> bool:
+def uses_onnx_dropout(flag_name: str, inference: object, *, call_time: bool) -> bool:
     """Whether a dropout call becomes an ONNX ``Dropout`` node.
 
     In inference mode the node is the identity. In training mode it draws a mask
@@ -40,7 +34,7 @@ def uses_onnx_dropout(
     if inference is None or bool(inference):
         # Without a flag the framework reports what is missing.
         return inference is not None
-    return not threefry_enabled() and not broadcast_dims
+    return not threefry_enabled()
 
 
 def _evaluate(x: jax.Array, inference: Any, **params: Any) -> jax.Array:

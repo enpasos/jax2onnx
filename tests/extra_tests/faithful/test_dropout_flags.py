@@ -3,7 +3,8 @@
 """Dropout that a model decides about when it runs, or that is always active.
 
 The models run in default sessions. ONNX Runtime 1.25 to 1.32 removes a dropout
-node there, even an active one, unless its mask is used.
+node there, even an active one, unless its mask is used. If the node reads an input
+of the model and has a flag, too, such a session did not load.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import numpy as np
 import onnxruntime as ort
 import pytest
 
-from jax2onnx import to_onnx
+from jax2onnx import onnx_function, to_onnx
 
 # With this many rows, a mask shared by each row never drops all or none of them.
 _X = np.ones((128, 4), dtype=np.float32)
@@ -38,11 +39,17 @@ def _nnx(x: jax.Array, inference: Any) -> jax.Array:
 
 
 def _nnx_shared_mask(x: jax.Array, inference: Any) -> jax.Array:
-    return nnx.Dropout(0.5, broadcast_dims=(-1,))(x, deterministic=inference)
+    dropout = nnx.Dropout(0.5, broadcast_dims=(-1,), rngs=nnx.Rngs(0))
+    return dropout(x, deterministic=inference)
 
 
 def _linen(x: jax.Array, inference: Any) -> jax.Array:
     return nn.Dropout(0.5).apply({}, x, deterministic=inference)
+
+
+@onnx_function
+def _function(x: jax.Array, inference: Any) -> jax.Array:
+    return jnp.abs(nnx.Dropout(0.5)(x, deterministic=inference))
 
 
 def _run(model: Any, *inputs: Any) -> np.ndarray:
@@ -92,6 +99,31 @@ def test_array_as_a_constant_flag(dropout: Dropout) -> None:
     np.testing.assert_array_equal(_run(model, _X), _X)
 
 
+@pytest.mark.parametrize("dropout", [_equinox, _nnx, _nnx_shared_mask, _linen])
+def test_flag_in_input_params(dropout: Dropout) -> None:
+    def function(x: jax.Array, *, inference: bool) -> jax.Array:
+        return jnp.abs(dropout(x, inference))
+
+    name = "inference" if dropout is _equinox else "deterministic"
+    model = to_onnx(
+        lambda x, **flags: function(x, inference=flags[name]),
+        [_X],
+        input_params={name: True},
+    )
+    assert [entry.name for entry in model.graph.input] == ["in_0", name]
+    np.testing.assert_array_equal(_run(model, _X, True), _X)
+    assert 0 < np.count_nonzero(_run(model, _X, False) == 0) < _X.size
+
+
+def test_flag_of_an_onnx_function() -> None:
+    model = to_onnx(lambda x, flag: _function(x, ~flag), [_X, _FLAG])
+    assert [function.name for function in model.functions] == ["_function"]
+    np.testing.assert_array_equal(_run(model, _X, False), _X)
+    assert 0 < np.count_nonzero(_run(model, _X, True) == 0) < _X.size
+    fixed = to_onnx(lambda x: _function(x, False), [_X], prng_mode="onnx")
+    assert 0 < np.count_nonzero(_run(fixed, _X) == 0) < _X.size
+
+
 def test_only_the_declared_flag_becomes_an_input() -> None:
     def function(x: jax.Array, *, deterministic: bool) -> jax.Array:
         always_active = nnx.Dropout(0.5)(x, deterministic=False)
@@ -109,13 +141,28 @@ def test_only_the_declared_flag_becomes_an_input() -> None:
     assert np.any(plain == 0) and np.any(active == 0)
 
 
-@pytest.mark.parametrize("dropout", [_equinox, _nnx, _linen])
+@pytest.mark.parametrize("dropout", [_equinox, _nnx, _nnx_shared_mask, _linen])
 def test_always_active_dropout_of_the_runtime(dropout: Dropout) -> None:
     model = to_onnx(
         lambda x: jnp.abs(dropout(jnp.abs(x), False)), [_X], prng_mode="onnx"
     )
     dropped = _run(model, _X)
     assert 0 < np.count_nonzero(dropped == 0) < _X.size
+    assert not np.array_equal(dropped, _run(model, _X))
+
+
+def test_axes_that_share_a_mask() -> None:
+    model = to_onnx(lambda x: _nnx_shared_mask(x, False), [("B", 4)], prng_mode="onnx")
+    dropped = _run(model, _X) == 0
+    np.testing.assert_array_equal(dropped, np.repeat(dropped[:, :1], 4, axis=1))
+
+
+def test_random_numbers_of_the_call_follow_the_key() -> None:
+    def function(x: jax.Array) -> jax.Array:
+        return nnx.Dropout(0.5, deterministic=False)(x, rngs=nnx.Rngs(0))
+
+    model = to_onnx(function, [_X], prng_mode="threefry")
+    np.testing.assert_array_equal(_run(model, _X), function(jnp.asarray(_X)))
 
 
 def test_dropout_in_a_compile_time_calculation_follows_the_key() -> None:
