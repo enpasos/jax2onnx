@@ -89,7 +89,9 @@ def _is_conversion(array: np.ndarray, converted: np.ndarray) -> bool:
 
 def _in_library(owner: object) -> bool:
     """Whether a class or function belongs to a package that needs no search."""
-    return (getattr(owner, "__module__", None) or "").partition(".")[0] in _LIBRARIES
+    module = getattr(owner, "__module__", None) or ""
+    is_example = module.startswith("jax2onnx.plugins.examples.")
+    return module.partition(".")[0] in _LIBRARIES and not is_example
 
 
 @functools.cache

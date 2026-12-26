@@ -305,6 +305,39 @@ def test_loop_over_linen_layers() -> None:
     assert "scan_loop_0/layers/block/Add_0" in nodes
 
 
+class _LinenEncoder(linen.Module):
+    def setup(self) -> None:
+        self.block = _LinenBlock()
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return self.block(x)
+
+    def encode(self, x: jax.Array) -> jax.Array:
+        return jnp.tanh(self(x))
+
+
+@pytest.mark.parametrize("transform", [linen.jit, linen.remat])
+def test_linen_methods_and_functions(transform: Callable[[Any], Any]) -> None:
+    class Model(linen.Module):
+        @linen.compact
+        def __call__(self, x: jax.Array) -> jax.Array:
+            x = _LinenEncoder(name="encoder").encode(x)
+            x = transform(_run)(_LinenBlock(name="block"), x)
+            return linen.RNN(linen.SimpleCell(4), name="rnn")(x[None])
+
+    module = Model()
+    variables = module.init(jax.random.key(0), _X)
+    nodes = _names(to_onnx(module.bind(variables), [_SHAPE]))[0]
+    for name in (
+        "encoder/block/second/Gemm_0",
+        "encoder.encode/Tanh_0",
+        "block/second/Gemm_0",
+        "rnn/scan_loop_0/SimpleCell_0/h/Gemm_0",
+    ):
+        assert name in nodes
+    assert not any("_run" in name or "scan_fn" in name for name in nodes)
+
+
 @jax.jit
 def _activation(x: jax.Array) -> jax.Array:
     return jnp.tanh(x) + 1
