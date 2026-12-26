@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import inspect
 from typing import Any
 
 from flax import linen, nnx
@@ -56,7 +57,6 @@ def _linen_layer(kind: type[linen.Module]) -> Attention:
 
 _LAYERS: dict[str, Callable[[], Attention]] = {
     "nnx function": _nnx_function,
-    "nnx causal function": lambda: _nnx_function(is_causal=True),
     "nnx": _nnx_layer,
     "nnx with sown weights": lambda: _nnx_layer(sow_weights=True),
     "linen function": lambda: _linen_function,
@@ -64,6 +64,8 @@ _LAYERS: dict[str, Callable[[], Attention]] = {
     "linen, other name": lambda: _linen_layer(linen.MultiHeadAttention),
     "linen self attention": lambda: _linen_layer(linen.SelfAttention),
 }
+if "is_causal" in inspect.signature(nnx.dot_product_attention).parameters:
+    _LAYERS["nnx causal function"] = lambda: _nnx_function(is_causal=True)
 
 
 def _in_a_function(attend: Attention) -> Attention:
