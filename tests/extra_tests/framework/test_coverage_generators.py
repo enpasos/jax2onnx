@@ -202,6 +202,7 @@ def test_lax_coverage_uses_ormqr_plugin_signal() -> None:
 @pytest.mark.parametrize(
     ("op", "expected"),
     [
+        ("HannWindow", "gaps-that-the-export-avoids"),
         ("QuantizeLinear", "Decide quantization scope"),
         ("SequenceConstruct", "add container plugins"),
         ("GridSample", "Vision-specific op"),

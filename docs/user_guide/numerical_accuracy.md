@@ -127,8 +127,13 @@ group are equal, the variance is 0, and the layer amplifies rounding errors.
 
 | Case | JAX | Exported model |
 | --- | --- | --- |
-| `jnp.log(jax.nn.sigmoid(x))` in `float32` below about -17 | Close to `x` | `-inf`. Use `jax.nn.log_sigmoid(x)` instead. |
-| `jnp.expm1(-0.0)`, and `jnp.where` that selects `-0.0` | `-0.0` | `+0.0` |
+| NaN in `max`, `min`, `argmax`, `argmin` and max pooling | NaN, or its position | Can ignore the NaN |
+| Conversion of NaN or of a number outside the range to an integer dtype other than `int8` and `uint8` | 0 for NaN, otherwise the nearest integer of the range | Another integer, which depends on the CPU |
+| `jnp.sum` and `jnp.mean` of more than about 100,000 `float32` numbers | Relative error near 1e-7, because JAX adds the numbers in groups | Up to 1e-4 for 100,000 numbers and 1 % for ten million. Sum over one axis after the other to keep it small. |
+| `jax.nn.sigmoid(x)` in `float32` below about -10 | Correct to 7 digits | Absolute error near 1e-7, and 0 below about -18. The logarithm is then `-inf`. Use `jax.nn.log_sigmoid(x)` instead. |
+| Inputs and results that are closer to 0 than about 1.2e-38 in `float32` or 2.2e-308 in `float64` | Count as 0 on the CPU | Keep their value |
+| The sign of a zero in `max`, `min`, `where`, `sign`, `relu`, `cumsum`, `expm1` and similar functions. It matters for `1 / x` and `jnp.arctan2`. | As in IEEE 754 | Can be the other sign |
+| `lax.top_k` of `0.0` and `-0.0` | `0.0` is larger | Both are equal |
 | `atan2` of subnormal `float64` numbers, which are smaller than about 2.2e-308 | Wrong in some cases, because JAX rounds such numbers to 0 on the CPU | Correct in the checked cases |
 | `lax.bitcast_convert_type` from an integer that encodes NaN, below opset 26 | NaN with the same bits | NaN, possibly with other bits |
 | `lax.rsqrt(65504)` in `float16` | JAX 0.8.1 rounds to the neighboring number | Same as JAX 0.10.2 |

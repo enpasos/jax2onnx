@@ -38,7 +38,7 @@ pip install --upgrade "jax2onnx" "jax<0.12.2"
 ```
 
 Flax has [fixed the import](https://github.com/google/flax/commit/b3243f77a), but
-has not released the fix as of 2026-12-22.
+has not released the fix as of 2026-12-26.
 
 ### Exports without Flax, Equinox or dm-pix
 
@@ -120,7 +120,7 @@ tables again when the minimum or the tested version changes.
 | --- | --- | --- | --- |
 | No `bfloat16` kernel for `Log` on the CPU and CUDA, and for `Exp` on the CPU | 1.24.1, 1.31.0, 1.32.0; CUDA 1.31.0 | `log1p`, `expm1`, `sinh`, `log1mexp` and `log_sigmoid` in `bfloat16` | Computes in `float32` and rounds the result. This is also more accurate, so a new kernel alone is no reason to change it. |
 | No `float64` and `bfloat16` kernel for `Sinh` on the CPU, no `Sinh` kernel on CUDA | 1.24.1, 1.31.0, 1.32.0; CUDA 1.31.0 | `jnp.sinh`, `lax.sinh` | Uses `expm1`. Only `lax.sinh` in `float32` exports `Sinh`. |
-| No `float64` kernel for `Cos` | Missing in 1.24.1, present in 1.31.0 | `jnp.cos` and `lax.cos` in `float64` | Uses `1 - 2 * Sin(x / 2)**2` |
+| No `float64` kernel for `Cos` | Missing in 1.24.1 to 1.28.0, present from 1.29.0 | `jnp.cos` and `lax.cos` in `float64` | Uses `1 - 2 * Sin(x / 2)**2` |
 | No `float64` kernel for `Acos`, `Acosh`, `Asin`, `Asinh`, `Atan`, `Atanh`, `Cosh`, `Erf` and `Tan` | 1.24.1, 1.32.0 | These functions in `float64`, and others that use them, such as `atan2`, the exact `gelu` and `jax.random.normal` | Uses formulas from `plugins/jax/lax/_formulas.py`, which agree with JAX to a few ulp |
 | No `float64` kernel for `Elu`, `Gelu`, `HardSigmoid`, `HardSwish`, `LeakyRelu`, `Mish`, `PRelu`, `Selu`, `Softplus`, `Softsign`, `Det` and `MeanVarianceNormalization` | 1.24.1, 1.32.0 | These functions in `float64` | Uses the operations of JAX's own definition |
 | No kernel for `Swish`. It is replaced by its definition, but only in opset 24. | 1.24.1, 1.32.0 | `jax.nn.silu` | Uses `Swish` in opset 24, otherwise `Sigmoid` and `Mul` |

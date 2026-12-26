@@ -89,6 +89,10 @@ def _lower_threefry_bits(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
             "component": "RandomUniform",
             "doc": "https://onnx.ai/onnx/operators/onnx__RandomUniform.html",
         },
+        {
+            "component": "RandomUniformLike",
+            "doc": "https://onnx.ai/onnx/operators/onnx__RandomUniformLike.html",
+        },
         {"component": "Cast", "doc": "https://onnx.ai/onnx/operators/onnx__Cast.html"},
         {
             "component": "MatMul",

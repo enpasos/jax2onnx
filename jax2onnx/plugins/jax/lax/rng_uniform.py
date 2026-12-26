@@ -28,6 +28,10 @@ from jax2onnx.plugins.plugin_system import (
             "component": "RandomUniform",
             "doc": "https://onnx.ai/onnx/operators/onnx__RandomUniform.html",
         },
+        {
+            "component": "RandomUniformLike",
+            "doc": "https://onnx.ai/onnx/operators/onnx__RandomUniformLike.html",
+        },
         {"component": "Sub", "doc": "https://onnx.ai/onnx/operators/onnx__Sub.html"},
         {"component": "Mul", "doc": "https://onnx.ai/onnx/operators/onnx__Mul.html"},
         {"component": "Add", "doc": "https://onnx.ai/onnx/operators/onnx__Add.html"},

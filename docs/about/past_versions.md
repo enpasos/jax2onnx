@@ -4,6 +4,21 @@ This page lists the most important changes of each version. A version number lin
 to the complete release notes. The [Roadmap](roadmap.md) describes the current
 version.
 
+## 0.21
+
+**[0.21.0](https://github.com/enpasos/jax2onnx/releases/tag/v0.21.0)**, December 2026
+
+- Added the export of
+  [models quantized with lignax](../user_guide/quantization_qdq.md). ONNX Runtime can
+  compute their matrix products with integers.
+- `jax.vmap` over `lax.scan` or `lax.map` works if the batch size and the number of
+  steps differ.
+- Added gradients through `lax.scan` and `lax.fori_loop`.
+- Samplers with `prng_mode="threefry"` work from opset 18. Keys from `jax.random.key`
+  can be split, indexed and passed through loops and functions.
+- Added two Hamiltonian Monte Carlo samplers in plain JAX as
+  [examples](../user_guide/examples.md).
+
 ## 0.20
 
 **[0.20.0](https://github.com/enpasos/jax2onnx/releases/tag/v0.20.0)**, December 2026

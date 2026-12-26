@@ -68,11 +68,11 @@ class JnpBlockMetadata(_JnpCompositeMetadataBatch4Plugin):
     jaxpr_primitive=f"{_METADATA_PRIMITIVE_PREFIX}.linalg_matrix_rank",
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.numpy.linalg.matrix_rank.html",
     onnx=[
-        {"component": "SVD", "doc": "https://onnx.ai/onnx/operators/onnx__SVD.html"},
         {
-            "component": "ReduceSum",
-            "doc": "https://onnx.ai/onnx/operators/onnx__ReduceSum.html",
-        },
+            "component": op,
+            "doc": f"https://onnx.ai/onnx/operators/onnx__{op}.html",
+        }
+        for op in ("Loop", "Sqrt", "TopK", "Greater", "ReduceSum")
     ],
     since="0.12.1",
     context="primitives.jnp",
@@ -94,8 +94,11 @@ class JnpLinalgMatrixRankMetadata(_JnpCompositeMetadataBatch4Plugin):
     jaxpr_primitive=f"{_METADATA_PRIMITIVE_PREFIX}.linalg_cond",
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.numpy.linalg.cond.html",
     onnx=[
-        {"component": "SVD", "doc": "https://onnx.ai/onnx/operators/onnx__SVD.html"},
-        {"component": "Div", "doc": "https://onnx.ai/onnx/operators/onnx__Div.html"},
+        {
+            "component": op,
+            "doc": f"https://onnx.ai/onnx/operators/onnx__{op}.html",
+        }
+        for op in ("Loop", "Sqrt", "TopK", "Div")
     ],
     since="0.12.1",
     context="primitives.jnp",
@@ -116,7 +119,13 @@ class JnpLinalgCondMetadata(_JnpCompositeMetadataBatch4Plugin):
 @register_native_primitive(
     jaxpr_primitive=f"{_METADATA_PRIMITIVE_PREFIX}.linalg_qr",
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.numpy.linalg.qr.html",
-    onnx=[{"component": "QR", "doc": "https://onnx.ai/onnx/operators/onnx__QR.html"}],
+    onnx=[
+        {
+            "component": op,
+            "doc": f"https://onnx.ai/onnx/operators/onnx__{op}.html",
+        }
+        for op in ("Loop", "Gather", "MatMul", "Sqrt", "Mul", "Sub", "Where")
+    ],
     since="0.12.1",
     context="primitives.jnp",
     component="linalg_qr",
@@ -136,7 +145,13 @@ class JnpLinalgQrMetadata(_JnpCompositeMetadataBatch4Plugin):
 @register_native_primitive(
     jaxpr_primitive=f"{_METADATA_PRIMITIVE_PREFIX}.linalg_svdvals",
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.numpy.linalg.svdvals.html",
-    onnx=[{"component": "SVD", "doc": "https://onnx.ai/onnx/operators/onnx__SVD.html"}],
+    onnx=[
+        {
+            "component": op,
+            "doc": f"https://onnx.ai/onnx/operators/onnx__{op}.html",
+        }
+        for op in ("Loop", "ReduceSum", "Sqrt", "TopK")
+    ],
     since="0.12.1",
     context="primitives.jnp",
     component="linalg_svdvals",
@@ -158,9 +173,10 @@ class JnpLinalgSvdValsMetadata(_JnpCompositeMetadataBatch4Plugin):
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.numpy.linalg.cholesky.html",
     onnx=[
         {
-            "component": "Cholesky",
-            "doc": "https://onnx.ai/onnx/operators/onnx__Cholesky.html",
+            "component": op,
+            "doc": f"https://onnx.ai/onnx/operators/onnx__{op}.html",
         }
+        for op in ("Loop", "Gather", "MatMul", "Sub", "Div", "Sqrt", "Where")
     ],
     since="0.12.1",
     context="primitives.jnp",

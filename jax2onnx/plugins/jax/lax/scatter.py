@@ -100,20 +100,12 @@ def _apply_repeatedly(
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.lax.scatter.html",
     onnx=[
         {
-            "component": "Scatter",
-            "doc": "https://onnx.ai/onnx/operators/onnx__Scatter.html",
-        },
-        {
             "component": "ScatterElements",
             "doc": "https://onnx.ai/onnx/operators/onnx__ScatterElements.html",
         },
         {
             "component": "ScatterND",
             "doc": "https://onnx.ai/onnx/operators/onnx__ScatterND.html",
-        },
-        {
-            "component": "NonZero",
-            "doc": "https://onnx.ai/onnx/operators/onnx__NonZero.html",
         },
     ],
     since="0.4.4",

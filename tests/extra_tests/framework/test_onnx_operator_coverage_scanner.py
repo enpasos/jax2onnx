@@ -52,6 +52,54 @@ def lower(ctx, eqn):
     }
 
 
+def test_scanner_reads_operators_passed_by_position(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, lowering = _scan(
+        tmp_path,
+        monkeypatch,
+        """
+def lower(self, ctx, eqn):
+    _builder_op(ctx, "ScatterND" if axis is None else "ScatterElements", [x])
+    self._lower_pool(ctx, eqn, "MaxPool", global_operator=None if wide else "GlobalMaxPool")
+    draw(ctx, "RandomUniform", shape, dtype)
+    ctx.fresh_name("Add")
+""",
+    )
+
+    assert lowering == {
+        name: {"sample"}
+        for name in (
+            "ScatterND",
+            "ScatterElements",
+            "MaxPool",
+            "GlobalMaxPool",
+            "RandomUniform",
+            "RandomUniformLike",
+        )
+    }
+
+
+def test_scanner_adds_operators_that_only_the_converter_creates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugins, converter = tmp_path / "plugins", tmp_path / "converter"
+    plugins.mkdir()
+    converter.mkdir()
+    monkeypatch.setattr(coverage, "PLUGIN_ROOT", plugins)
+    (plugins / "sample.py").write_text("ctx.builder.Mul(x, y)", encoding="utf-8")
+    (converter / "passes.py").write_text(
+        'ir.Node("", "Mul", inputs=[x, y])\nir.Node("", "Swish", inputs=[x])\n',
+        encoding="utf-8",
+    )
+
+    _, lowering = coverage.collect_plugin_operator_usage(
+        plugin_root=plugins, include_examples=False, converter_root=converter
+    )
+
+    assert dict(lowering) == {"Mul": {"sample"}, "Swish": {"converter/passes"}}
+
+
 def test_scanner_resolves_locally_selected_reduction_names_at_emitter(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1,7 +1,7 @@
 # Roadmap
 
-This page describes the goals for version 1.0.0 and the changes in the upcoming
-and the current version.
+This page describes the goals for version 1.0.0 and the changes in the current
+version.
 
 <a id="towards-jax2onnx-100"></a>
 
@@ -46,7 +46,9 @@ without surprises.
   [precise types](../developer_guide/advanced_topics/onnx_ir_typing_how_to.md) and
   explains where `Any` is necessary.
 
-## Upcoming version: 0.22.0
+<a id="upcoming-version-0220"></a>
+
+## Current version: 0.22.0
 
 ### New names of outputs
 
@@ -602,68 +604,6 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 - **All pages are rewritten.** They are shorter, use the same terms and describe this
   version. The new page [Numerical Accuracy](../user_guide/numerical_accuracy.md)
   explains how far the results of a model can differ from JAX.
-
-## Current version: 0.21.0
-
-This version was shaped by
-[@clementpoiret](https://github.com/clementpoiret) and
-[@yutomi7a](https://github.com/yutomi7a). The
-[release notes](https://github.com/enpasos/jax2onnx/releases/tag/v0.21.0) contain
-more details.
-
-### Quantized models
-
-[@clementpoiret](https://github.com/clementpoiret) added the export of
-[models quantized with lignax](../user_guide/quantization_qdq.md)
-([#341](https://github.com/enpasos/jax2onnx/pull/341)).
-
-- ONNX Runtime can compute the matrix products with integers, also inside loops.
-- Weights keep their stored type, from `int2` to 8-bit floating point. A tensor,
-  a channel or a block can have its own scale.
-- From opset 21, fixed four-bit weights can use the layout that ONNX Runtime needs
-  for its fast four-bit product.
-  [State inputs](../user_guide/state_inputs.md#fixed-inference-files) must allow
-  this explicitly.
-- Products that ONNX Runtime would compute incorrectly with integers run in
-  `float32`.
-- `jnp.einsum` respects `preferred_element_type`.
-
-### Variable dimensions in loops
-
-[@clementpoiret](https://github.com/clementpoiret) fixed how the export follows
-variable dimensions through broadcasts and loops
-([#335](https://github.com/enpasos/jax2onnx/pull/335),
-[#337](https://github.com/enpasos/jax2onnx/pull/337)).
-
-- `jax.vmap` over `lax.scan` or `lax.map` works if the batch size and the number
-  of steps differ.
-- Arrays can be broadcast to a computed size, for example `2 * x.shape[0]`.
-- `jax.vmap` over a depthwise convolution with
-  [a different kernel for each example](../user_guide/known_limitations.md#convolution-kernels-that-differ-per-example)
-  accepts a variable batch size.
-- A name inside a loop no longer collides with a name outside.
-
-### Gradients through loops
-
-[@yutomi7a](https://github.com/yutomi7a) added the export of gradients through
-`lax.scan` and `lax.fori_loop`
-([#339](https://github.com/enpasos/jax2onnx/pull/339)). `lax.scan` with
-`reverse=True` can be exported, too.
-
-### Random numbers
-
-[@yutomi7a](https://github.com/yutomi7a) made samplers with
-`prng_mode="threefry"` work from opset 18
-([#336](https://github.com/enpasos/jax2onnx/pull/336)). In both
-[modes](../user_guide/api.md#random-numbers), keys from `jax.random.key` can be
-split, indexed and passed through loops and functions
-([#344](https://github.com/enpasos/jax2onnx/pull/344)).
-
-### Examples
-
-[@yutomi7a](https://github.com/yutomi7a) contributed two Hamiltonian Monte Carlo
-samplers in plain JAX: a Bayesian logistic regression and a time series model
-([#342](https://github.com/enpasos/jax2onnx/pull/342)).
 
 ## Past versions
 
