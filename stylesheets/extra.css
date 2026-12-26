@@ -1,0 +1,65 @@
+/*
+ * Generated tables with fixed column widths. The theme displays tables as
+ * inline-block, where the widths have no effect. Small screens scroll sideways.
+ */
+.md-typeset .coverage-table table,
+.md-typeset .examples-table table,
+.md-typeset .onnx-operator-coverage-table table,
+.md-typeset .onnx-operator-extra-table table {
+  display: table;
+  table-layout: fixed;
+  width: 100%;
+  min-width: 35rem;
+}
+
+.coverage-table table :is(th, td),
+.examples-table table :is(th, td),
+.onnx-operator-coverage-table table :is(th, td),
+.onnx-operator-extra-table table :is(th, td) {
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+/* The tables with six and seven columns need the space of the cell padding. */
+.md-typeset .onnx-operator-coverage-table table :is(th, td),
+.md-typeset .onnx-operator-extra-table table :is(th, td) {
+  padding: 0.7em 0.6em;
+}
+
+/* Supported components: component, operators, testcases, since */
+.coverage-table table th:nth-child(1) { width: 26%; }
+.coverage-table table th:nth-child(2) { width: 19%; }
+.coverage-table table th:nth-child(3) { width: 46%; }
+.coverage-table table th:nth-child(4) { width: 9%; }
+
+/* Example models: component, description, testcases, since */
+.examples-table table th:nth-child(1) { width: 22%; }
+.examples-table table th:nth-child(2) { width: 25%; }
+.examples-table table th:nth-child(3) { width: 44%; }
+.examples-table table th:nth-child(4) { width: 9%; }
+
+/* ONNX operators: operator, three check marks, modules, JAX functions, action */
+.onnx-operator-coverage-table table th:nth-child(1) { width: 17%; }
+.onnx-operator-coverage-table table th:nth-child(2) { width: 8%; }
+.onnx-operator-coverage-table table th:nth-child(3) { width: 9%; }
+.onnx-operator-coverage-table table th:nth-child(4) { width: 9%; }
+.onnx-operator-coverage-table table th:nth-child(5) { width: 23%; }
+.onnx-operator-coverage-table table th:nth-child(6) { width: 17%; }
+.onnx-operator-coverage-table table th:nth-child(7) { width: 17%; }
+
+/* Other names: name, two check marks, modules, JAX functions, action */
+.onnx-operator-extra-table table th:nth-child(1) { width: 14%; }
+.onnx-operator-extra-table table th:nth-child(2) { width: 9%; }
+.onnx-operator-extra-table table th:nth-child(3) { width: 9%; }
+.onnx-operator-extra-table table th:nth-child(4) { width: 24%; }
+.onnx-operator-extra-table table th:nth-child(5) { width: 20%; }
+.onnx-operator-extra-table table th:nth-child(6) { width: 24%; }
+
+/* Checklists with five columns: space for the name, status on one line. */
+.md-typeset td:nth-child(2):nth-last-child(4) {
+  min-width: 14rem;
+}
+
+.md-typeset td:nth-child(3):nth-last-child(3) code {
+  white-space: nowrap;
+}

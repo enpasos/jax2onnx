@@ -1,0 +1,3344 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+      
+      
+        <link rel="canonical" href="https://enpasos.github.io/jax2onnx/about/dependencies/">
+      
+      
+        <link rel="prev" href="../../user_guide/numerical_accuracy/">
+      
+      
+        <link rel="next" href="../../user_guide/supported_components/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Dependencies - jax2onnx</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
+    
+      <link rel="stylesheet" href="../../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="teal" data-md-color-accent="purple">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#dependencies" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="jax2onnx" class="md-header__button md-logo" aria-label="jax2onnx" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            jax2onnx
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Dependencies
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="teal" data-md-color-accent="purple"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="teal" data-md-color-accent="purple"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/enpasos/jax2onnx" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    enpasos/jax2onnx
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="jax2onnx" class="md-nav__button md-logo" aria-label="jax2onnx" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    jax2onnx
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/enpasos/jax2onnx" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    enpasos/jax2onnx
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/getting_started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/validation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Validation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/onnx_functions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ONNX Functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/state_inputs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Model State as Inputs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/state_inputs_walkthrough/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    State Inputs Walkthrough
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/quantization_qdq/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quantized Models
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/layout_optimization/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Layout Optimization
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/browser_wasm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Browser/WASM Deployment
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/rl_policy_deployment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    RL Policy Deployment
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/stacktrace_metadata/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Stacktrace Metadata
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/known_limitations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Known Limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/numerical_accuracy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Numerical Accuracy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dependencies
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dependencies
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#versions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Versions
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Versions">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#jax-0122-does-not-work-with-flax-01212" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        JAX 0.12.2 does not work with Flax 0.12.12
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#exports-without-flax-equinox-or-dm-pix" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Exports without Flax, Equinox or dm-pix
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#why-jax2onnx-requires-onnx-ir-120" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why jax2onnx requires ONNX IR 1.2.0
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#supported-opsets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported opsets
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#ir-version-of-exported-models" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        IR version of exported models
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#onnx-runtime-kernel-gaps" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        ONNX Runtime kernel gaps
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="ONNX Runtime kernel gaps">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#gaps-that-affect-your-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Gaps that affect your model
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#gaps-that-the-export-avoids" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Gaps that the export avoids
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#check-a-kernel" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Check a kernel
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-float16-initializer-optimizer-before-onnx-runtime-130" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The float16 initializer optimizer before ONNX Runtime 1.30
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#names-shared-between-a-body-and-its-enclosing-graph" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Names shared between a body and its enclosing graph
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#bfloat16-and-the-onnx-operator-schemas" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        bfloat16 and the ONNX operator schemas
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/supported_components/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Supported Components
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/onnx_operator_coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ONNX Operator Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/jax_lax_coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    JAX LAX Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/jax_numpy_coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    JAX NumPy Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/flax_api_coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Flax API Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/equinox_nn_coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Equinox NN Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Examples
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Examples
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/examples/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Example Models
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/quantized_mnist/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quantized MNIST
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/sota_examples/gpt_oss/getting_weights/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GPT-OSS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/sota_examples/maxtext/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MaxText
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/sota_examples/maxdiffusion/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MaxDiffusion
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_4_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_4_6" id="__nav_4_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DINOv3
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_4_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    DINOv3
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/sota_examples/dinov3/getting_weights/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Weights Workflow
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/sota_examples/dinov3/compare_meta_vs_jax2onnx/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Comparison with Meta
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/sota_examples/dinov3/nnx_exports/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Flax NNX Exports
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developer_guide/architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developer_guide/plugin_system/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plugin System
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_5_3" id="__nav_5_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Advanced Topics
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Advanced Topics
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developer_guide/advanced_topics/onnx_ir_builder/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ONNX IR Builder
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developer_guide/advanced_topics/expect_graph_reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Expected Graph Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developer_guide/advanced_topics/subgraph_input_handling/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Subgraph Inputs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developer_guide/advanced_topics/complex_numbers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Complex Numbers
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developer_guide/advanced_topics/ir_optimizer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IR Optimizer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developer_guide/advanced_topics/onnx_ir_typing_how_to/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ONNX IR Typing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_5_4" id="__nav_5_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Maintainer Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Maintainer Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developer_guide/maintainer/coverage_generation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Coverage Generation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developer_guide/maintainer/normalization_accuracy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Normalization Accuracy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developer_guide/maintainer/sota_example_maintenance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SotA Example Maintenance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developer_guide/maintainer/artifact_publishing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Artifact Publishing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    About
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    About
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../roadmap/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Roadmap
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../past_versions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Past Versions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../acknowledgements/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Acknowledgements
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../license/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    License
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#versions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Versions
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Versions">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#jax-0122-does-not-work-with-flax-01212" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        JAX 0.12.2 does not work with Flax 0.12.12
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#exports-without-flax-equinox-or-dm-pix" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Exports without Flax, Equinox or dm-pix
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#why-jax2onnx-requires-onnx-ir-120" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why jax2onnx requires ONNX IR 1.2.0
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#supported-opsets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported opsets
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#ir-version-of-exported-models" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        IR version of exported models
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#onnx-runtime-kernel-gaps" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        ONNX Runtime kernel gaps
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="ONNX Runtime kernel gaps">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#gaps-that-affect-your-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Gaps that affect your model
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#gaps-that-the-export-avoids" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Gaps that the export avoids
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#check-a-kernel" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Check a kernel
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-float16-initializer-optimizer-before-onnx-runtime-130" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The float16 initializer optimizer before ONNX Runtime 1.30
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#names-shared-between-a-body-and-its-enclosing-graph" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Names shared between a body and its enclosing graph
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#bfloat16-and-the-onnx-operator-schemas" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        bfloat16 and the ONNX operator schemas
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="dependencies">Dependencies<a class="headerlink" href="#dependencies" title="Permanent link">&para;</a></h1>
+<p>This page lists the supported versions, the gaps in ONNX Runtime that affect
+exported models, and the opsets from which ONNX operators accept <code>bfloat16</code>.</p>
+<h2 id="versions">Versions<a class="headerlink" href="#versions" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Library</th>
+<th>Minimum</th>
+<th>Tested</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Python</td>
+<td>3.11</td>
+<td>3.11 to 3.14</td>
+</tr>
+<tr>
+<td><a href="https://github.com/jax-ml/jax">JAX</a></td>
+<td>0.8.1</td>
+<td>0.10.2 with Python 3.11 and 3.12, 0.12.1 with Python 3.13 and 3.14</td>
+</tr>
+<tr>
+<td><a href="https://github.com/google/flax">Flax</a></td>
+<td>0.12.1</td>
+<td>0.12.8 with Python 3.11 and 3.12, 0.12.12 with Python 3.13 and 3.14</td>
+</tr>
+<tr>
+<td><a href="https://github.com/patrick-kidger/equinox">Equinox</a></td>
+<td>0.13.1</td>
+<td>0.13.8</td>
+</tr>
+<tr>
+<td><a href="https://github.com/onnx/onnx">ONNX</a></td>
+<td>1.20.1</td>
+<td>1.24.0</td>
+</tr>
+<tr>
+<td><a href="https://github.com/onnx/ir-py">ONNX IR</a></td>
+<td>1.2.0</td>
+<td>1.2.0</td>
+</tr>
+<tr>
+<td><a href="https://github.com/microsoft/onnxruntime">ONNX Runtime</a></td>
+<td>1.24.1</td>
+<td>1.32.0</td>
+</tr>
+<tr>
+<td><a href="https://www.npmjs.com/package/onnxruntime-web">ONNX Runtime Web</a></td>
+<td></td>
+<td>1.31.1</td>
+</tr>
+</tbody>
+</table>
+<p>The minimum versions and all other requirements are in
+<a href="https://github.com/enpasos/jax2onnx/blob/main/pyproject.toml"><code>pyproject.toml</code></a>,
+the tested versions in <code>poetry.lock</code> and <code>package-lock.json</code>. The complete test
+suite runs with the tested versions, a selection of tests also with the minimum
+versions.</p>
+<h3 id="jax-0122-does-not-work-with-flax-01212">JAX 0.12.2 does not work with Flax 0.12.12<a class="headerlink" href="#jax-0122-does-not-work-with-flax-01212" title="Permanent link">&para;</a></h3>
+<p>JAX 0.12.2 removed an internal name that Flax still imports, up to version
+0.12.12. With both versions, <code>from flax import nnx</code> raises an <code>ImportError</code>. In
+jax2onnx 0.21.0, every export then fails with
+<code>module 'flax' has no attribute 'nnx'</code>, also for models without Flax.</p>
+<p>From version 0.22.0, jax2onnx therefore requires a JAX version before 0.12.2. With an
+older jax2onnx, or if JAX was upgraded separately, this restores a working
+environment:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>pip<span class="w"> </span>install<span class="w"> </span>--upgrade<span class="w"> </span><span class="s2">"jax2onnx"</span><span class="w"> </span><span class="s2">"jax&lt;0.12.2"</span>
+</span></code></pre></div>
+<p>Flax has <a href="https://github.com/google/flax/commit/b3243f77a">fixed the import</a>, but
+has not released the fix as of 2026-12-26.</p>
+<h3 id="exports-without-flax-equinox-or-dm-pix">Exports without Flax, Equinox or dm-pix<a class="headerlink" href="#exports-without-flax-equinox-or-dm-pix" title="Permanent link">&para;</a></h3>
+<p><code>pip install jax2onnx</code> installs these libraries. From version 0.22.0, an export needs
+only those that the model uses. If a library is installed but cannot be imported, a
+warning names the reason, and models that do not use it can still be exported.</p>
+<h3 id="why-jax2onnx-requires-onnx-ir-120">Why jax2onnx requires ONNX IR 1.2.0<a class="headerlink" href="#why-jax2onnx-requires-onnx-ir-120" title="Permanent link">&para;</a></h3>
+<p>Version 1.2.0 corrects three errors that affect exported models:</p>
+<ul>
+<li>Nodes whose attributes differ only in the sign of zero were
+  <a href="https://github.com/onnx/ir-py/pull/531">treated as equal</a> and merged.</li>
+<li>Independent <code>Dropout</code> nodes were
+  <a href="https://github.com/onnx/ir-py/pull/533">merged</a>.</li>
+<li>Metadata of tensors was
+  <a href="https://github.com/onnx/ir-py/pull/503">lost</a> when they were saved as external
+  data. This affects <code>return_mode="file"</code> and
+  <a href="../../user_guide/state_inputs/#saving-an-ir-model">saved IR models</a>.</li>
+</ul>
+<h3 id="supported-opsets">Supported opsets<a class="headerlink" href="#supported-opsets" title="Permanent link">&para;</a></h3>
+<p>The default opset is 23. The runtime must support the opset of the file: ONNX
+Runtime 1.24.1 loads models up to opset 25, version 1.32.0 up to opset 28.</p>
+<p>ONNX 1.24.0 also defines opset 29. jax2onnx does not use its new operators, and
+ONNX Runtime 1.32.0 does not load such models.</p>
+<h3 id="ir-version-of-exported-models">IR version of exported models<a class="headerlink" href="#ir-version-of-exported-models" title="Permanent link">&para;</a></h3>
+<p>Exported models declare IR version 10, which every supported ONNX Runtime loads.
+ONNX added some dtypes later: <code>FLOAT4E2M1</code> with IR version 11, <code>FLOAT8E8M0</code> with
+12, <code>INT2</code> and <code>UINT2</code> with 13. A model that uses one of them declares this
+version, because the checker of ONNX 1.24.0 rejects it otherwise. ONNX Runtime
+1.24.1 loads IR version 13.</p>
+<h2 id="onnx-runtime-kernel-gaps">ONNX Runtime kernel gaps<a class="headerlink" href="#onnx-runtime-kernel-gaps" title="Permanent link">&para;</a></h2>
+<p>A kernel is the implementation of an operator for one dtype. ONNX Runtime does not
+have a kernel for every dtype that ONNX allows, and some of its optimizations
+change results. This section lists the known cases.</p>
+<p>Unless noted otherwise, they refer to the CPU. The versions are those that were
+checked, not the first or last version with the gap.</p>
+<h3 id="gaps-that-affect-your-model">Gaps that affect your model<a class="headerlink" href="#gaps-that-affect-your-model" title="Permanent link">&para;</a></h3>
+<p>The export cannot avoid these gaps. If a kernel is missing, the file is valid, but
+loading it fails with <code>NOT_IMPLEMENTED</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Gap</th>
+<th>ONNX Runtime</th>
+<th>Affected</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No <code>bfloat16</code> arithmetic, for example <code>Add</code>, <code>Mul</code>, <code>MatMul</code>, <code>Conv</code> or <code>Softmax</code></td>
+<td>Missing in 1.32.0</td>
+<td>Most <code>bfloat16</code> models</td>
+<td>Use <code>float32</code></td>
+</tr>
+<tr>
+<td>No kernels for the random operators of opset 22: <code>RandomUniform</code>, <code>RandomUniformLike</code>, <code>RandomNormal</code>, <code>RandomNormalLike</code>, <code>Bernoulli</code> and <code>Multinomial</code></td>
+<td>Missing in 1.31.1 and 1.32.0</td>
+<td><code>jax.random</code> with the default <code>prng_mode</code></td>
+<td>Use <code>opset=21</code> or <a href="../../user_guide/known_limitations/#random-numbers"><code>prng_mode="threefry"</code></a></td>
+</tr>
+<tr>
+<td>No <code>uint64</code> kernel for <code>TopK</code>, <code>ReduceMax</code>, <code>ReduceMin</code>, <code>ArgMax</code> and <code>ArgMin</code></td>
+<td>Missing in 1.24.1 and 1.32.0</td>
+<td><code>jnp.sort</code>, <code>max</code>, <code>min</code>, <code>argmax</code> and <code>argmin</code> of <code>uint64</code></td>
+<td>Use <code>int64</code></td>
+</tr>
+<tr>
+<td><code>TopK</code> ends the process if a batch axis has the size 0</td>
+<td>Fails in 1.24.1 to 1.30.0, works from 1.31.0</td>
+<td><code>jnp.sort</code>, <code>lax.top_k</code>, <code>jnp.linalg.svd</code> and <code>eigh</code> of an empty batch</td>
+<td>Use a newer version</td>
+</tr>
+<tr>
+<td><code>Einsum</code> with an empty array ends the process, and <code>MatMul</code> can report an error</td>
+<td>Fails in 1.24.1, works in 1.32.0</td>
+<td>Matrix products with a variable size that is 0 at run time</td>
+<td>Use a newer version</td>
+</tr>
+<tr>
+<td><code>ReduceMin</code> and <code>ReduceMax</code> of integers return 0 for an empty axis</td>
+<td>Wrong in 1.24.1, correct in 1.32.0</td>
+<td><code>lax.reduce_min</code> and <code>lax.reduce_max</code> of integers</td>
+<td>Use a newer version</td>
+</tr>
+<tr>
+<td><code>Erf</code> of NaN is 1 in <code>float32</code></td>
+<td>Wrong in 1.24.1, correct in 1.32.0</td>
+<td><code>jax.scipy.special.erf</code> and <code>ndtr</code></td>
+<td>Use a newer version</td>
+</tr>
+<tr>
+<td>No kernel for <code>TensorScatter</code></td>
+<td>Missing in 1.24.1, present from 1.25.1</td>
+<td><code>lax.dynamic_update_slice</code> along one axis, from opset 24</td>
+<td>Use opset 23 or a newer version</td>
+</tr>
+<tr>
+<td><code>MaxPool</code> can return the lowest finite number instead of <code>-inf</code> if a window contains only <code>-inf</code> or padding</td>
+<td>1.24.1, 1.32.0</td>
+<td><code>lax.reduce_window</code> with a maximum or minimum, pooling layers</td>
+<td>Keep the values finite</td>
+</tr>
+<tr>
+<td>A <code>float16</code> graph input with a default value crashes the process</td>
+<td>Crashes in 1.24.1 and 1.29.0, works from 1.30.0</td>
+<td><code>float16</code> weights with <code>state=</code></td>
+<td><a href="../../user_guide/known_limitations/#float16-state-inputs">Four ways to avoid it</a></td>
+</tr>
+<tr>
+<td><code>MaxPool</code> after an <code>int8</code> activation does not load from opset 21</td>
+<td>Fails in 1.27.0 to 1.32.0, works in 1.24.1 to 1.26.0</td>
+<td>Quantized models</td>
+<td><a href="../../user_guide/quantization_qdq/#if-the-model-does-not-load">Use opset 20 or a session entry</a></td>
+</tr>
+<tr>
+<td>Sums of <code>uint8</code> × <code>int8</code> products are cut off at 16 bits on x86 CPUs without VNNI</td>
+<td>1.28.0 and 1.32.0 with graph optimizations</td>
+<td><code>int8</code> weights of quantized models</td>
+<td><a href="../../user_guide/quantization_qdq/#x86-cpus-without-vnni">Use a session entry</a></td>
+</tr>
+<tr>
+<td><code>MatMulNBits</code> also quantizes the activations</td>
+<td>1.28.0 and 1.32.0 with graph optimizations</td>
+<td>4-bit weights</td>
+<td><a href="../../user_guide/quantization_qdq/#fixed-four-bit-kernels">Use a session entry</a></td>
+</tr>
+<tr>
+<td>A quantized <code>MatMul</code> remains in <code>float32</code> if <code>Clip</code> or <code>Relu</code> reads its result</td>
+<td>1.28.0 and 1.32.0</td>
+<td>Quantized products such as <code>jnp.log(jnp.clip(p, min=eps) + c)</code></td>
+<td>Write <code>jnp.maximum(p, eps)</code> instead of <code>jnp.clip</code></td>
+</tr>
+<tr>
+<td>No <code>DequantizeLinear</code> kernel for <code>FLOAT4E2M1</code> values and <code>FLOAT8E8M0</code> scales</td>
+<td>Missing in 1.24.1, 1.28.0 and 1.32.0</td>
+<td>Weights in microscaling formats</td>
+<td>Use another format</td>
+</tr>
+</tbody>
+</table>
+<h3 id="gaps-that-the-export-avoids">Gaps that the export avoids<a class="headerlink" href="#gaps-that-the-export-avoids" title="Permanent link">&para;</a></h3>
+<p>This part is for contributors. The exported file must run with every supported
+version of ONNX Runtime, whatever version is installed on the export machine.
+Remove a workaround only when the minimum version contains the fix. Check the
+tables again when the minimum or the tested version changes.</p>
+<p><strong>Functions and dtypes</strong></p>
+<table>
+<thead>
+<tr>
+<th>Gap</th>
+<th>ONNX Runtime</th>
+<th>Affected</th>
+<th>Export</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No <code>bfloat16</code> kernel for <code>Log</code> on the CPU and CUDA, and for <code>Exp</code> on the CPU</td>
+<td>1.24.1, 1.31.0, 1.32.0; CUDA 1.31.0</td>
+<td><code>log1p</code>, <code>expm1</code>, <code>sinh</code>, <code>log1mexp</code> and <code>log_sigmoid</code> in <code>bfloat16</code></td>
+<td>Computes in <code>float32</code> and rounds the result. This is also more accurate, so a new kernel alone is no reason to change it.</td>
+</tr>
+<tr>
+<td>No <code>float64</code> and <code>bfloat16</code> kernel for <code>Sinh</code> on the CPU, no <code>Sinh</code> kernel on CUDA</td>
+<td>1.24.1, 1.31.0, 1.32.0; CUDA 1.31.0</td>
+<td><code>jnp.sinh</code>, <code>lax.sinh</code></td>
+<td>Uses <code>expm1</code>. Only <code>lax.sinh</code> in <code>float32</code> exports <code>Sinh</code>.</td>
+</tr>
+<tr>
+<td>No <code>float64</code> kernel for <code>Cos</code></td>
+<td>Missing in 1.24.1 to 1.28.0, present from 1.29.0</td>
+<td><code>jnp.cos</code> and <code>lax.cos</code> in <code>float64</code></td>
+<td>Uses <code>1 - 2 * Sin(x / 2)**2</code></td>
+</tr>
+<tr>
+<td>No <code>float64</code> kernel for <code>Acos</code>, <code>Acosh</code>, <code>Asin</code>, <code>Asinh</code>, <code>Atan</code>, <code>Atanh</code>, <code>Cosh</code>, <code>Erf</code> and <code>Tan</code></td>
+<td>1.24.1, 1.32.0</td>
+<td>These functions in <code>float64</code>, and others that use them, such as <code>atan2</code>, the exact <code>gelu</code> and <code>jax.random.normal</code></td>
+<td>Uses formulas from <code>plugins/jax/lax/_formulas.py</code>, which agree with JAX to a few ulp</td>
+</tr>
+<tr>
+<td>No <code>float64</code> kernel for <code>Elu</code>, <code>Gelu</code>, <code>HardSigmoid</code>, <code>HardSwish</code>, <code>LeakyRelu</code>, <code>Mish</code>, <code>PRelu</code>, <code>Selu</code>, <code>Softplus</code>, <code>Softsign</code>, <code>Det</code> and <code>MeanVarianceNormalization</code></td>
+<td>1.24.1, 1.32.0</td>
+<td>These functions in <code>float64</code></td>
+<td>Uses the operations of JAX's own definition</td>
+</tr>
+<tr>
+<td>No kernel for <code>Swish</code>. It is replaced by its definition, but only in opset 24.</td>
+<td>1.24.1, 1.32.0</td>
+<td><code>jax.nn.silu</code></td>
+<td>Uses <code>Swish</code> in opset 24, otherwise <code>Sigmoid</code> and <code>Mul</code></td>
+</tr>
+<tr>
+<td><code>HannWindow</code>, <code>HammingWindow</code> and <code>BlackmanWindow</code> are wrong for the lengths 0 and 1, and have errors near 1e-8 in <code>float64</code></td>
+<td>1.24.1, 1.32.0</td>
+<td><code>jnp.hanning</code>, <code>hamming</code> and <code>blackman</code></td>
+<td>Stores the numbers that JAX computes</td>
+</tr>
+<tr>
+<td>The inverse <code>DFT</code> in <code>float64</code> has errors near 1e-8 unless the length is a power of two</td>
+<td>1.24.1, 1.32.0</td>
+<td><code>jnp.fft.ifft</code> and related functions in <code>complex128</code></td>
+<td>Uses the forward <code>DFT</code> of the conjugate</td>
+</tr>
+<tr>
+<td><code>ReduceLogSumExp</code> can return <code>-inf</code> if the first number is <code>-inf</code></td>
+<td>1.24.1, 1.32.0</td>
+<td><code>jax.nn.logsumexp</code>, <code>logmeanexp</code></td>
+<td>Subtracts the largest number first, like JAX</td>
+</tr>
+<tr>
+<td><code>Where</code> returns <code>+0.0</code> when it selects <code>-0.0</code></td>
+<td>1.24.1, 1.31.0, 1.32.0</td>
+<td><code>log1p</code>, <code>expm1</code>, <code>sinh</code>, sorting, <code>lax.bitcast_convert_type</code> below opset 26</td>
+<td>Restores the sign with a final multiplication. Sorting gathers the original values. <code>expm1(-0.0)</code> remains <code>+0.0</code>.</td>
+</tr>
+<tr>
+<td>Casts that ONNX Runtime inserts can remove the rounding between two <code>float16</code> operations</td>
+<td>1.24.1, 1.31.0, 1.31.1</td>
+<td><code>Add</code>, <code>Sub</code>, <code>Mul</code> and <code>lax.rsqrt</code> in <code>float16</code></td>
+<td>Computes in <code>float32</code> and casts each result to <code>float16</code></td>
+</tr>
+<tr>
+<td><code>LeakyRelu</code> nodes with the slopes <code>+0.0</code> and <code>-0.0</code> are merged</td>
+<td>1.24.1 and 1.32.0 with graph optimizations</td>
+<td><code>jax.nn.leaky_relu</code> with a slope of zero</td>
+<td>Multiplies by 0 or ±1 instead</td>
+</tr>
+<tr>
+<td><code>CastLike</code> from a <code>float16</code> constant to <code>float32</code> aborts the process</td>
+<td>Aborts in 1.24.1 and 1.27.0 to 1.29.0, works from 1.30.0</td>
+<td><code>float16</code> weights of layers that compute in <code>float32</code></td>
+<td>Always uses <code>Cast</code>; see <a href="#the-float16-initializer-optimizer-before-onnx-runtime-130">below</a></td>
+</tr>
+<tr>
+<td>No <code>bfloat16</code> kernel for <code>Clip</code> and <code>Where</code></td>
+<td>1.31.0, 1.32.0</td>
+<td>Conversion from <code>bfloat16</code> to <code>int8</code> or <code>uint8</code></td>
+<td>Converts to <code>float32</code> first</td>
+</tr>
+<tr>
+<td>No kernel for <code>Where</code> with boolean values</td>
+<td>1.24.1, 1.31.0, 1.32.0</td>
+<td><code>lax.select_n</code>, and nested <code>lax.cond</code> under <code>jax.vmap</code></td>
+<td>Selects between <code>int32</code> values and casts back</td>
+</tr>
+<tr>
+<td>Many operators lack kernels for some integer types or for booleans, for example <code>Where</code>, <code>Max</code>, <code>Clip</code>, <code>Pad</code>, <code>CumSum</code>, <code>TopK</code> and the comparisons</td>
+<td>1.24.1, 1.32.0</td>
+<td>Functions of small, unsigned and boolean arrays</td>
+<td>Runs the operator in a wider type and casts back. <code>converter/runtime_types.py</code> lists the types.</td>
+</tr>
+<tr>
+<td><code>EyeLike</code> supports only <code>FLOAT</code>, <code>DOUBLE</code>, <code>INT32</code>, <code>INT64</code> and <code>UINT64</code></td>
+<td>1.24.1, 1.32.0</td>
+<td><code>jnp.eye</code></td>
+<td>Uses <code>int32</code> and a cast</td>
+</tr>
+<tr>
+<td>No <code>uint16</code> kernel for <code>BitShift</code></td>
+<td>Missing in 1.24.1 and 1.31.0, present in 1.32.0</td>
+<td>Shifts of 16-bit integers, <code>float16</code> samples with Threefry</td>
+<td>Shifts in <code>uint32</code></td>
+</tr>
+<tr>
+<td><code>BitShift</code> uses only the lowest bits of the shift amount</td>
+<td>Wrong in 1.24.1 to 1.26.0, correct from 1.27.0</td>
+<td>Shifts by a negative amount, or by at least the bit width</td>
+<td>Sets the result to zero for such amounts</td>
+</tr>
+<tr>
+<td>Integer <code>Div</code> by zero reports an error, and the smallest integer divided by -1 can end the process</td>
+<td>1.32.0</td>
+<td><code>lax.div</code>, <code>lax.rem</code>, <code>jnp.floor_divide</code>, <code>remainder</code>, <code>divmod</code> and <code>fmod</code> of integers</td>
+<td>Divides by 1 instead and writes the result of JAX</td>
+</tr>
+<tr>
+<td><code>Max</code>, <code>Min</code>, <code>Clip</code>, <code>ReduceMax</code> and <code>ReduceMin</code> order <code>int64</code> numbers wrongly if they differ only in the lower 32 bits</td>
+<td>Wrong in 1.24.1 to 1.31.1, correct in 1.32.0</td>
+<td><code>jnp.maximum</code>, <code>minimum</code>, <code>clip</code>, <code>max</code> and <code>min</code> of <code>int64</code></td>
+<td><code>converter/int64_extrema.py</code> compares with <code>Less</code>, <code>Greater</code>, <code>ArgMax</code> and <code>ArgMin</code></td>
+</tr>
+<tr>
+<td>Integer <code>ReduceProd</code> stops at the largest value and rounds products above 2**53</td>
+<td>Wrong in 1.32.0, correct in 1.24.1</td>
+<td><code>jnp.prod</code>, <code>lax.reduce_prod</code></td>
+<td>Multiplies pairs, or uses a <code>Loop</code> for a variable size</td>
+</tr>
+<tr>
+<td><code>(1 / y) * z</code> becomes <code>z / y</code>, also for integers</td>
+<td>Wrong in 1.24.1 and 1.32.0 with graph optimizations</td>
+<td><code>1 % y</code>, <code>jnp.fmod(1, y)</code>, <code>(1 // y) * z</code></td>
+<td><code>converter/unsupported_fusions.py</code> separates both operators</td>
+</tr>
+<tr>
+<td>Integer <code>ReduceSum</code> can stop at the largest value instead of wrapping around</td>
+<td>1.24.1, 1.31.0, 1.31.1</td>
+<td>Integer sums</td>
+<td>Uses the last value of <code>CumSum</code></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Matrix products, convolutions and resizing</strong></p>
+<table>
+<thead>
+<tr>
+<th>Gap</th>
+<th>ONNX Runtime</th>
+<th>Affected</th>
+<th>Export</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No kernel for <code>Gemm</code> in <code>int32</code>, <code>int64</code> and <code>uint32</code>, and for <code>Einsum</code> in <code>uint32</code></td>
+<td>1.24.1, 1.32.0</td>
+<td>Integer matrix products</td>
+<td>Uses <code>MatMul</code> and <code>Transpose</code></td>
+</tr>
+<tr>
+<td><code>MatMulInteger</code> returns arbitrary values if it sums over an empty axis</td>
+<td>1.31.0</td>
+<td><code>int8</code> and <code>uint8</code> products with an <code>int32</code> result</td>
+<td>Returns zeros. If the size is variable, both operands get an additional zero.</td>
+</tr>
+<tr>
+<td>A <code>float64</code> <code>MatMul</code> with a transposed operand becomes <code>FusedMatMul</code>, which has no <code>float64</code> kernel</td>
+<td>Fails in 1.24.1 and 1.25.1, works from 1.26.0</td>
+<td><code>float64</code> matrix products, for example in attention</td>
+<td><code>converter/unsupported_fusions.py</code> uses <code>Einsum</code></td>
+</tr>
+<tr>
+<td>A <code>float64</code> <code>x * Sigmoid(x)</code> becomes <code>QuickGelu</code>, which has no <code>float64</code> kernel</td>
+<td>Fails in 1.24.1 to 1.30.0, works from 1.31.0</td>
+<td><code>jax.nn.silu</code> in <code>float64</code></td>
+<td>The same module uses <code>1 / (1 + exp(-x))</code></td>
+</tr>
+<tr>
+<td>A <code>float16</code> <code>MatMul</code> of a constant and a <code>Transpose</code> that moves the first axis ends the process</td>
+<td>1.24.1, 1.32.0</td>
+<td><code>jnp.swapaxes(x, 0, 1) @ w</code> in <code>float16</code></td>
+<td>The same module uses <code>Einsum</code></td>
+</tr>
+<tr>
+<td>A <code>MatMul</code> with a vector ignores the transposition of the matrix, or fails if the matrix is dequantized</td>
+<td>1.24.1, 1.32.0</td>
+<td><code>a.T @ v</code></td>
+<td>The same module uses <code>Einsum</code></td>
+</tr>
+<tr>
+<td><code>Sum</code> of a <code>Gemm</code> can stop the session with an error in <code>GemmSumFusion</code></td>
+<td>1.32.0</td>
+<td>Gradients of loops with matrix products</td>
+<td>Uses <code>Add</code></td>
+</tr>
+<tr>
+<td>No <code>GlobalLpPool</code> kernel, and no <code>float64</code> <code>GlobalMaxPool</code> kernel, from opset 22</td>
+<td>1.24.1, 1.32.0</td>
+<td><code>jnp.linalg.norm</code>, <code>max_pool</code> over a whole image</td>
+<td>Uses <code>ReduceL1</code>, <code>ReduceL2</code> and <code>MaxPool</code></td>
+</tr>
+<tr>
+<td><code>MatMulInteger</code> cuts off sums of <code>uint8</code> × <code>int8</code> products on some x86 CPUs</td>
+<td>1.31.0</td>
+<td>The same products</td>
+<td>Converts the right operand to <code>uint8</code> with a zero point of 128</td>
+</tr>
+<tr>
+<td>No <code>float64</code> kernel for <code>Conv</code>, <code>ConvTranspose</code>, <code>AveragePool</code> and <code>LpPool</code>, and no such operators for integers</td>
+<td>1.24.1, 1.31.0, 1.32.0</td>
+<td>Convolutions, average pools and window sums of <code>float64</code>, <code>complex128</code> and integers</td>
+<td><code>plugins/jax/lax/_windows.py</code> gathers the windows and uses <code>Einsum</code></td>
+</tr>
+<tr>
+<td>Pools with <code>auto_pad</code> read shifted windows if the window is smaller than the stride. <code>Conv</code> and pools reject <code>auto_pad</code> for dilated windows.</td>
+<td>1.24.1, 1.32.0</td>
+<td>Layers with <code>padding="SAME"</code></td>
+<td><code>plugins/_paddings.py</code> writes the padding as numbers, or adds a <code>Pad</code> node</td>
+</tr>
+<tr>
+<td><code>AveragePool</code> divides by too few elements if an axis has more padding at the end</td>
+<td>Wrong in 1.24.1 from opset 19, correct from 1.25.0</td>
+<td><code>avg_pool</code> of Flax with <code>padding="SAME"</code>, average pools of Equinox</td>
+<td><code>plugins/_pooling.py</code> adds the zeros with a <code>Pad</code> node</td>
+</tr>
+<tr>
+<td>A <code>Pad</code> is merged into the <code>AveragePool</code> behind it. The model then does not load if the padding is as large as the window.</td>
+<td>Fails in 1.24.1 below opset 21 and in 1.25.0 to 1.30.0, works in 1.32.0</td>
+<td>The same layers, and <code>jnp.pad</code> before a pool</td>
+<td><code>converter/unsupported_fusions.py</code> adds <code>auto_pad="VALID"</code>, which prevents this</td>
+</tr>
+<tr>
+<td>Cubic and linear <code>Resize</code> support only some layouts, and linear <code>Resize</code> rejects <code>exclude_outside</code> without antialiasing</td>
+<td>1.28.0, 1.32.0</td>
+<td><code>jax.image.resize</code></td>
+<td>Moves up to two resized axes to the end, as <code>(1, C, H, W)</code>. For more axes, uses one <code>MatMul</code> per axis.</td>
+</tr>
+<tr>
+<td>The optimizer moves a <code>Transpose</code> across <code>Resize</code> and creates an unsupported layout</td>
+<td>1.24.1, 1.32.0</td>
+<td>Cubic <code>jax.image.resize</code></td>
+<td>Puts a <code>Reshape</code> between both operators</td>
+</tr>
+<tr>
+<td>No <code>float64</code> kernel for <code>Resize</code></td>
+<td>1.32.0</td>
+<td><code>jax.image.resize</code> in <code>float64</code>, except <code>nearest</code></td>
+<td>Uses one <code>MatMul</code> per axis</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Loops, branches, functions and random numbers</strong></p>
+<table>
+<thead>
+<tr>
+<th>Gap</th>
+<th>ONNX Runtime</th>
+<th>Affected</th>
+<th>Export</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>If a branch returns a value twice, one of the outputs is not filled</td>
+<td>1.24.1, 1.32.0</td>
+<td><code>lax.cond</code> and <code>lax.switch</code></td>
+<td><code>converter/branch_outputs.py</code> returns a copy</td>
+</tr>
+<tr>
+<td>A function that returns one of its inputs does not load</td>
+<td>1.24.1, 1.32.0</td>
+<td><code>@onnx_function</code></td>
+<td>The same module returns a copy</td>
+</tr>
+<tr>
+<td>An <code>If</code> with a constant condition does not load if a branch contains a constant of 128 bytes or more</td>
+<td>Fails in 1.24.1, works in 1.32.0</td>
+<td><code>lax.cond</code>, <code>lax.switch</code></td>
+<td>Writes only the selected branch if the condition is known</td>
+</tr>
+<tr>
+<td><code>Add</code>, <code>Sub</code>, <code>Mul</code> and <code>Div</code> are removed if an operand is a constant without elements. The model then does not load, or the result has the wrong shape.</td>
+<td>Fails in 1.24.1 to 1.26.0, works from 1.27.0</td>
+<td>Arithmetic with empty arrays, for example in <code>jnp.var</code></td>
+<td><code>converter/known_shapes.py</code> writes the empty result as a constant</td>
+</tr>
+<tr>
+<td>An <code>Expand</code> with a constant shape that turns a size of 1 into 0 is removed</td>
+<td>1.24.1, 1.32.0</td>
+<td><code>jnp.broadcast_to</code>, <code>repeat</code> and <code>pad</code> with an empty result</td>
+<td><code>converter/known_shapes.py</code> leaves the shape calculated</td>
+</tr>
+<tr>
+<td>Random operators without a seed return the same numbers at the same position of two loops or branches</td>
+<td>1.24.1, 1.32.0</td>
+<td><code>prng_mode="onnx"</code></td>
+<td><code>converter/random_seeds.py</code> sets different seeds</td>
+</tr>
+<tr>
+<td>Neighboring random operators without a seed return almost the same first number</td>
+<td>1.24.1, 1.32.0</td>
+<td><code>prng_mode="onnx"</code></td>
+<td><code>plugins/jax/random/_onnx_random.py</code> draws more numbers and leaves out or mixes the first ones</td>
+</tr>
+<tr>
+<td>The optimizer removes <code>Dropout</code> nodes, also in training mode. If the array is an input of the model and the flag is calculated, the model does not load.</td>
+<td>Fails in 1.25.1 to 1.32.0, works in 1.24.1</td>
+<td>Dropout layers that are active, or with a flag that is an input of the model</td>
+<td><code>plugins/_dropout.py</code> reads the mask of the node, as <code>Where(mask, output, 0)</code>. The node then stays.</td>
+</tr>
+<tr>
+<td><code>Bernoulli</code> returns 1 with the probability of 0</td>
+<td>1.24.1, 1.32.0</td>
+<td><code>jax.random.bernoulli</code> with <code>prng_mode="onnx"</code></td>
+<td>Compares a uniform number with the probability</td>
+</tr>
+<tr>
+<td><code>ScatterND</code> with a reduction, and <code>ScatterElements</code> with <code>add</code> or <code>mul</code>, fail in <code>float16</code></td>
+<td>1.24.1, 1.32.0</td>
+<td><code>x.at[i].add(...)</code> in <code>float16</code></td>
+<td>Computes in <code>float32</code> and rounds once</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Quantized models</strong></p>
+<p>A Q/DQ pair is a <code>QuantizeLinear</code> followed by a <code>DequantizeLinear</code>. ONNX Runtime
+combines a pair and a product into an integer kernel if it recognizes the pattern.
+The names in the last column are
+<a href="../../developer_guide/advanced_topics/ir_optimizer/">optimizer passes</a>.</p>
+<table>
+<thead>
+<tr>
+<th>Gap</th>
+<th>ONNX Runtime</th>
+<th>Affected</th>
+<th>Export</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Without a zero point, results are wrong or the model does not load if <code>Transpose</code> or <code>Reshape</code> follows</td>
+<td>Weights: 1.24.1 to 1.27.0. <code>int8</code> activations up to opset 20: 1.24.1 to 1.32.0</td>
+<td>Symmetric quantization</td>
+<td>Always writes the zero point</td>
+</tr>
+<tr>
+<td>An <code>int8</code> pair followed by <code>Transpose</code>, <code>Reshape</code>, <code>Squeeze</code>, <code>Unsqueeze</code> or <code>Slice</code> does not load from opset 21 (<a href="https://github.com/microsoft/onnxruntime/issues/34457">onnxruntime#34457</a>)</td>
+<td>Fails in 1.27.0 to 1.32.0, works in 1.24.1 to 1.26.0</td>
+<td><code>int8</code> activations</td>
+<td><code>move_dequantize_below_layout_ops</code> applies the layout operator before the pair</td>
+</tr>
+<tr>
+<td>A layout operator between <code>QuantizeLinear</code> and <code>DequantizeLinear</code> prevents the integer kernel</td>
+<td>1.24.1, 1.26.0, 1.28.0, 1.32.0</td>
+<td><code>int8</code> activations</td>
+<td>The same pass keeps both operators adjacent</td>
+</tr>
+<tr>
+<td>A pair outside of a <code>Loop</code> is not combined with a product in its body</td>
+<td>1.24.1, 1.28.0, 1.32.0</td>
+<td><code>lax.map</code> and <code>lax.scan</code></td>
+<td><code>dequantize_in_loop_bodies</code> dequantizes in the body</td>
+</tr>
+<tr>
+<td><code>Gemm</code> with a kernel of unknown shape has no integer form</td>
+<td>1.28.0, 1.32.0; combined in 1.24.1</td>
+<td>Quantized linear layers in a loop</td>
+<td>The same pass adds the known shape</td>
+</tr>
+<tr>
+<td><code>Gemm</code> with a <code>float32</code> bias has no integer form, and <code>MatMul</code> with a vector bias becomes such a <code>Gemm</code></td>
+<td>1.24.1, 1.28.0, 1.32.0</td>
+<td>Quantized linear layers</td>
+<td>Adds the bias separately, with the rank of the activation</td>
+</tr>
+<tr>
+<td><code>Einsum</code> has no integer form</td>
+<td>1.32.0</td>
+<td>Quantized <code>jnp.einsum</code></td>
+<td>Uses <code>MatMul</code> if the equation is a matrix product</td>
+</tr>
+<tr>
+<td>Products are combined even if the kernel has one scale per input feature or per block. The result is wrong, or the run fails with <code>b zero point is not valid</code>.</td>
+<td>1.24.1, 1.28.0, 1.32.0</td>
+<td><code>int8</code> and <code>uint8</code> weights with such scales</td>
+<td><code>dequantize_unfusable_operands_apart</code> dequantizes in two exact steps. The product then remains in <code>float32</code>.</td>
+</tr>
+<tr>
+<td>A 4-bit kernel outside of a <code>Loop</code> is not used as <code>MatMulNBits</code> in its body, and a reference to it from the body can fail with <code>Missing required weight</code></td>
+<td>1.28.0</td>
+<td>4-bit weights in a loop</td>
+<td>Moves a kernel that is used once into the body</td>
+</tr>
+<tr>
+<td>No <code>Loop</code> kernel for <code>int4</code>, <code>uint4</code>, <code>int2</code> and <code>uint2</code> values</td>
+<td>1.24.1, 1.28.0, 1.32.0</td>
+<td>Loops that read such an array</td>
+<td><code>carry_sub_byte_loop_state_as_bytes</code> passes the values as <code>int8</code> or <code>uint8</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="check-a-kernel">Check a kernel<a class="headerlink" href="#check-a-kernel" title="Permanent link">&para;</a></h3>
+<p>Create a session for a model with a single node:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">onnx</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="kn">import</span><span class="w"> </span><span class="nn">onnxruntime</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">ort</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="n">model</span> <span class="o">=</span> <span class="n">onnx</span><span class="o">.</span><span class="n">parser</span><span class="o">.</span><span class="n">parse_model</span><span class="p">(</span>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">    </span><span class="sd">"""</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="sd">    &lt;ir_version: 10, opset_import: ["": 23]&gt;</span>
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="sd">    example (double[N] x) =&gt; (double[N] y) { y = Erf(x) }</span>
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="sd">    """</span>
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="p">)</span>
+</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="n">ort</span><span class="o">.</span><span class="n">InferenceSession</span><span class="p">(</span><span class="n">model</span><span class="o">.</span><span class="n">SerializeToString</span><span class="p">(),</span> <span class="n">providers</span><span class="o">=</span><span class="p">[</span><span class="s2">"CPUExecutionProvider"</span><span class="p">])</span>
+</span></code></pre></div>
+<p>This example raises <code>NOT_IMPLEMENTED</code>. For another provider, also set the session
+entry <code>session.disable_cpu_ep_fallback</code> to <code>"1"</code>. Otherwise, the node can run on
+the CPU without notice.</p>
+<p>The CPU model matters, too: a correct result on one CPU does not show that the
+integer kernels of
+<a href="../../user_guide/quantization_qdq/#x86-cpus-without-vnni">x86 CPUs without VNNI</a>
+are correct.</p>
+<h3 id="the-float16-initializer-optimizer-before-onnx-runtime-130">The float16 initializer optimizer before ONNX Runtime 1.30<a class="headerlink" href="#the-float16-initializer-optimizer-before-onnx-runtime-130" title="Permanent link">&para;</a></h3>
+<p>At the default optimization level, ONNX Runtime replaces a stored <code>float16</code> array
+that is cast to <code>float32</code> by a stored <code>float32</code> array. Before version 1.30, this
+step (<code>FuseFp16InitializerToFp32NodeTransformer</code>) ends the process in two cases:</p>
+<ul>
+<li><strong><code>CastLike</code> on a constant.</strong> The export therefore always uses <code>Cast</code>, which
+  ONNX Runtime evaluates before this step. A test rejects <code>CastLike</code> in the code
+  of jax2onnx.</li>
+<li><strong>A graph input with a default value</strong>, as created by <code>state=</code>. The export
+  cannot avoid this case. See
+  <a href="../../user_guide/known_limitations/#float16-state-inputs">float16 state inputs</a>
+  for solutions.</li>
+</ul>
+<p>Both cases work with the optimization level <code>ORT_ENABLE_EXTENDED</code>. The tests in
+<code>tests/extra_tests/test_float16_cpu_inference.py</code> run them in a separate process,
+because a crash does not raise a Python exception.</p>
+<h3 id="names-shared-between-a-body-and-its-enclosing-graph">Names shared between a body and its enclosing graph<a class="headerlink" href="#names-shared-between-a-body-and-its-enclosing-graph" title="Permanent link">&para;</a></h3>
+<p>Each graph numbers its unnamed values itself: <code>val_0</code>, <code>val_1</code>, and so on. The body
+of a <code>Loop</code> and the graph around it can then use the same name for different
+values. The ONNX checker accepts this if the outer value is defined after the
+loop, but ONNX Runtime 1.24.1, 1.28.0 and 1.32.0 reject the model:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>Graph must be in single static assignment (SSA) form, however 'val_669' has
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>been used as output names multiple times.
+</span></code></pre></div>
+<p>The optimizer pass <code>separate_nested_value_names</code> therefore renames every value of
+a body whose name also occurs in an enclosing graph. <code>NameFixPass</code> of ONNX IR is
+not sufficient, because it considers only the names defined before the loop.</p>
+<h2 id="bfloat16-and-the-onnx-operator-schemas">bfloat16 and the ONNX operator schemas<a class="headerlink" href="#bfloat16-and-the-onnx-operator-schemas" title="Permanent link">&para;</a></h2>
+<p>ONNX allowed <code>bfloat16</code> for one operator after another:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: right;">From opset</th>
+<th>Operators (selection)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: right;">16</td>
+<td><code>Where</code>, <code>LessOrEqual</code>, <code>GreaterOrEqual</code>, <code>LeakyRelu</code>, <code>PRelu</code>; values passed through <code>If</code>, <code>Loop</code> and <code>Scan</code></td>
+</tr>
+<tr>
+<td style="text-align: right;">20</td>
+<td><code>ConstantOfShape</code>, <code>IsInf</code></td>
+</tr>
+<tr>
+<td style="text-align: right;">22</td>
+<td><code>Conv</code>, <code>ConvTranspose</code>, <code>AveragePool</code>, <code>MaxPool</code>, <code>GlobalAveragePool</code>, <code>GlobalMaxPool</code>, <code>InstanceNormalization</code>, <code>Sin</code>, <code>Cos</code>, <code>Tan</code>, <code>Asin</code>, <code>Acos</code>, <code>Atan</code>, <code>Sinh</code>, <code>Cosh</code>, <code>Asinh</code>, <code>Acosh</code>, <code>Atanh</code>, <code>Elu</code>, <code>Selu</code>, <code>HardSigmoid</code>, <code>HardSwish</code>, <code>Mish</code>, <code>Softplus</code>, <code>Softsign</code>, <code>Round</code>, <code>EyeLike</code>, <code>RandomNormal</code>, <code>RandomUniform</code></td>
+</tr>
+<tr>
+<td style="text-align: right;">24</td>
+<td><code>TopK</code></td>
+</tr>
+<tr>
+<td style="text-align: right;">27</td>
+<td><code>Range</code></td>
+</tr>
+<tr>
+<td style="text-align: right;">28</td>
+<td><code>Einsum</code>, <code>Celu</code>, <code>Compress</code>, <code>Unique</code></td>
+</tr>
+<tr>
+<td style="text-align: right;">Not up to 29</td>
+<td><code>Shrink</code></td>
+</tr>
+</tbody>
+</table>
+<p>Below this opset, the model would be invalid. The export then does one of two
+things:</p>
+<ul>
+<li><strong>It computes the operator in <code>float32</code></strong> and casts the result back to
+  <code>bfloat16</code>. The dtypes of inputs, outputs, weights and ONNX Functions do not
+  change.</li>
+<li><strong>It raises <code>NotImplementedError</code></strong> and names the required opset if casts cannot
+  help. This applies to operators whose dtype is an attribute (<code>RandomNormal</code>,
+  <code>RandomUniform</code>, <code>EyeLike</code>, and <code>ConstantOfShape</code>), to values passed through
+  <code>If</code>, <code>Loop</code> or <code>Scan</code>, and to sequences.</li>
+</ul>
+<p>Compared with JAX, the operators computed in <code>float32</code> behave as follows:</p>
+<ul>
+<li><code>Conv</code>, <code>Einsum</code> with two operands, <code>TopK</code>, <code>MaxPool</code> and <code>Sin</code> gave the same
+  bits.</li>
+<li><code>Softplus</code>, <code>Selu</code> and <code>HardSwish</code> differed by up to 3 ulp. JAX rounds after each
+  of several steps, the export only once, so its result is the more accurate one.</li>
+<li><code>jnp.einsum</code> with three operands, and window sums with <code>lax.reduce_window</code>, can
+  differ much more if the terms nearly cancel. JAX rounds the intermediate
+  results, the export does not.</li>
+</ul>
+<p>A valid model does not have to load. On the CPU, ONNX Runtime 1.32.0 has
+<code>bfloat16</code> kernels for operators that only move data, such as <code>Cast</code>, <code>Reshape</code>,
+<code>Transpose</code>, <code>Concat</code>, <code>Gather</code> and <code>Slice</code>, but not for the usual arithmetic.</p>
+<p>For contributors: <code>jax2onnx/converter/bfloat16_legalization.py</code> contains the rules
+as a table, because the converter does not import <code>onnx</code>. A test compares it with
+the schemas of the installed ONNX. If the test fails after an upgrade, create the
+table again with <code>scripts/emit_bfloat16_operator_rules.py</code>.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.indexes", "navigation.sections", "navigation.expand", "content.code.copy"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>
