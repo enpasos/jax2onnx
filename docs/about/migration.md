@@ -1,7 +1,8 @@
 # Migrating to 1.0
 
-This page lists the changes between the versions 0.22 and 1.0 that can require a change
-in your code. The [Roadmap](roadmap.md) describes everything else.
+This page lists the changes between the versions 0.23 and 1.0 that can require a change
+in your code. If you use an older version, read the
+[changes in 0.23.0](roadmap.md#upcoming-version-0230) as well.
 
 ## Quick check
 
@@ -10,7 +11,7 @@ in your code. The [Roadmap](roadmap.md) describes everything else.
 3. Compare the results with JAX, for example with
    [`allclose`](../user_guide/validation.md).
 
-The examples on this page use this model:
+The first examples on this page use this model:
 
 ```python
 from flax import nnx
@@ -26,9 +27,10 @@ model = nnx.Sequential(
 ## Models in training mode
 
 BatchNorm layers in training mode were exported in inference mode, with a warning in the
-log. Active Dropout layers drew random numbers of their own, and attention layers left out
-their dropout. Now the model computes what JAX computes. If a Flax NNX model would lose its
-new statistics or random state, the export raises `UnfaithfulExportError`.
+log. Active Dropout layers drew random numbers of their own, and
+`nnx.dot_product_attention` left out its dropout. Now the model computes what JAX computes.
+If a Flax NNX model would lose its new statistics or random state, the export raises
+`UnfaithfulExportError`.
 
 Switch to inference mode before the export:
 
@@ -50,30 +52,31 @@ uses the ONNX random operators, as before:
 to_onnx(model, [("B", 3)], prng_mode="onnx")
 ```
 
-## Names inside the graph
+## Flags for attention layers
 
-Weights were called `const_0`, `const_1`, and so on. Now they have the names of the model,
-such as `encoder.kernel`. The names of nodes changed, too. If another program looks up
-weights by name, declare them as [state](../user_guide/state_inputs.md). These names stay
-the same.
+A [flag in `input_params`](../user_guide/faithful_inference.md#a-flag-that-selects-the-mode-at-run-time)
+becomes an input of the model if a dropout layer reads it. For the dropout of an attention
+layer, the value was fixed during the export. Now it depends on the input, too, so a model
+can have one more input:
 
-## ONNX functions
+```python
+attention = nnx.MultiHeadAttention(
+    num_heads=2, in_features=4, dropout_rate=0.1, decode=False, rngs=nnx.Rngs(0)
+)
+shape = ("B", 5, 4)
+switchable = to_onnx(attention, [shape], input_params={"deterministic": True})
+print([value.name for value in switchable.graph.input])  # ['in_0', 'deterministic']
+```
 
-- **A model can contain more functions than before.** Functions that were imported by name
-  or called through a table are now kept.
-- **A Python number that is passed by position is no longer an input of the function.** It
-  becomes a part of the function. Pass an array to keep the input.
-- **Weights that change between two calls lead to two functions.** Before, both calls used
-  the same weights.
+To keep the former inputs, fix the flag in the function:
+
+```python
+fixed = to_onnx(lambda x: attention(x, deterministic=True), [shape])
+print([value.name for value in fixed.graph.input])  # ['in_0']
+```
 
 ## Comparisons with JAX
 
-`allclose` now also compares dtypes. A check that passed before fails if, for example, the
-model returns `int32` and the function `int64`. This happens if x64 mode is on for the
-comparison, but was off for the export.
-
-## Files
-
-A call with `output_path` but without `return_mode="file"` writes no file, as before. It
-now gives a warning. The options `inputs_as_nchw`, `outputs_as_nchw` and `export_mode`
-work as before.
+`allclose` returns `False` if a dtype is different. Version 0.23 only gave a warning. An
+example is a model that returns `int32` while the function returns `int64`. This happens
+if x64 mode is on for the comparison, but was off for the export.

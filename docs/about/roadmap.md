@@ -49,11 +49,10 @@ without surprises.
 ## Version 1.0.0 (in development)
 
 Version 1.0.0 contains all changes of [version 0.23.0](#upcoming-version-0230). This
-section lists what else changes.
+section lists what else changes. [Migrating to 1.0](migration.md) shows what to change in
+your code.
 
-### Before you upgrade
-
-[Migrating to 1.0](migration.md) shows what to change in your code.
+### Faithful inference
 
 - **Training mode is no longer exported as inference.** BatchNorm and Dropout layers in
   training mode compute what they compute in JAX. If a Flax NNX model would lose a state
@@ -62,33 +61,45 @@ section lists what else changes.
   through the model.
 - **Random numbers follow the key by default.** `prng_mode` is now `"threefry"`. Use
   `prng_mode="onnx"` for the ONNX random operators, which ignore the key.
-- **Weights and nodes have new names.** They carry the names of the model, such as
-  `encoder.kernel` instead of `const_0`.
-- **ONNX functions appear where they were lost.** A model can contain more
-  [functions](#onnx-functions) than before.
-
-### Faithful inference
-
-- **An export stops if it would change the behavior of the program.**
-  `UnfaithfulExportError` names the operation, explains the difference and lists the ways
-  to proceed.
 - **Dropout masks match JAX.** With `prng_mode="onnx"`, a layer draws a mask of its own.
-  Dropout in attention layers was left out before. A
-  [flag of the model](../user_guide/faithful_inference.md#a-flag-that-selects-the-mode-at-run-time)
-  now decides about it, too.
-- **`jax.checkpoint` works with more programs:** with a loop or branch that uses a random
-  key, and under `jax.grad` with JAX versions before 0.12.
-- **Layers in a dictionary keep their order with `state=`.** If a model runs over
-  `layers.values()`, the exported model called the layers in alphabetical order and gave
-  wrong results. This happened with a `dict` and with `nnx.Dict`.
-- **Every export uses its own `prng_mode`.** If a function with `jax.jit` was exported
-  again with another mode, the new model still used the first one.
-- **Flax transformations keep their variables.** Models can use `nnx.jit`, `nnx.remat`,
-  `nnx.scan`, `nnx.vmap` and `nnx.cond` inside, and also `nnx.RNN`, `sow` and `perturb`.
+- **Flags reach the dropout of attention layers.** If such a layer reads a flag from
+  `input_params`, the flag becomes an
+  [input of the model](migration.md#flags-for-attention-layers). Before, its value was
+  fixed during the export.
+- **`nnx.dot_product_attention` applies its dropout.** The export left it out before.
+
+### Stricter checks
+
 - **Invalid models are refused.** Every node is compared with the operators of the target
   opset. The error explains what is missing.
 - **An internal error stops the export.** If a graph optimization failed, the model was
   returned half changed, with a warning in the log.
+- **`allclose` compares the dtypes.** It returns `False` if one is different. Version
+  0.23.0 only gives a warning.
+
+### Predictable upgrades
+
+- **[Compatibility](compatibility.md)** states what stays the same in all 1.x releases:
+  the Python interface, and the inputs and outputs of an exported model.
+
+## Upcoming version: 0.23.0
+
+Existing calls of `to_onnx` keep working. The inputs and outputs of an exported model keep
+their names and dtypes. Inside a model, weights and nodes have
+[new names](#readable-names), and [ONNX functions](#onnx-functions) can appear that were
+missing before.
+
+### Readable names
+
+Weights and nodes have [the names of your program](../user_guide/readable_models.md).
+They follow modules, attributes, dictionary keys, `jax.named_scope` and `checkpoint_name`:
+
+| | 0.22.0 | 0.23.0 |
+| --- | --- | --- |
+| Weight | `const_0` | `encoder.kernel` |
+| Node | `node_Gemm_0` | `encoder/Gemm_0` |
+| Call of an ONNX function | `Block_1` | `blocks.0` |
+| Input of an ONNX function | `f_in_0` | `x` |
 
 Transformations such as `jax.jit` and `nnx.remat` do not change the names.
 
@@ -104,55 +115,45 @@ happens. It computes what JAX computes at that moment.
   defines again, or that was transformed before the export, as in
   `RematBlock = nn.remat(Block)`. A decorated lambda, local function or method made every
   later export in the process fail.
-- **Exported models are released.** A model with decorated modules stayed in memory until
-  the process ended.
-- **Arguments and results can be any pytree.** Functions can return several arrays, a new
-  Flax variable or a changed Equinox module, take dictionaries, `None` and strings, and
-  have no result at all.
+- **Arguments and results can be any pytree.** Functions can take dictionaries, `None` and
+  strings, and return several arrays, a new Flax variable or a changed Equinox module.
+- **A Python number stays a number,** so a function can use it in an `if`. It is no longer
+  an input of the ONNX function, and calls with different numbers have different
+  functions. Pass an array to keep one function with an input.
 - **`input_params` keep their values in a function.** If a function received a number or a
   text from `input_params` by keyword, the model had a Boolean input instead and gave wrong
   results. A flag that Python code reads, as in `if flag:`, stopped the export. Now only a
   flag that can change when the model runs becomes an input.
-- **`jax.vmap`, `jax.grad`, `jax.jvp` and `jax.checkpoint` work.** A mapped function stays
-  a function. A derivative is part of the calling graph.
+- **`jax.grad` and `jax.jvp` work,** and a function under `jax.vmap` stays a function. A
+  derivative is part of the calling graph.
 - **State passes through functions.** `nnx.split` and `nnx.merge` work with decorated
-  modules that contain BatchNorm, Dropout or a cache. A decorated module can read
+  modules, for example with a cache. A decorated module can read
   [declared state](../user_guide/state_inputs.md) from itself.
-
-### Readable models
-
-- **[Names come from the model](../user_guide/readable_models.md).** Weights, nodes,
-  functions and their results are named after modules, attributes, dictionary keys,
-  `jax.named_scope` and `checkpoint_name`. Objects that only wrap the model add nothing. A
-  name occurs only once in each graph.
-- **Exports are repeatable.** Exporting a model twice gives the same graph.
-- **Errors name the source line** of the operation that cannot be exported.
-
-### Predictable upgrades
-
-- **[Compatibility](compatibility.md)** states what stays the same in all 1.x releases:
-  the Python interface, and the inputs and outputs of an exported model.
-
-### Comparison with JAX
-
-- **The examples in the docstrings of JAX** are exported every night. With JAX 0.12.1,
-  1,573 of 1,601 examples give the results of JAX. The others need, for example, a Python
-  callback or the Schur form of a matrix.
-- **`allclose` compares the dtypes.** It returns `False` if one is different. Version
-  0.23.0 only gives a warning.
-
-## Upcoming version: 0.23.0
-
-Existing calls of `to_onnx` keep working. The inputs and outputs of an exported model keep
-their names and dtypes.
+- **Exported models are released.** A model with decorated modules stayed in memory until
+  the process ended.
 
 ### Models with state
 
+- **Flax NNX transformations work inside a model:** `nnx.jit`, `nnx.remat`, `nnx.scan`,
+  `nnx.vmap`, `nnx.grad`, `nnx.cond`, `nnx.while_loop` and `nnx.fori_loop`, and also
+  `nnx.RNN`, `sow` and draws from the `nnx.Rngs` of a module. Before, they raised an
+  error about a different trace level.
 - **Inputs and outputs can be pytrees,** such as a dictionary or an `nnx.State`. Every
   array becomes an input or output with a name such as `state.norm.mean`. A model can
-  take its state, for example a cache, and return the new one.
+  [take its state](../user_guide/faithful_inference.md#state-that-changes), for example a
+  cache, and return the new one.
+- **A lost change is explained.** If a model changes its variables and would lose the
+  change, `to_onnx` raises `UnfaithfulExportError`. The error names the module and lists
+  the ways to proceed.
 - **Random keys can be inputs,** as in `to_onnx(sample, [jax.random.key(0)])`. In the
   model, a key consists of its two `uint32` words.
+- **`jax.checkpoint` works with more programs:** with a loop or branch that uses a random
+  key, and under `jax.grad` with JAX versions before 0.12.
+- **Layers in a dictionary keep their order with `state=`.** If a model runs over
+  `layers.values()`, the exported model called the layers in alphabetical order and gave
+  wrong results. This happened with a `dict` and with `nnx.Dict`.
+- **Every export uses its own `prng_mode`.** If a function with `jax.jit` was exported
+  again with another mode, the new model still used the first one.
 
 ### Comparison with JAX
 
@@ -171,8 +172,9 @@ their names and dtypes.
   `@onnx_function` keeps the type of a function or class.
 - **`output_path` without `return_mode="file"` gives a warning,** because no file is
   written.
-- **Errors about [declared state](../user_guide/state_inputs.md)** name the exported
-  function, no longer an internal one.
+- **Errors name the source line** of the operation that cannot be exported. Errors about
+  [declared state](../user_guide/state_inputs.md) name the exported function, no longer an
+  internal one.
 
 ### Fewer nodes
 
