@@ -44,7 +44,9 @@ import json, sys, traceback, types
 scripts = sys.modules["scripts"] = types.ModuleType("scripts")
 scripts.__path__ = [sys.argv[2]]
 page, blocks = json.load(sys.stdin)
-namespace = {"__name__": "__main__"}
+# The examples are the main program, where jax2onnx looks for their functions.
+sys.modules["__main__"] = types.ModuleType("__main__")
+namespace = vars(sys.modules["__main__"])
 answers = []
 for line, code in blocks:
     try:

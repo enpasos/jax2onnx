@@ -81,6 +81,10 @@ happens. It computes what JAX computes at that moment.
 - **A Python number stays a number,** so a function can use it in an `if`. It is no longer
   an input of the ONNX function, and calls with different numbers have different
   functions. Pass an array to keep one function with an input.
+- **`input_params` keep their values in a function.** If a function received a number or a
+  text from `input_params` by keyword, the model had a Boolean input instead and gave wrong
+  results. A flag that Python code reads, as in `if flag:`, stopped the export. Now only a
+  flag that can change when the model runs becomes an input.
 - **`jax.grad` and `jax.jvp` work,** and a function under `jax.vmap` stays a function. A
   derivative is part of the calling graph.
 - **State passes through functions.** `nnx.split` and `nnx.merge` work with decorated

@@ -435,8 +435,25 @@ def record_call(
     return call, operands, finish
 
 
-def record_with_flags(call: FunctionCall, flags: Sequence[str]) -> ClosedJaxpr:
-    """Trace a call again with the arguments ``flags`` as additional operands."""
+def record_with_flags(
+    call: FunctionCall, flags: Sequence[str]
+) -> tuple[ClosedJaxpr, Sequence[str]]:
+    """Trace a call again with the arguments ``flags`` as additional operands.
+
+    Also return the flags that are operands. Python code can need the value of a flag,
+    for example in an ``if``. Such a flag keeps the value that it has in ``call``.
+    """
+    if not flags:
+        return call.body, []
+    try:
+        return _trace_with_flags(call, flags), flags
+    except jax.errors.ConcretizationTypeError:
+        others = flags if len(flags) > 1 else []
+        free = [flag for flag in others if record_with_flags(call, [flag])[1]]
+    return record_with_flags(call, free if len(free) < len(flags) else free[:1])
+
+
+def _trace_with_flags(call: FunctionCall, flags: Sequence[str]) -> ClosedJaxpr:
     args, kwargs = call.arguments
     count = len(call.names) - len(call.taken)
     specs = [_specification(v) for v in call.body.jaxpr.invars[:count]]

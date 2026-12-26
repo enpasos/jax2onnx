@@ -27,6 +27,7 @@ from typing import (
 )
 
 import jax
+import numpy as np
 import onnx_ir as ir
 
 from jax2onnx.plugins._compile_time import (
@@ -641,11 +642,10 @@ class FunctionPlugin(PrimitivePlugin):
         registry = ctx.get_function_registry()
         if registry is None:
             raise RuntimeError("[onnx_function] Function registry missing")
-        flags = self._model_input_flags(ctx, call)
         with call.context.restored():
-            body, eqn, result_names = without_unused_state(
-                call, self._function_body(call, flags), eqn
-            )
+            body, names = self._function_body(call, self._model_input_flags(ctx, call))
+            flags = {name: ctx.ensure_external_flag(name, None) for name in names}
+            body, eqn, result_names = without_unused_state(call, body, eqn)
             # Without `unique`, each instance has a function of its own.
             key = FunctionKey(
                 call.settings,
@@ -701,37 +701,37 @@ class FunctionPlugin(PrimitivePlugin):
         return base, domain
 
     @staticmethod
-    def _model_input_flags(
-        ctx: ConverterContext, call: FunctionCall
-    ) -> dict[str, ir.Value]:
-        """Arguments of the call that the caller of ``to_onnx`` made model inputs.
+    def _model_input_flags(ctx: ConverterContext, call: FunctionCall) -> list[str]:
+        """Arguments of the call that are flags in the ``input_params`` of the export.
 
         The recorded call contains only the value of such a flag. An argument with
         another value, such as a dropout that is always active, is not the flag.
         """
         if not ctx._promote_call_input_params:
-            return {}
+            return []
         values = call.argument_values
-        return {
-            name: ctx.ensure_external_flag(name, None)
+        return [
+            name
             for name, literal in ctx._call_input_param_literals.items()
-            if name in values
+            if isinstance(literal, (bool, np.bool_))
+            and name in values
             and static_value_key(values[name]) == static_value_key(literal)
-        }
+        ]
 
     @staticmethod
     def _function_body(
-        call: FunctionCall, flags: Mapping[str, ir.Value]
-    ) -> ClosedJaxpr:
+        call: FunctionCall, flags: Sequence[str]
+    ) -> tuple[ClosedJaxpr, Sequence[str]]:
+        """The operations of a call, and the flags that are additional operands."""
         # Imported here because _physicalize imports this module.
         from jax2onnx.plugins.jax.random._physicalize import physicalize_closed_jaxpr
 
         body = call.body
         if flags:
             with _activate_full_plugin_worlds_for_body():
-                body = record_with_flags(call, list(flags))
+                body, flags = record_with_flags(call, flags)
         # Typed PRNG keys travel as their key data, as in the outer JAXPR.
-        return drop_unused_state(physicalize_closed_jaxpr(body))
+        return drop_unused_state(physicalize_closed_jaxpr(body)), flags
 
     def _build_function(
         self,
