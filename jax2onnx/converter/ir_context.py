@@ -40,11 +40,11 @@ from .index_calculations import (
     steps_of_constant,
 )
 from .lower_dimexpr import LowerDimExpr
-from .name_scopes import NameScope
+from .name_scopes import NameScope, captured_arrays
 from .source_names import SourceNames
 from .state_inputs import StateInputs
 from .typing_support import ConverterContext, SymbolicDimOrigin
-from jax2onnx._compat.jax import JaxprEqn, called_function, named_scopes
+from jax2onnx._compat.jax import Jaxpr, JaxprEqn, Var
 from jax2onnx.utils.debug import RecordedPrimitiveCallLog
 from jax.extend import core as jcore_ext
 from numpy.typing import NDArray
@@ -246,6 +246,7 @@ class IRContext:
         # The scope that this module enters itself. Only Flax Linen modules do that.
         self._own_scope: str = ""
         self._captured_values: dict[str, list[ir.Value]] = {}
+        # Paths of the arrays that the exported callable holds.
         self._captured_paths: dict[ir.Value, str] = {}
         self._named_values: set[ir.Value] = set()
         self._function_mode: bool = False
@@ -437,19 +438,33 @@ class IRContext:
     @contextmanager
     def equation_name_scope(self, eqn: JaxprEqn) -> Iterator[None]:
         """Name what a lowering creates after the place of ``eqn`` in the program."""
-        paths = [
-            path
-            for var in eqn.invars
-            if (value := self.lookup_value_for_var(var)) is not None
-            and (path := self._captured_paths.get(value)) is not None
-        ]
         previous = self._name_scope
-        scopes = (*named_scopes(eqn), *called_function(eqn))
-        self._set_name_scope(previous.enter(scopes, paths, self._own_scope))
+        self._set_name_scope(
+            previous.enter(eqn, self._array_paths(eqn), self._own_scope)
+        )
         try:
             yield
         finally:
             self._set_name_scope(previous)
+
+    def _array_paths(self, eqn: JaxprEqn) -> list[str]:
+        """Paths of the arrays of the exported callable that ``eqn`` reads."""
+        values = [self.lookup_value_for_var(var) for var in eqn.invars]
+        paths = [
+            *(self._captured_paths.get(value) for value in values if value is not None),
+            *(self._source_path(array) for array in captured_arrays(eqn)),
+        ]
+        return [path for path in paths if path is not None]
+
+    @contextmanager
+    def program_name_scope(self, jaxpr: Jaxpr) -> Iterator[None]:
+        """Find out which modules the scopes in ``jaxpr`` stand for."""
+        previous = self._name_scope
+        self._name_scope = previous.with_places(jaxpr.eqns, self._array_paths)
+        try:
+            yield
+        finally:
+            self._name_scope = previous
 
     def _set_name_scope(self, scope: NameScope) -> None:
         self._name_scope = scope
@@ -676,6 +691,16 @@ class IRContext:
             stored.append(value)
             self._captured_paths[value] = path
 
+    def locate_state(self, inputs: Sequence[Var]) -> None:
+        """Keep the paths of the arrays that are declared state among ``inputs``."""
+        if self._state_inputs is None:
+            return
+        for var, array in self._state_inputs.arrays(inputs):
+            value = self.lookup_value_for_var(var)
+            path = self._source_path(array)
+            if value is not None and path is not None:
+                self._captured_paths[value] = path
+
     def _holds(self, value: ir.Value, payload: np.ndarray) -> bool:
         array = self._constants.get(value)
         return array is not None and same_payload(array, payload)
@@ -748,6 +773,10 @@ class IRContext:
         """
         self._module_path = path or self._module_path
         self._own_scope = own_scope or ""
+
+    def path_of_copy(self, eqn: JaxprEqn) -> str | None:
+        """Path of the module that ``eqn`` calls if a transformation copied it."""
+        return self._name_scope.path_of_copy(eqn)
 
     def call_name(self, path: str | None, function: str) -> str:
         """Unique name for a call of the module or function at ``path``."""

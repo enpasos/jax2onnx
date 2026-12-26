@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import inspect
 from collections.abc import Callable, Mapping
 from typing import Any, cast
@@ -54,15 +55,6 @@ def expect_mlp_precision(
         return check(model)
 
     return _check
-
-
-class _LinenToNNXCallable:
-    def __init__(self, model: Callable[..., Any], rngs: Any) -> None:
-        self._model = model
-        self._rngs = rngs
-
-    def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        return self._model(*args, rngs=self._rngs, **kwargs)
 
 
 def _filter_kwargs_for_signature(
@@ -159,7 +151,7 @@ class _LinenToNNXRecurrentCallable:
     def __init__(
         self, model: Callable[..., Any], rngs: Any, *, carry_is_tuple: bool
     ) -> None:
-        self._model = model
+        self.__wrapped__ = model  # The names in the exported model start here.
         self._rngs = rngs
         self._carry_is_tuple = carry_is_tuple
 
@@ -171,14 +163,16 @@ class _LinenToNNXRecurrentCallable:
             inputs = args[2]
             rest = args[3:]
             return _call_with_rngs(
-                self._model, self._rngs, carry, inputs, *rest, **kwargs
+                self.__wrapped__, self._rngs, carry, inputs, *rest, **kwargs
             )
         if len(args) < 2:
             raise ValueError("Expected carry and inputs.")
         carry = args[0]
         inputs = args[1]
         rest = args[2:]
-        return _call_with_rngs(self._model, self._rngs, carry, inputs, *rest, **kwargs)
+        return _call_with_rngs(
+            self.__wrapped__, self._rngs, carry, inputs, *rest, **kwargs
+        )
 
 
 class _LinenToNNXRNNCallable:
@@ -188,7 +182,7 @@ class _LinenToNNXRNNCallable:
         rngs: Any,
         carry_init: Callable[[Any], Any],
     ) -> None:
-        self._model = model
+        self.__wrapped__ = model  # The names in the exported model start here.
         self._rngs = rngs
         self._carry_init = carry_init
 
@@ -198,7 +192,7 @@ class _LinenToNNXRNNCallable:
         else:
             initial_carry = self._carry_init(inputs)
         return _call_with_rngs(
-            self._model,
+            self.__wrapped__,
             self._rngs,
             inputs,
             initial_carry=initial_carry,
@@ -229,7 +223,7 @@ def linen_to_nnx(
         model.lazy_init(dummy_x)
         return model
     model.lazy_init(dummy_x, rngs=rngs)
-    return _LinenToNNXCallable(model, rngs)
+    return functools.partial(model, rngs=rngs)
 
 
 def linen_rnn_cell_to_nnx(

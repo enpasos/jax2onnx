@@ -492,7 +492,19 @@ def called_function(eqn: JaxprEqn) -> tuple[str, ...]:
     name = eqn.params.get("name")
     if not isinstance(name, str) or not {"jaxpr", "call_jaxpr"} & eqn.params.keys():
         return ()
-    return (f"{name}()",) if name.strip("_").isidentifier() else ()
+    # Flax Linen compiles a function ``core_fn`` for ``nn.jit``.
+    if name in ("__call__", "core_fn") or not name.strip("_").isidentifier():
+        return ()
+    return (f"{name}()",)
+
+
+def bodies(eqn: JaxprEqn) -> Iterator[tuple[Jaxpr, Sequence[Any]]]:
+    """The JAXPRs inside ``eqn``, such as the branches of ``cond``, with constants."""
+    for param in eqn.params.values():
+        for entry in param if isinstance(param, (tuple, list)) else (param,):
+            body = getattr(entry, "jaxpr", entry)
+            if isinstance(body, Jaxpr):
+                yield body, getattr(entry, "consts", ())
 
 
 def prng_impl(dtype: Any) -> Any:
@@ -580,6 +592,7 @@ __all__ = [
     "batching",
     "batching_rule",
     "bind_eqn_primitive",
+    "bodies",
     "call_hi_primitive_jaxpr",
     "called_function",
     "canonicalize_precision",

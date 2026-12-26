@@ -113,6 +113,7 @@ class FunctionCall:
     owner: object  # the module that is called, or the function itself
     path: str | None  # of the owner in the exported callable
     names: tuple[str, ...]  # one for each operand
+    arguments: int  # number of operands from the arguments, which come first
     flags: tuple[str, ...]  # the last operands, which are inputs of the model
     result_names: tuple[str, ...]
     returned: int  # number of returned arrays; new module state follows them
@@ -125,6 +126,19 @@ class FunctionCall:
         with jax.enable_x64(True):
             results: Sequence[Any] = jaxpr_as_fun(self.body)(*operands)
         return results
+
+    @property
+    def module_path(self) -> str | None:
+        """Path of the module that is called."""
+        return self.path if is_module(self.owner) else None
+
+    @property
+    def weights(self) -> dict[int, str]:
+        """Paths, inside the called module, of the operands that are its weights."""
+        if not is_module(self.owner):
+            return {}
+        end = len(self.names) - len(self.flags)
+        return dict(enumerate(self.names[self.arguments : end], self.arguments))
 
     @property
     def results(self) -> list[ShapedArray]:
@@ -350,7 +364,7 @@ class CallResult:
 
 def _trace(
     function: Callable[..., Any],
-    path: str | None,
+    place: str | None,
     arguments: tuple[tuple[Any, ...], dict[str, Any]],
     specs: Sequence[jax.ShapeDtypeStruct],
     flags: Mapping[str, bool],
@@ -378,7 +392,7 @@ def _trace(
     # double precision operand keeps its type where the call itself turns double
     # precision off.
     with (
-        inside_module(path or ""),
+        inside_module(place),
         outside_named_scopes(),
         runtime_flag_scope({}),
         jax.enable_x64(True),
@@ -464,7 +478,8 @@ def _record_call(
     specs = [_specification(value) for value in (*operands, *flags.values())]
     exported = active_source_names()
     path = (None if exported is None else exported.name(owner)) or linen_path(owner)
-    body, state, result = _trace(function, path, arguments, specs, flags, context)
+    place = path if path or is_module(owner) else ""
+    body, state, result = _trace(function, place, arguments, specs, flags, context)
     taken = [value for value in body.consts if isinstance(value, Tracer)]
     if taken:
         paths = SourceNames(partial(function, *args, **kwargs))
@@ -480,6 +495,7 @@ def _record_call(
         owner,
         path,
         tuple(unique_names((*names, *flags))),
+        count,
         tuple(flags),
         (*result.names, *state_names),
         len(result.names),
