@@ -21,7 +21,7 @@ from typing import (
 import numpy as np
 import onnx_ir as ir
 
-from jax2onnx._compat.jax import JaxprEqn
+from jax2onnx._compat.jax import Jaxpr, JaxprEqn
 
 if TYPE_CHECKING:
     from jax2onnx.utils.debug import RecordedPrimitiveCallLog
@@ -340,6 +340,10 @@ class ConverterContext(NativeLoweringContext, Protocol):
     def enter_module(self, path: str | None, own_scope: str | None) -> None: ...
 
     def call_name(self, path: str | None, function: str) -> str: ...
+
+    def path_of_copy(self, eqn: JaxprEqn) -> str | None: ...
+
+    def program_name_scope(self, jaxpr: Jaxpr) -> ContextManager[None]: ...
 
     def get_function_registry(self) -> FunctionRegistry | None: ...
 

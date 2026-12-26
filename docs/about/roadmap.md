@@ -87,6 +87,8 @@ section lists what else changes.
 - **An internal error stops the export.** If a graph optimization failed, the model was
   returned half changed, with a warning in the log.
 
+Transformations such as `jax.jit` and `nnx.remat` do not change the names.
+
 ### ONNX functions
 
 A call of an [`@onnx_function`](../user_guide/onnx_functions.md) is now recorded when it

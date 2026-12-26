@@ -56,6 +56,10 @@ too. If a Linen module calls one of its methods, the scope contains the name of 
 method, for example `encoder/attend/Gemm_0`. Private helpers, whose names begin with an
 underscore, do not appear.
 
+Transformations such as `jax.jit`, `nnx.remat` and `eqx.filter_vmap` do not change the
+names. A function under `jax.jit` that reads no weights adds its own name, for example
+`activation/Tanh_0`.
+
 ## Give your own names
 
 JAX does not record the names of variables. After `y = jnp.exp(x)`, the node is called

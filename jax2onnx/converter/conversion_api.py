@@ -58,7 +58,7 @@ from .interface_names import (
     given_output_names,
     name_interface,
 )
-from .name_scopes import model_scope, module_call_scopes
+from .name_scopes import module_call_scopes, program_scope
 from .runtime_types import use_supported_types
 from .int64_extrema import compare_int64_exactly
 from .random_seeds import seed_nested_random_operators
@@ -371,9 +371,7 @@ def _create_ir_context(
         input_specs=input_specs,
     )
     ctx._state_inputs = state
-    if source_names is not None:
-        ctx._source_names = source_names
-        ctx.enter_module(None, model_scope(source_names))
+    ctx._source_names = source_names
     for name in (*(f"in_{index}" for index in range(len(input_specs))), *frozen_params):
         ctx.builder.reserve_name(name)
     ctx._call_input_param_names = set(frozen_params.keys())
@@ -673,6 +671,7 @@ def to_onnx(
         state=state,
         source_names=source_names,
     )
+    ctx.enter_module(None, program_scope(source_names, trace.jaxpr))
     _bind_closed_jaxpr_constants(ctx, trace.jaxpr, trace.closed_jaxpr.consts)
     _bind_jaxpr_inputs(ctx, trace.jaxpr, inputs_as_nchw=trace.inputs_as_nchw)
 
