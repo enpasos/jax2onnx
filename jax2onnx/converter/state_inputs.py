@@ -123,11 +123,9 @@ class StateInputs:
         data_input_count: int,
         reserved_names: Collection[str],
         allow_unused: bool,
-        assemble: Callable[[Sequence[Any]], Sequence[Any]],
     ) -> None:
         self._entries: tuple[StateInput, ...] = tuple(entries)
         self._data_input_count = data_input_count
-        self._assemble = assemble
         self._allow_unused = allow_unused
 
         names = [entry.name for entry in self._entries]
@@ -195,7 +193,7 @@ class StateInputs:
         watch_callable(fn)
         names = active_source_names()
         with nullcontext() if names is None else names.including(fn):
-            return fn(*self._assemble(args[: self._data_input_count]), **kwargs)
+            return fn(*args[: self._data_input_count], **kwargs)
 
     def reject_captured(self, array: object) -> None:
         """Fail when state reaches a traced scope as a captured constant."""
@@ -255,7 +253,6 @@ def prepare_state_inputs(
     data_input_count: int,
     reserved_names: Collection[str],
     allow_unused: bool,
-    assemble: Callable[[Sequence[Any]], Sequence[Any]] = tuple,
 ) -> StateInputs | None:
     """Validate ``state`` and locate its arrays; ``None`` when nothing is declared."""
     if not isinstance(allow_unused, bool):
@@ -278,5 +275,4 @@ def prepare_state_inputs(
         data_input_count=data_input_count,
         reserved_names=reserved_names,
         allow_unused=allow_unused,
-        assemble=assemble,
     )

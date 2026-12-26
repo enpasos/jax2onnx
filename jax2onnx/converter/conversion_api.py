@@ -17,6 +17,7 @@ from typing import (
 )
 from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass, replace
+import inspect
 import logging
 import os
 import re
@@ -540,6 +541,8 @@ def _trace_to_jaxpr(
     outputs_as_nchw: Optional[Sequence[int]],
     input_names: Optional[Sequence[str]],
     output_names: Optional[Sequence[str]],
+    source: Callable[..., Any],
+    assemble: Callable[[Sequence[Any]], Sequence[Any]],
 ) -> _TraceResult:
     sds_list = _as_sds_list(inputs)
     native_specs = jax.eval_shape(lambda *values: values, *sds_list)
@@ -562,9 +565,12 @@ def _trace_to_jaxpr(
         )
         return result
 
-    name_in_errors(_wrapped, fn)
+    name_in_errors(_wrapped, source)
+    if fn is not source:
+        # Declared state follows the arguments of ``source``.
+        setattr(_wrapped, "__signature__", inspect.signature(fn))
     with _activate_plugin_worlds(), _explain_undecided_sizes(sds_list):
-        closed = trace_module_state(_wrapped, *sds_list)
+        closed = trace_module_state(_wrapped, *assemble(sds_list))
     if os.environ.get("J2O_PRINT_JAXPR", "0") == "1":
         try:
             print(f"JAXPR: {closed.jaxpr.pretty_print()}")
@@ -623,6 +629,7 @@ def to_onnx(
     normalization_mode: str = "auto",
     state: Optional[StateInputs] = None,
     source: Optional[Callable[..., Any]] = None,
+    assemble: Callable[[Sequence[Any]], Sequence[Any]] = tuple,
 ) -> ir.Model:
     """
     Build an ONNX-IR model in three phases:
@@ -630,10 +637,13 @@ def to_onnx(
     2) Lower to onnx_ir (plugins; function bodies allowed).
     3) Run a single IR-wide optimization pass (cross-node cleanups).
 
+    ``inputs`` has one entry for each input of the model. ``assemble`` makes the
+    arguments of ``fn`` from such a list, because an argument can be a pytree.
     Arrays are named after their place in ``source``, the callable that the
     caller exports; ``fn`` may be a wrapper around it.
     """
-    source_names = SourceNames(fn if source is None else source)
+    source = fn if source is None else source
+    source_names = SourceNames(source)
     # Function bodies are traced while lowering, so the scopes cover both.
     with (
         runtime_flag_scope(input_params or ()),
@@ -647,6 +657,8 @@ def to_onnx(
             outputs_as_nchw=outputs_as_nchw,
             input_names=input_names,
             output_names=output_names,
+            source=source,
+            assemble=assemble,
         )
         # Typed PRNG keys have no ONNX dtype; in every prng_mode they travel as
         # their uint32 key data.

@@ -142,7 +142,7 @@ class CallArguments:
         return sum(len(previous.leaves) for previous in self._arguments[:index])
 
     def assemble(self, values: Sequence[Any]) -> list[Any]:
-        """Rebuild the arguments from one value per leaf."""
+        """Rebuild the arguments from one value per leaf. Further values stay last."""
         arguments: list[Any] = []
         start = 0
         for argument in self._arguments:
@@ -154,17 +154,7 @@ class CallArguments:
                 else tree_unflatten(argument.treedef, part)
             )
             start = stop
-        return arguments
-
-    def flat_callable(self, fn: Callable[..., Any]) -> Callable[..., Any]:
-        """Return ``fn`` taking one positional argument per leaf."""
-        if not self.structured:
-            return fn
-
-        def call(*values: Any, **kwargs: Any) -> Any:
-            return fn(*self.assemble(values), **kwargs)
-
-        return call
+        return [*arguments, *values[start:]]
 
 
 def flat_values(value: Any) -> list[Any]:

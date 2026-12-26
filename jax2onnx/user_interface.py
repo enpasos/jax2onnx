@@ -639,12 +639,11 @@ def to_onnx(
     state_inputs = prepare_state_inputs(
         fn,
         state,
-        data_input_count=len(normalized_inputs),
+        data_input_count=len(arguments),
         reserved_names=reserved_state_names,
         allow_unused=allow_unused_state,
-        assemble=arguments.assemble,
     )
-    export_fn: Callable[..., Any] = arguments.flat_callable(fn)
+    export_fn: Callable[..., Any] = fn
     export_inputs: List[InputSpec] = normalized_inputs
     export_input_names = normalized_input_names
     if state_inputs is not None:
@@ -689,6 +688,7 @@ def to_onnx(
             normalization_mode=normalized_normalization_mode,
             state=state_inputs,
             source=fn,
+            assemble=arguments.assemble,
         )
         postprocess_ir_model(result)
 
@@ -887,7 +887,7 @@ def allclose(
     args, kwargs = jax_arguments(values, parameters)
     with preserve_precision_globals():
         try:
-            result = arguments.flat_callable(fn)(*args, **kwargs)
+            result = fn(*arguments.assemble(args), **kwargs)
         except Exception as exc:
             return False, f"Failed to evaluate JAX function: {exc}"
         expected = jax_outputs(result)

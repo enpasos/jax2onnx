@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from flax import nnx
 
-from jax2onnx import to_onnx
+from jax2onnx import StateInput, to_onnx
 
 
 def _absolute(image: jax.Array) -> jax.Array:
@@ -92,6 +92,32 @@ def test_a_function_with_keyword_arguments_is_named():
 
     with pytest.raises(jax.errors.TracerBoolConversionError, match="scaled at "):
         to_onnx(scaled, [("B", 3)], input_params={"scale": 2.0})
+
+
+def test_an_error_names_the_array_of_an_argument_with_several_arrays():
+    def scaled(image, weights):
+        return weights["scale"] * _absolute(image + weights["offset"])
+
+    with pytest.raises(jax.errors.TracerBoolConversionError) as error:
+        to_onnx(scaled, [("B", 3), {"offset": (3,), "scale": (3,)}])
+    assert f"scaled at {__file__}:" in str(error.value)
+    assert "arguments image and weights['offset']" in str(error.value)
+
+
+def test_an_error_about_declared_state_names_the_function():
+    class Scaled(nnx.Module):
+        def __init__(self) -> None:
+            self.scale = nnx.Param(jnp.ones(3))
+
+        def __call__(self, image: jax.Array, mask: jax.Array | None = None):
+            return _absolute(self.scale[...]) * image
+
+    model = Scaled()
+    with pytest.raises(jax.errors.TracerBoolConversionError) as error:
+        to_onnx(model, [("B", 3)], state=[StateInput(model.scale[...], "scale")])
+    assert f"__call__ at {__file__}:" in str(error.value)
+    # The state is not the optional argument of the function.
+    assert "mask" not in str(error.value)
 
 
 @pytest.mark.parametrize("opset", ["21", 21.0, None, True])
