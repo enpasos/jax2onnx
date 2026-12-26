@@ -252,7 +252,6 @@ class IRContext:
         self._function_mode: bool = False
         self._function_registry: Optional["FunctionRegistry"] = None
         self._ir_functions: list[ir.Function] = []
-        # name -> {attr_name: python_value or TensorProto}
         # Set by FunctionScope while emitting FunctionProto
         self._inside_function_scope: bool = False
         # Function plugin bookkeeping mirrors (always initialised for typed access)
