@@ -375,6 +375,9 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
   models failed to export if they use the size of such an axis. If JAX cannot trace a model
   for every size, the error now explains how to name the accepted ones. See
   [Models that accept only some sizes](../user_guide/known_limitations.md#models-that-accept-only-some-sizes).
+- **A decision by an unknown size gives a warning.** For `n = x.shape[0]`, JAX answers
+  `n % 2 == 0` with `False` and follows every `if n % 2:`, so the model contained this path
+  for all sizes, without an error. The warning names the line of your program.
 - **`jnp.arange(x.shape[0])` has the size of `x`.** With a symbolic batch size, it could not
   be added to a column of `x`.
 - **Statistics of a batch export.** `jax.lax.psum`, `pmean`, `pmax` and `pmin` work over an
