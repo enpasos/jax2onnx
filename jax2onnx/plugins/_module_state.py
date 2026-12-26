@@ -48,16 +48,22 @@ def watch_callable(function: Callable[..., Any]) -> None:
         _module_state.watch_callable(function)
 
 
-def trace_module_state(
-    function: Callable[..., Any], *specs: Any
-) -> tuple[ClosedJaxpr, Any]:
-    """Trace ``function``; return its JAXPR and the structure of its result."""
+def is_watched(value: object) -> bool:
+    """Whether ``value`` is a module that receives its new state after a call."""
+    if not is_usable("flax"):
+        return False
+    from jax2onnx.plugins.flax import _module_state
+
+    return _module_state.is_watched(value)
+
+
+def trace_module_state(function: Callable[..., Any], *specs: Any) -> ClosedJaxpr:
+    """Trace ``function``, which can change the state of modules."""
     if is_usable("flax"):
         from jax2onnx.plugins.flax import _module_state
 
         return _module_state.trace_module_state(function, *specs)
-    closed, result = jax.make_jaxpr(function, return_shape=True)(*specs)
-    return closed, result
+    return jax.make_jaxpr(function)(*specs)
 
 
 class CallState(Protocol):

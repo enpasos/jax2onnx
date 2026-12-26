@@ -96,8 +96,12 @@ class FunctionScope:
         body_graph = self.ctx.builder.graph.clone(allow_outer_scope_values=True)
         body_graph.name = self.name
         if names is not None:
+            # A function has its own names, so its body is like a model here.
             name_interface(
-                body_graph, input_names=None, output_names=names, outputs_given=False
+                ir.Model(body_graph, ir_version=10),
+                input_names=None,
+                output_names=names,
+                outputs_given=False,
             )
         body_opset = int(self.ctx.builder.opset)
         fn_domain = (self.domain or "").strip()

@@ -23,7 +23,7 @@ import inspect
 from typing import Any, Final, TypeVar
 
 import jax
-from jax.tree_util import DictKey, keystr, tree_flatten_with_path
+from jax.tree_util import DictKey, PyTreeDef, keystr, tree_flatten_with_path
 import numpy as np
 
 from jax2onnx._compat.jax import (
@@ -42,11 +42,12 @@ from jax2onnx._compat.jax import (
 )
 from jax2onnx.converter.interface_names import default_output_names
 from jax2onnx.converter.name_scopes import inside_module, linen_path
-from jax2onnx.converter.pytree_io import path_name, unique_names
+from jax2onnx.converter.pytree_io import leaves_with_paths, path_name, unique_names
 from jax2onnx.converter.source_names import SourceNames, active_source_names
 from jax2onnx.ir_utils import same_payload
 from jax2onnx.plugins._function_keys import snapshot_static_value
 from jax2onnx.plugins._module_state import (
+    is_watched,
     name_in_errors,
     trace_call_state,
     trace_module_state,
@@ -191,12 +192,24 @@ def _map_leaves(
     )
 
 
-def _insert(arguments: _Structure, values: Sequence[Any]) -> _Structure:
+@dataclass(frozen=True)
+class _NewModule:
+    """A module or variable that a call created, with places for its arrays."""
+
+    treedef: PyTreeDef
+    parts: list[Any]
+
+
+def _insert(structure: _Structure, values: Sequence[Any]) -> _Structure:
     """Put ``values`` into their places."""
-    result: _Structure = _map_leaves(
-        lambda _, leaf: values[leaf.index] if isinstance(leaf, _Operand) else leaf,
-        arguments,
-    )
+
+    def fill(_: tuple[Any, ...], leaf: Any) -> Any:
+        if isinstance(leaf, _NewModule):
+            parts = [fill((), part) for part in leaf.parts]
+            return jax.tree.unflatten(leaf.treedef, parts)
+        return values[leaf.index] if isinstance(leaf, _Operand) else leaf
+
+    result: _Structure = _map_leaves(fill, structure)
     return result
 
 
@@ -276,12 +289,26 @@ class CallResult:
 
     @classmethod
     def split(cls, result: Any) -> tuple[CallResult, list[Any]]:
-        paths = [path for path, _ in tree_flatten_with_path(result)[0]]
+        paths = [path for path, _ in leaves_with_paths(result)]
         names = dict(zip(map(keystr, paths), default_output_names(result)))
         arrays: list[Any] = []
         used: list[str] = []
 
+        def split_module(path: tuple[Any, ...], module: Any) -> Any:
+            parts = leaves_with_paths(module, is_leaf=is_watched)
+            if not any(isinstance(part, Tracer) for _, part in parts):
+                return module
+            return _NewModule(
+                jax.tree.structure(module, is_leaf=is_watched),
+                [
+                    place((*path, *rest), part) if isinstance(part, Tracer) else part
+                    for rest, part in parts
+                ],
+            )
+
         def place(path: tuple[Any, ...], leaf: Any) -> Any:
+            if is_module(leaf):
+                return split_module(path, leaf)
             if not _is_array(leaf):
                 return leaf
             arrays.append(leaf)
@@ -426,7 +453,7 @@ def record_with_flags(call: FunctionCall, flags: Sequence[str]) -> ClosedJaxpr:
             watch_callable(objects)
             return function(*values)
 
-        return trace_module_state(watched, *specs)[0]
+        return trace_module_state(watched, *specs)
 
     body, _ = _trace(
         trace,

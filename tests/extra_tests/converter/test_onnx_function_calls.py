@@ -547,6 +547,70 @@ def test_a_batch_of_models() -> None:
     assert _names(_check(program)) == ["_EquinoxLayer"]
 
 
+def test_a_function_can_create_modules_and_variables() -> None:
+    linear = nnx.Linear(2, 2, rngs=nnx.Rngs(0))
+    definition, state = nnx.split(linear)
+    equinox_linear = eqx.nn.Linear(2, 2, key=jax.random.key(0))
+
+    class Scaled(nnx.Module):
+        def __init__(self, inner: nnx.Module, scale: Any) -> None:
+            self.inner, self.scale = inner, nnx.Param(scale)
+
+        def __call__(self, x: jax.Array) -> jax.Array:
+            return self.inner(x) * self.scale[...]
+
+    @onnx_function
+    def variable(x: jax.Array) -> Any:
+        return {"scale": nnx.Param(x * 2)}
+
+    @onnx_function
+    def new_state(x: jax.Array) -> Any:
+        return jax.tree.map(lambda weight: weight * x[0], state)
+
+    @onnx_function
+    def around_a_known_module(x: jax.Array) -> Any:
+        return Scaled(linear, x + 1)
+
+    @onnx_function
+    def equinox_module(x: jax.Array) -> Any:
+        weight = equinox_linear.weight * x[0]
+        return eqx.tree_at(lambda layer: layer.weight, equinox_linear, weight)
+
+    def program(x: jax.Array) -> Any:
+        scale = variable(x)["scale"]
+        scale[...] = scale[...] + x  # The surrounding code can change it.
+        scaled = around_a_known_module(x)
+        assert scaled.inner is linear
+        return (
+            scale[...],
+            nnx.merge(definition, new_state(x))(x),
+            scaled(x),
+            equinox_module(x)(x),
+        )
+
+    model = _check(program)
+    assert {function.name: list(function.output) for function in model.functions} == {
+        "variable": ["scale"],
+        "new_state": ["bias", "kernel"],
+        "around_a_known_module": ["scale"],
+        "equinox_module": ["weight"],
+    }
+
+
+def test_a_function_can_return_a_module_that_it_changes() -> None:
+    @onnx_function
+    def updated(memory: _Memory, x: jax.Array) -> Any:
+        return memory(x), memory, memory.cache
+
+    def program(x: jax.Array) -> Any:
+        memory = _Memory()
+        y, same, cache = updated(memory, x)
+        assert same is memory and cache is memory.cache
+        return y, cache[...]
+
+    _check(program, np.arange(8, dtype=np.float32).reshape(4, 2) / 3)
+
+
 # -------------------------------------------------------------------- Module state
 
 

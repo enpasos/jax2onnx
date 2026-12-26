@@ -11,20 +11,19 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
+import sys
 from typing import Any
 
 import jax
 import numpy as np
 from jax import core
 from jax.tree_util import (
-    DictKey,
-    FlattenedIndexKey,
-    GetAttrKey,
     PyTreeDef,
-    SequenceKey,
+    keystr,
     tree_flatten,
     tree_flatten_with_path,
     tree_unflatten,
+    treedef_is_leaf,
 )
 
 
@@ -43,22 +42,34 @@ def _is_specification(value: object) -> bool:
     )
 
 
-def path_name(path: Iterable[object]) -> str:
+def path_name(path: Iterable[Any]) -> str:
     """Return a readable name for a pytree path, such as ``bn.mean``."""
-    parts: list[str] = []
-    for entry in path:
-        if isinstance(entry, (DictKey, FlattenedIndexKey)):
-            parts.append(str(entry.key))
-        elif isinstance(entry, SequenceKey):
-            parts.append(str(entry.idx))
-        elif isinstance(entry, GetAttrKey):
-            parts.append(entry.name)
+    name: str = keystr(tuple(path), simple=True, separator=".")
+    return name
+
+
+def _is_variable(value: object) -> bool:
+    """Whether ``value`` is a variable of Flax NNX, which holds its array as ``value``."""
+    nnx = sys.modules.get("flax.nnx")
+    return nnx is not None and isinstance(value, nnx.Variable)
+
+
+def leaves_with_paths(
+    tree: Any, is_leaf: Callable[[Any], bool] | None = None
+) -> list[tuple[tuple[Any, ...], Any]]:
+    """The leaves of ``tree``; the array of a variable has the path of the variable."""
+
+    def stops(part: Any) -> bool:
+        return _is_variable(part) or (is_leaf is not None and is_leaf(part))
+
+    leaves: list[tuple[tuple[Any, ...], Any]] = []
+    for path, part in tree_flatten_with_path(tree, is_leaf=stops)[0]:
+        if _is_variable(part):
+            for inner, leaf in tree_flatten_with_path(part, is_leaf=is_leaf)[0]:
+                leaves.append(((*path, *inner[1:]), leaf))
         else:
-            parts.append(str(entry))
-    # Flax NNX stores the array of a Variable under this attribute.
-    if len(parts) > 1 and parts[-1] == "value":
-        parts.pop()
-    return ".".join(parts)
+            leaves.append((path, part))
+    return leaves
 
 
 def unique_names(names: Iterable[str]) -> list[str]:
@@ -95,9 +106,10 @@ class CallArguments:
     def _flatten(value: Any) -> _Argument:
         if _is_specification(value) or (type(value) in (tuple, list) and not value):
             return _Argument((value,), ("",), None)
-        entries, treedef = tree_flatten_with_path(value, is_leaf=_is_specification)
-        if len(entries) == 1 and not entries[0][0]:
+        treedef = tree_flatten(value, is_leaf=_is_specification)[1]
+        if treedef_is_leaf(treedef):
             return _Argument((value,), ("",), None)
+        entries = leaves_with_paths(value, is_leaf=_is_specification)
         return _Argument(
             tuple(leaf for _, leaf in entries),
             tuple(path_name(path) for path, _ in entries),

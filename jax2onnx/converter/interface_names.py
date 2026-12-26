@@ -2,46 +2,40 @@
 
 """Name the inputs and outputs of an exported model.
 
-The names are the interface through which callers feed and read a model, so the
-default names follow from the signature of the exported function: ``in_0`` for
-the first argument, ``out_0`` for the first element of a returned tuple, and the
-own key for an entry of a returned dictionary. A change inside the function does
-not change them.
+Programs feed and read a model through these names. The default names therefore follow
+from the signature of the exported function: ``in_0`` for the first argument, ``out_0``
+for the first element of a returned tuple, and the own key for an entry of a returned
+dictionary. A change inside the function does not change them.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Iterator, Sequence
 from typing import Any
 
-from jax.tree_util import SequenceKey, tree_flatten_with_path
+from jax.tree_util import DictKey, FlattenedIndexKey, SequenceKey
 import onnx_ir as ir
 
-from .pytree_io import path_name, unique_names
-
-
-def _is_plain_sequence(result: object) -> bool:
-    """Whether the function returns several results rather than one named tuple."""
-    return type(result) in (tuple, list)
+from .branch_outputs import copy_output
+from .pytree_io import leaves_with_paths, path_name, unique_names
+from .work_types import FreshNames, attribute_graphs
 
 
 def _paths(result: Any) -> list[tuple[Any, ...]]:
-    return [tuple(path) for path, _ in tree_flatten_with_path(result)[0]]
-
-
-def _joined(name: str, path: Sequence[Any]) -> str:
-    rest = path_name(path)
-    return f"{name}.{rest}" if rest else name
+    return [path for path, _ in leaves_with_paths(result)]
 
 
 def default_output_names(result: Any) -> list[str]:
     """Name every array of ``result`` after its place in the returned structure."""
     names: list[str] = []
     for path in _paths(result):
-        if path and isinstance(path[0], SequenceKey):
-            names.append(_joined(f"out_{path[0].idx}", path[1:]))
-        else:
-            names.append(path_name(path) or "out_0")
+        first, *rest = path or (SequenceKey(0),)
+        if isinstance(first, SequenceKey):
+            first = DictKey(f"out_{first.idx}")
+        elif isinstance(first, FlattenedIndexKey):
+            first = DictKey(f"out_{first.key}")
+        names.append(path_name((first, *rest)) or "out_0")
     return unique_names(names)
 
 
@@ -50,88 +44,66 @@ def given_output_names(result: Any, given: Sequence[str]) -> list[str]:
     paths = _paths(result)
     if len(given) == len(paths):
         return list(given)
-    several = _is_plain_sequence(result)
+    several = type(result) in (tuple, list)
     if len(given) != (len(result) if several else 1):
         raise ValueError(
             f"output_names length ({len(given)}) must match traced outputs "
             f"({len(paths)})."
         )
-    if not several:
-        return unique_names(_joined(given[0], path) for path in paths)
-    return unique_names(_joined(given[path[0].idx], path[1:]) for path in paths)
+    if several:
+        paths = [(DictKey(given[path[0].idx]), *path[1:]) for path in paths]
+    else:
+        paths = [(DictKey(given[0]), *path) for path in paths]
+    return unique_names(map(path_name, paths))
 
 
-def _separate_outputs(graph: ir.Graph, returned: Sequence[bool]) -> None:
-    """Give every output a value of its own, so that it can have its own name.
-
-    ``returned`` marks each input that is an output under its own name.
-    """
-    seen: set[ir.Value] = set(graph.inputs)
-    names = {node.name for node in graph}
-    count = 0
-    for index, value in enumerate(list(graph.outputs)):
-        if value not in seen or returned[index]:
-            seen.add(value)
-            continue
-        while (name := f"Identity_{count}") in names:
-            count += 1
-        names.add(name)
-        output = ir.Value(type=value.type, shape=value.shape)
-        graph.append(ir.node("Identity", [value], outputs=[output], name=name))
-        graph.outputs[index] = output
-
-
-def _defined_values(graph: ir.Graph) -> list[ir.Value]:
-    values = dict.fromkeys((*graph.inputs, *graph.initializers.values()))
+def _values(graph: ir.Graph) -> Iterator[ir.Value]:
+    """The values that ``graph`` and the bodies in it define."""
+    yield from graph.inputs
+    yield from graph.initializers.values()
     for node in graph:
-        values.update(dict.fromkeys(node.outputs))
-    return list(values)
+        yield from node.outputs
+        for body in attribute_graphs(node):
+            yield from _values(body)
 
 
 def name_interface(
-    graph: ir.Graph,
+    model: ir.Model,
     *,
-    input_names: Sequence[str] | None,
+    input_names: Sequence[str | None] | None,
     output_names: Sequence[str],
     outputs_given: bool,
 ) -> None:
     """Rename the inputs and outputs; an internal value with such a name gives way.
 
-    ``input_names`` covers the positional inputs, which come first. Default
-    output names get a counter where an input already has the name.
+    ``input_names`` covers the positional inputs, which come first; ``None`` keeps the
+    default name. Default output names get a counter where an input has the name.
     """
-    names: dict[ir.Value, str] = {
-        value: str(value.name) for value in graph.inputs if value.name
-    }
-    if input_names is not None:
-        names.update(zip(graph.inputs, input_names))
-        if len(set(names.values())) != len(names):
-            raise ValueError("Custom input/output names must be globally unique.")
+    graph = model.graph
+    names: dict[ir.Value, str] = {value: str(value.name) for value in graph.inputs}
+    for value, given in zip(graph.inputs, input_names or ()):
+        names[value] = given or names[value]
     if not outputs_given:
         output_names = unique_names([*names.values(), *output_names])[len(names) :]
-    returned = [
-        names.get(value) == name
-        for value, name in zip(graph.outputs, output_names, strict=True)
-    ]
-    shared = {name for name, own in zip(output_names, returned) if not own}
-    shared &= set(names.values())
-    if shared:
+
+    fresh = FreshNames(model)
+    for index, name in enumerate(output_names):
+        value = graph.outputs[index]
+        if names.get(value, name) != name:
+            # An input can be an output, and a value can be an output twice.
+            value = copy_output(graph, index, fresh)
+        names[value] = name
+
+    interface = Counter(names.values())
+    repeated = [name for name, count in interface.items() if count > 1]
+    if repeated:
         raise ValueError(
-            f"output_names collide with the names of inputs: {', '.join(sorted(shared))}."
+            f"More than one input or output has the name {', '.join(repeated)}."
         )
-
-    _separate_outputs(graph, returned)
-    names.update(zip(graph.outputs, output_names, strict=True))
-
-    interface = set(names.values())
-    values = _defined_values(graph)
-    taken = interface | {str(value.name) for value in values if value.name}
-    for value in values:
-        if value in names or value.name not in interface:
-            continue
-        count = 1
-        while (unused := f"{value.name}_{count}") in taken:
-            count += 1
-        taken.add(unused)
-        names[value] = unused
+    for value in list(_values(graph)):
+        if value not in names and value.name in interface:
+            name = str(value.name)
+            while name in interface:
+                name = fresh.fresh(name)
+            names[value] = name
     ir.convenience.rename_values(list(names), list(names.values()))

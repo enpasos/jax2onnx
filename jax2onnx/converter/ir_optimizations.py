@@ -17,6 +17,7 @@ from typing import (
     Union,
 )
 import os
+import re
 import numpy as np
 
 import onnx_ir as ir
@@ -2297,6 +2298,10 @@ def remove_orphan_transposes_ir(graph: ir.Graph) -> None:
 # ---------------- Prune unused graph inputs (top graph only) ----------------
 
 
+# The inputs for the arguments of the exported function have these names.
+_ARGUMENT_NAME: re.Pattern[str] = re.compile(r"in_\d+(_nchw)?")
+
+
 def prune_unused_graph_inputs_ir(graph: ir.Graph) -> None:
     """
     Remove graph inputs that are not consumed by any node and are not graph outputs.
@@ -2304,15 +2309,7 @@ def prune_unused_graph_inputs_ir(graph: ir.Graph) -> None:
     """
 
     def _should_always_keep(name: Optional[str]) -> bool:
-        if not name:
-            return True
-        # Preserve positional graph inputs that correspond to original JAX
-        # function arguments (named ``in_<index>`` by IRContext.add_input_for_invar).
-        if name.startswith("in_"):
-            suffix = name[3:]
-            if suffix.isdigit():
-                return True
-        return False
+        return not name or _ARGUMENT_NAME.fullmatch(name) is not None
 
     original_inputs = list(graph.inputs)
     keep: List[ir.Value] = []

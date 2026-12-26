@@ -198,6 +198,10 @@ class StateChanges:
                 continue
             saved.set_level(self._level)
 
+    def is_watched(self, value: object) -> bool:
+        """Whether ``value`` is a module or variable that existed before the trace."""
+        return id(value) in self._watched
+
     def position(self, variable: nnx.Variable[Any]) -> int | None:
         """Index of a variable that this trace watches."""
         return self._positions.get(id(variable))
@@ -388,10 +392,14 @@ def watch_callable(function: Callable[..., Any]) -> None:
         changes.watch(SourceNames(function))
 
 
-def trace_module_state(
-    function: Callable[..., Any], *specs: Any
-) -> tuple[ClosedJaxpr, Any]:
-    """Trace ``function``; return its JAXPR and the structure of its result."""
+def is_watched(value: object) -> bool:
+    """Whether the current trace compares the state of ``value``."""
+    changes = _CHANGES.get()
+    return changes is not None and changes.is_watched(value)
+
+
+def trace_module_state(function: Callable[..., Any], *specs: Any) -> ClosedJaxpr:
+    """Trace ``function``, which can change the state of modules."""
     recorded: list[StateChanges] = []
 
     def traced(*values: Any) -> tuple[Any, Sequence[Any]]:
@@ -401,8 +409,8 @@ def trace_module_state(
             return result, changes.assigned_arrays()
 
     name_in_errors(traced, function)
-    closed, (result, _) = jax.make_jaxpr(traced, return_shape=True)(*specs)
-    return recorded[0].checked_results(closed), result
+    closed = jax.make_jaxpr(traced)(*specs)
+    return recorded[0].checked_results(closed)
 
 
 @dataclass(frozen=True)
@@ -460,7 +468,7 @@ class CallState(CallStateProtocol):
             places = []
             for leaf in leaves:
                 if id(leaf) in kept or not isinstance(leaf, (jax.Array, np.ndarray)):
-                    if id(leaf) in self._changes._watched or not _is_object(leaf):
+                    if self._changes.is_watched(leaf) or not _is_object(leaf):
                         places.append(leaf)
                     elif isinstance(leaf, nnx.Variable):
                         content = split(None, leaf.get_raw_value(), name, None)

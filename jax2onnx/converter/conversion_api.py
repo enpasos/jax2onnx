@@ -549,13 +549,20 @@ def _trace_to_jaxpr(
                 "configure JAX first, for example with jax.enable_x64()."
             )
     frozen_params: Dict[str, object] = dict(input_params or {})
+    traced_output_names: list[str] = []
 
     def _wrapped(*xs: Any) -> Any:
-        return fn(*xs, **frozen_params)
+        result = fn(*xs, **frozen_params)
+        traced_output_names[:] = (
+            default_output_names(result)
+            if output_names is None
+            else given_output_names(result, output_names)
+        )
+        return result
 
     name_in_errors(_wrapped, fn)
     with _activate_plugin_worlds(), _explain_undecided_sizes(sds_list):
-        closed, result = trace_module_state(_wrapped, *sds_list)
+        closed = trace_module_state(_wrapped, *sds_list)
     if os.environ.get("J2O_PRINT_JAXPR", "0") == "1":
         try:
             print(f"JAXPR: {closed.jaxpr.pretty_print()}")
@@ -567,11 +574,6 @@ def _trace_to_jaxpr(
         raise ValueError(
             f"input_names length ({len(input_names)}) must match traced positional inputs ({len(jpr.invars)})."
         )
-    traced_output_names = (
-        default_output_names(result)
-        if output_names is None
-        else given_output_names(result, output_names)
-    )
     validated_inputs_as_nchw = _validate_layout_indices(
         inputs_as_nchw,
         kind="inputs_as_nchw",
@@ -670,7 +672,7 @@ def to_onnx(
         protective_clone=protective_clone,
     )
     name_interface(
-        model.graph,
+        model,
         input_names=input_names,
         output_names=trace.output_names,
         outputs_given=output_names is not None,

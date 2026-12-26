@@ -101,7 +101,6 @@ from jax2onnx.converter.four_bit_weights import orient_four_bit_weights
 from jax2onnx.converter.ir_postprocess import postprocess_ir_model
 from jax2onnx.converter.pytree_io import CallArguments
 from jax2onnx.converter.state_inputs import StateInput, prepare_state_inputs
-from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.plugins.plugin_system import onnx_function as onnx_function_impl
 from jax2onnx.plugins.plugin_system import undecorated
 from jax2onnx.plugins.jax.random._prng_mode import (
@@ -255,72 +254,6 @@ def _normalize_input_specs(raw_inputs: Sequence[Any]) -> List[InputSpec]:
                 "for example [('B', 3)]."
             )
     return normalized
-
-
-def _maybe_int_dim(dim: Any) -> int:
-    return int(dim)
-
-
-def _materialize_input_params_on_ir(
-    model: ir.Model, param_map: Mapping[str, object]
-) -> None:
-    if not param_map:
-        return
-
-    graph = model.graph
-    existing_inputs = {
-        value.name for value in graph.inputs if getattr(value, "name", None)
-    }
-    initializer_names = {name for name in graph.initializers.keys() if name}
-
-    referenced_names: set[str] = set()
-    value_by_name: Dict[str, ir.Value] = {}
-
-    def _record(value: Optional[ir.Value]) -> None:
-        if value is None:
-            return
-        name = getattr(value, "name", None)
-        if not name:
-            return
-        referenced_names.add(name)
-        value_by_name.setdefault(name, value)
-
-    for node in graph:
-        for val in node.inputs:
-            _record(val)
-    for output in graph.outputs:
-        _record(output)
-
-    for name, python_value in param_map.items():
-        if not name:
-            continue
-        if name in existing_inputs or name in initializer_names:
-            continue
-        if name not in referenced_names:
-            continue
-
-        existing_value = value_by_name.get(name)
-        if existing_value is not None:
-            graph.inputs.append(existing_value)
-            existing_inputs.add(name)
-            continue
-
-        arr = np.asarray(python_value)
-        try:
-            ir_dtype = numpy_dtype_to_ir(arr.dtype)
-        except Exception:
-            ir_dtype = None
-        if ir_dtype is None:
-            continue
-
-        shape = tuple(_maybe_int_dim(dim) for dim in arr.shape)
-        new_value = ir.Value(
-            name=name,
-            type=ir.TensorType(ir_dtype),
-            shape=ir.Shape(shape),
-        )
-        graph.inputs.append(new_value)
-        existing_inputs.add(name)
 
 
 _STATE_VALUE_ERRORS: tuple[type[Exception], ...] = (
@@ -756,7 +689,6 @@ def to_onnx(
         )
         postprocess_ir_model(result)
 
-    _materialize_input_params_on_ir(result, param_map)
     protected: set[ir.Value] = set()
     if state_inputs is not None:
         # State remains abstract through general optimization and naming.
