@@ -288,11 +288,8 @@ def _children(value: object) -> Iterator[_Child]:
 
 def _named_children(value: object) -> Iterator[_Child]:
     """The parts that ``value`` holds; collections of Flax Linen are marked."""
-    in_collections = (
-        isinstance(value, Mapping)
-        and "params" in value
-        and _LINEN_COLLECTIONS.issuperset(value)
-    )
+    keys = set(value) if isinstance(value, Mapping) else set()
+    in_collections = "params" in keys and keys <= _LINEN_COLLECTIONS
     for name, part in _children(value):
         yield (_Collection(name) if in_collections and name else name), part
 

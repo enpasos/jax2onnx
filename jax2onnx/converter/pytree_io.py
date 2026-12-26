@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 import sys
-from typing import Any
+from typing import Any, TypeVar
 
 import jax
 import numpy as np
@@ -25,6 +25,9 @@ from jax.tree_util import (
     tree_unflatten,
     treedef_is_leaf,
 )
+
+
+_Tree = TypeVar("_Tree")
 
 
 def _is_shape(value: object) -> bool:
@@ -52,6 +55,35 @@ def _is_variable(value: object) -> bool:
     """Whether ``value`` is a variable of Flax NNX, which holds its array as ``value``."""
     nnx = sys.modules.get("flax.nnx")
     return nnx is not None and isinstance(value, nnx.Variable)
+
+
+def _entries(node: object) -> tuple[object, ...]:
+    """The dictionaries in which a program can see the order of the parts."""
+    # The last one belongs to flax.core.FrozenDict.
+    return node, getattr(node, "__dict__", None), getattr(node, "_dict", None)
+
+
+def keep_order(original: Any, copy: _Tree) -> _Tree:
+    """Give the parts of ``copy`` the order that they have in ``original``.
+
+    JAX sorts the keys of a dictionary when it builds a pytree, and Flax sorts the
+    attributes of a module. A program that runs over ``layers.values()`` would then
+    call the layers in another order.
+    """
+    if copy is original or type(copy) is not type(original):
+        return copy
+    parts, structure = tree_flatten(copy, is_leaf=lambda part: part is not copy)
+    if treedef_is_leaf(structure):
+        return copy
+    for old, new in zip(_entries(original), _entries(copy)):
+        if isinstance(old, dict) and isinstance(new, dict):
+            for key in list(old):
+                if key in new:
+                    new[key] = new.pop(key)  # This moves the key to the end.
+    originals = tree_flatten(original, is_leaf=lambda part: part is not original)[0]
+    for old, new in zip(originals, parts):
+        keep_order(old, new)
+    return copy
 
 
 def leaves_with_paths(
@@ -88,6 +120,7 @@ def unique_names(names: Iterable[str]) -> list[str]:
 
 @dataclass(frozen=True)
 class _Argument:
+    value: Any
     leaves: tuple[Any, ...]
     paths: tuple[str, ...]
     treedef: PyTreeDef | None  # None: a single array, passed as it is
@@ -105,12 +138,13 @@ class CallArguments:
     @staticmethod
     def _flatten(value: Any) -> _Argument:
         if _is_specification(value) or (type(value) in (tuple, list) and not value):
-            return _Argument((value,), ("",), None)
+            return _Argument(value, (value,), ("",), None)
         treedef = tree_flatten(value, is_leaf=_is_specification)[1]
         if treedef_is_leaf(treedef):
-            return _Argument((value,), ("",), None)
+            return _Argument(value, (value,), ("",), None)
         entries = leaves_with_paths(value, is_leaf=_is_specification)
         return _Argument(
+            value,
             tuple(leaf for _, leaf in entries),
             tuple(path_name(path) for path, _ in entries),
             treedef,
@@ -151,7 +185,7 @@ class CallArguments:
             arguments.append(
                 part[0]
                 if argument.treedef is None
-                else tree_unflatten(argument.treedef, part)
+                else keep_order(argument.value, tree_unflatten(argument.treedef, part))
             )
             start = stop
         return [*arguments, *values[start:]]
