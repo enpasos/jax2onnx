@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Callable, ContextManager, cast
 
 import jax
 from jax import core as jax_core
+from jax import export as jax_export
 
 try:  # JAX 0.10+ exposes this through jax.errors.
     from jax.errors import InconclusiveDimensionOperation
@@ -36,6 +37,10 @@ try:
     DropVar = jax_core_ext.DropVar
 except AttributeError:  # pragma: no cover - compatibility with older JAX versions
     DropVar = jax_core.DropVar
+
+
+# The type of a size that is unknown at export, such as ``N`` or ``2*N + 1``.
+SymbolicSize: type[Any] = type(jax_export.symbolic_shape("N")[0])
 
 
 def fresh_var_like(var: Any) -> Any:
@@ -431,6 +436,7 @@ __all__ = [
     "NOT_MAPPED",
     "Primitive",
     "ShapedArray",
+    "SymbolicSize",
     "Tracer",
     "TypePromotionError",
     "Var",
