@@ -98,6 +98,7 @@ from jax2onnx.converter.conversion_api import (
     to_onnx as to_onnx_impl,
 )
 from jax2onnx.converter.four_bit_weights import orient_four_bit_weights
+from jax2onnx.converter.interface_names import number_nodes
 from jax2onnx.converter.ir_postprocess import postprocess_ir_model
 from jax2onnx.converter.pytree_io import CallArguments
 from jax2onnx.converter.state_inputs import StateInput, prepare_state_inputs
@@ -704,6 +705,7 @@ def to_onnx(
             result, result.graph.inputs[len(normalized_inputs) : len(export_inputs)]
         )
     orient_four_bit_weights(result.graph, protected)
+    number_nodes(result)
     if normalized_mode == "ir":
         return result
     if normalized_mode == "file":

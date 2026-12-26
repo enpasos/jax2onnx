@@ -163,11 +163,11 @@ def _multiplies_a_vector(node: ir.Node) -> bool:
     )
 
 
-def _use_einsum(node: ir.Node, names: FreshNames) -> None:
+def _use_einsum(node: ir.Node) -> None:
     left, right = node.inputs
     if left is None or right is None or left.shape is None or right.shape is None:
         return
-    names.change_operator(node, "Einsum")
+    node.op_type = "Einsum"
     equation: str = _matmul_equation(len(left.shape), len(right.shape))
     node.attributes["equation"] = ir.AttrString("equation", equation)
 
@@ -215,7 +215,7 @@ def _use_logistic_formula(sigmoid: ir.Node, names: FreshNames) -> None:
         nodes.append(ir.Node("", op_type, operands, outputs=[output]))
         current = output
     for node in nodes:
-        node.name = names.fresh(f"{sigmoid.name or base}_{node.op_type}")
+        node.name = sigmoid.name
         node.metadata_props.update(sigmoid.metadata_props)
     final: ir.Value = nodes[-1].outputs[0]
     ir.convenience.replace_nodes_and_values(
@@ -233,17 +233,15 @@ def _negate_twice(division: ir.Node, names: FreshNames) -> None:
     current: ir.Value = ir.Value(
         name=names.fresh(f"{base}_raw"), type=result.type, shape=result.shape
     )
-    nodes: list[ir.Node] = [
-        ir.Node("", "Div", division.inputs, outputs=[current], name=division.name)
-    ]
+    nodes: list[ir.Node] = [ir.Node("", "Div", division.inputs, outputs=[current])]
     for suffix in ("negative", "value"):
         output: ir.Value = ir.Value(
             name=names.fresh(f"{base}_{suffix}"), type=result.type, shape=result.shape
         )
-        name: str = names.fresh(f"{division.name or base}_Neg")
-        nodes.append(ir.Node("", "Neg", [current], outputs=[output], name=name))
+        nodes.append(ir.Node("", "Neg", [current], outputs=[output]))
         current = output
     for node in nodes:
+        node.name = division.name
         node.metadata_props.update(division.metadata_props)
     ir.convenience.replace_nodes_and_values(
         graph, division, [division], nodes, [result], [current]
@@ -298,7 +296,7 @@ def avoid_unsupported_fusions(model: ir.Model) -> None:
                         for value in node.inputs
                     )
                 ):
-                    _use_einsum(node, names)
+                    _use_einsum(node)
             elif node.op_type == "Div":
                 if dtype in _DIVIDED_INTEGERS and origins.can_be_one(node.inputs[0]):
                     _negate_twice(node, names)

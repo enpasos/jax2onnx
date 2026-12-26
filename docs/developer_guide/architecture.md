@@ -143,7 +143,8 @@ because the model could be invalid or wrong.
    number of dimensions remains.
 2. State inputs get their default values.
 3. 4-bit weights are reordered, if the user allows it.
-4. The model is converted to protobuf and saved, depending on `return_mode`.
+4. The nodes of each scope are numbered from 0.
+5. The model is converted to protobuf and saved, depending on `return_mode`.
 
 ## Where to make a change
 

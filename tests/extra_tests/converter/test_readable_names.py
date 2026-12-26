@@ -296,19 +296,28 @@ def test_the_nodes_of_a_layer_are_numbered_from_zero() -> None:
     assert names | {"CumSum_0"} <= set(nodes)
 
 
-def test_another_operator_keeps_the_scope() -> None:
-    """The optimizer changes the operator of these nodes and adds a constant."""
+def test_nodes_of_the_optimizer_keep_the_scope() -> None:
+    """The optimizer changes two operators and calculates the maximum with two nodes."""
 
-    def function(x: jax.Array) -> jax.Array:
+    def function(x: jax.Array, n: jax.Array) -> tuple[jax.Array, jax.Array]:
         with jax.named_scope("Multiplier"):
             x = jax.nn.silu(x)
         with jax.named_scope("ReshapeLayer"):
-            return x.reshape(x.shape[0], 1, x.shape[1])
+            x = x.reshape(x.shape[0], 1, x.shape[1])
+        with jax.named_scope("counter"):
+            return x, jnp.maximum(n, 1)
 
-    model = to_onnx(function, [("B", "T")], opset=24)
-    names = [node.name for node in model.graph.node]
-    assert names == ["Multiplier/Swish_0", "ReshapeLayer/Unsqueeze_0"]
-    assert [weight.name for weight in model.graph.initializer] == ["ReshapeLayer/axes"]
+    with jax.enable_x64():
+        model = to_onnx(
+            function, [("B", "T"), jax.ShapeDtypeStruct((2,), jnp.int64)], opset=24
+        )
+    assert [node.name for node in model.graph.node] == [
+        "Multiplier/Swish_0",
+        "ReshapeLayer/Unsqueeze_0",
+        "counter/Less_0",
+        "counter/Where_0",
+    ]
+    assert "ReshapeLayer/axes" in _weights(model)
 
 
 class _Noisy(nnx.Module):
@@ -609,7 +618,9 @@ def test_names_are_unique_and_repeatable(program: Callable[[], Any]) -> None:
     everything: list[str] = []
     for graph, defined in _graphs(models[0].graph):
         names = [node.name for node in graph.node]
-        assert all(names) and max(Counter(names).values()) == 1
+        assert max(Counter(names).values()) == 1
+        for name, node in zip(names, graph.node):
+            assert re.fullmatch(rf"(.+/)?{node.op_type}_[0-9]+", name)
         everything += defined
     # A body can read the values around it, so no name may occur twice.
     assert max(Counter(everything).values()) == 1
