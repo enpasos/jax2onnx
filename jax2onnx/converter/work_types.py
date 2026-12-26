@@ -53,20 +53,8 @@ def model_graphs(model: ir.Model) -> Iterator[tuple[ir.Graph, int]]:
         yield function.graph, function.opset_imports.get("", opset)
 
 
-def name_beside(node: ir.Node, name: str) -> str:
-    """``name`` in the scope of ``node``, such as ``encoder/shape``."""
-    scope, separator, _ = (node.name or "").rpartition("/")
-    return f"{scope}{separator}{name}"
-
-
-def name_with_operator(node: ir.Node, op_type: str) -> str:
-    """The name of ``node`` if it had the operator ``op_type``; its scope stays."""
-    own = (node.name or node.op_type).rpartition("/")[2]
-    return name_beside(node, own.replace(node.op_type, op_type))
-
-
 class FreshNames:
-    """Fresh value and node names that stay unique across the whole model."""
+    """Names for values that are unique across the whole model."""
 
     def __init__(self, model: ir.Model) -> None:
         self._model: ir.Model = model
@@ -80,8 +68,6 @@ class FreshNames:
             for node in graph.all_nodes():
                 scopes.extend(attribute_graphs(node))
                 used.update(value.name for value in node.outputs if value.name)
-                if node.name:
-                    used.add(node.name)
             for scope in scopes:
                 used.update(
                     value.name
@@ -101,25 +87,13 @@ class FreshNames:
         self._used.add(candidate)
         return candidate
 
-    def change_operator(self, node: ir.Node, op_type: str) -> None:
-        """Let ``node`` be an ``op_type``, also in its name."""
-        name = name_with_operator(node, op_type)
-        if name != node.name:
-            node.name = self.fresh(name)
-        node.op_type = op_type
-
 
 def _copy_shape(shape: ir.Shape | None) -> ir.Shape | None:
     return None if shape is None else ir.Shape(shape.dims)
 
 
 def _cast_node(
-    source: ir.Value,
-    target: ir.Value,
-    dtype: ir.DataType,
-    *,
-    name: str,
-    like: ir.Node,
+    source: ir.Value, target: ir.Value, dtype: ir.DataType, *, like: ir.Node
 ) -> ir.Node:
     return ir.Node(
         "",
@@ -127,7 +101,7 @@ def _cast_node(
         inputs=[source],
         attributes=[ir.AttrInt64("to", int(dtype))],
         outputs=[target],
-        name=name,
+        name=like.name,
         metadata_props=dict(like.metadata_props),
     )
 
@@ -180,10 +154,7 @@ class WorkTypes:
                     shape=_copy_shape(source.shape),
                     type=ir.TensorType(dtype),
                 )
-                name = self._names.fresh(f"{work.name}_cast")
-                graph.insert_before(
-                    node, _cast_node(source, work, dtype, name=name, like=node)
-                )
+                graph.insert_before(node, _cast_node(source, work, dtype, like=node))
                 self._work[key] = work
             node.replace_input_with(index, work)
 
@@ -214,8 +185,7 @@ class WorkTypes:
             )
             raw.type = ir.TensorType(dtype)
             raw.metadata_props.clear()
-            name = self._names.fresh(f"{raw.name}_cast")
-            cast = _cast_node(raw, restored, result_dtype, name=name, like=node)
+            cast = _cast_node(raw, restored, result_dtype, like=node)
             graph.insert_after(node, cast)
             if exact:
                 self._work[(id(graph), restored, dtype)] = raw

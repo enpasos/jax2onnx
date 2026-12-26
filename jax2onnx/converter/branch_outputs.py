@@ -24,9 +24,7 @@ def copy_output(graph: ir.Graph, index: int, names: FreshNames) -> ir.Value:
         shape=None if value.shape is None else ir.Shape(value.shape.dims),
         type=value.type,
     )
-    node: ir.Node = ir.Node(
-        "", "Identity", [value], outputs=[copy], name=names.fresh("Identity")
-    )
+    node: ir.Node = ir.Node("", "Identity", [value], outputs=[copy], name=value.name)
     graph.append(node)
     graph.outputs[index] = copy
     return copy

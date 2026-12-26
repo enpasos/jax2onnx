@@ -214,6 +214,7 @@ def _move_below(
                 attributes=_attributes_below(quantize, layout),
                 outputs=[new_codes],
                 version=quantize.version,
+                name=quantize.name,
                 metadata_props=dict(quantize.metadata_props),
             )
         )
@@ -232,6 +233,7 @@ def _move_below(
         attributes=_attributes_below(dequantize, layout),
         outputs=[new_result],
         version=dequantize.version,
+        name=dequantize.name,
         metadata_props=dict(dequantize.metadata_props),
     )
     nodes.append(moved_dequantize)
@@ -359,6 +361,7 @@ def _quantize_next_to_convolution(quantize: ir.Node) -> None:
                 attributes=list(quantize.attributes.values()),
                 outputs=[codes],
                 version=quantize.version,
+                name=quantize.name,
             ),
             ir.Node(
                 "",
@@ -367,6 +370,7 @@ def _quantize_next_to_convolution(quantize: ir.Node) -> None:
                 attributes=list(dequantize.attributes.values()),
                 outputs=[dequantized],
                 version=dequantize.version,
+                name=dequantize.name,
             ),
         ],
     )
@@ -502,6 +506,8 @@ def _dequantize_in_body(
             version=dequantize.version,
         )
     )
+    for node in nodes:
+        node.name = dequantize.name
     body.insert_before(body[0], nodes)
     for consumer, index in uses:
         consumer.replace_input_with(index, dequantized)
@@ -564,6 +570,7 @@ def _add_bias_separately(gemm: ir.Node, *, product_name: str | None = None) -> N
                 inputs=[product, gemm.inputs[2]],
                 outputs=[total],
                 version=gemm.version,
+                name=gemm.name,
             ),
         ],
     )
@@ -847,6 +854,8 @@ def _dequantized_apart(dequantize: ir.Node) -> ir.Value:
         ),
         ir.Node("", "Mul", inputs=[offsets, scales], outputs=[product]),
     ]
+    for node in nodes:
+        node.name = dequantize.name
     graph.insert_after(dequantize, nodes)
     return product
 

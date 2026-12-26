@@ -136,6 +136,9 @@ result. If there is no other reader, `remove_dead_nodes` removes it.
   shape and metadata of the old one. Redirect the readers with
   `ir.convenience.replace_all_uses_with(old, new, replace_graph_outputs=True)`.
   `rewrite_mul_sigmoid_as_swish_ir` is an example.
+- **Keep the scope.** Give every node that you add the `name` of the node that it
+  replaces. Several nodes may have the same name, because the export
+  [numbers them](../architecture.md#5-export) at the end.
 - **Do not change a value that is read elsewhere.** Before you change its shape, axis
   order or dtype, check `is_read_outside(graph, value)`. It is true if the value is an
   output of the graph, or if the body of a loop or branch reads it. Also check that it

@@ -21,6 +21,7 @@ from jax2onnx.converter.dequantize_placement import (
     move_dequantize_below_layout_ops,
 )
 from jax2onnx.converter.four_bit_weights import orient_four_bit_weights
+from jax2onnx.converter.interface_names import number_nodes
 from jax2onnx.converter.ir_context import IRContext
 from jax2onnx.converter.ir_optimizations import optimize_graph
 from jax2onnx.plugins._qdq_utils import (
@@ -272,6 +273,7 @@ def _run(
     optimized_path: Path | None = None,
 ) -> list[np.ndarray]:
     """Run with default optimizations when a path for the optimized model is given."""
+    number_nodes(model)
     proto = ir.to_proto(model)
     onnx.checker.check_model(proto, full_check=True)
     options = ort.SessionOptions()
