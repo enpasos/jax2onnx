@@ -144,20 +144,14 @@ class DropoutPlugin(PrimitiveLeafPlugin):
         x: jax_core.AbstractValue,
         inference: jax_core.AbstractValue,
         *,
-        p: float,
+        rate: float,
         call_time: bool = False,
     ) -> ShapedArray:
-        del inference, p, call_time
+        del inference, rate, call_time
         return ShapedArray(x.shape, x.dtype)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: jax_core.JaxprEqn) -> None:
-        lower_dropout(
-            ctx,
-            eqn,
-            flag_name="inference",
-            rate=eqn.params["p"],
-            call_time=eqn.params["call_time"],
-        )
+        lower_dropout(ctx, eqn, flag_name="inference", **eqn.params)
 
     @classmethod
     def binding_specs(cls) -> list[AssignSpec | MonkeyPatchSpec]:
@@ -200,7 +194,7 @@ class DropoutPlugin(PrimitiveLeafPlugin):
                 # Equinox deprecated `deterministic` in favor of `inference`.
                 return orig(self, x, key=key, inference=inference_arg)
             return DropoutPlugin._PRIM.bind(
-                x, inference_arg, p=float(self.p), call_time=call_time
+                x, inference_arg, rate=float(self.p), call_time=call_time
             )
 
         return wrapped
@@ -208,11 +202,7 @@ class DropoutPlugin(PrimitiveLeafPlugin):
     @classmethod
     def ensure_abstract_eval_bound(cls) -> None:
         if not cls._ABSTRACT_EVAL_BOUND:
-            cls._PRIM.def_abstract_eval(
-                lambda x, inference, *, p, call_time=False: cls.abstract_eval(
-                    x, inference, p=p, call_time=call_time
-                )
-            )
+            cls._PRIM.def_abstract_eval(cls.abstract_eval)
             cls._ABSTRACT_EVAL_BOUND = True
 
 

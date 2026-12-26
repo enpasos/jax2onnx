@@ -10,7 +10,7 @@ import logging
 import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Collection
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager
 from pathlib import Path
 from typing import (
     Any,
@@ -27,7 +27,6 @@ from typing import (
 )
 
 import jax
-import numpy as np
 import onnx_ir as ir
 
 from jax2onnx.plugins._compile_time import (
@@ -50,13 +49,10 @@ from jax2onnx.plugins._function_calls import (
     drop_unused_state,
     record_batched_call,
     record_call,
-    record_with_flags,
     without_unused_state,
 )
-from jax2onnx.plugins._function_keys import static_value_key
 from jax2onnx.plugins._undecided_sizes import undecided_sizes_reported
 from jax2onnx.plugins.jax._autodiff_utils import (
-    derive_missing_rules,
     differentiate,
     register_jvp_rule,
 )
@@ -72,9 +68,7 @@ from jax2onnx.converter.function_scope import FunctionScope, FunctionKey
 from jax2onnx.converter.name_scopes import (
     bound_method,
     linen_scope,
-    module_call_scopes,
 )
-from jax2onnx.converter.pytree_io import unique_names
 from jax2onnx.converter.lowering_dispatch import (
     lower_jaxpr_with_plugins,
 )
@@ -267,21 +261,6 @@ def with_prng_key(seed: int | Callable[[Any], int]) -> _FactoryValue:
     return _FactoryValue(_build, metadata={"rng_trace": trace})
 
 
-class _DynamicParamWrapper:
-    """Legacy hashable value wrapper retained for primitive-specific plugins."""
-
-    __slots__ = ("value",)
-
-    def __init__(self, value: Any) -> None:
-        self.value = value
-
-    def __hash__(self) -> int:  # pragma: no cover - trivial
-        return hash(id(self.value))
-
-    def __eq__(self, other: object) -> bool:  # pragma: no cover - trivial
-        return isinstance(other, _DynamicParamWrapper) and other.value is self.value
-
-
 class _ConstructAndCall:
     __slots__ = ("_ctor", "_args", "_kwargs", "_dtype", "_instance")
     __jax2onnx_factory__ = True
@@ -464,31 +443,6 @@ def leaf_plugin_classes() -> list[type[PrimitiveLeafPlugin]]:
     )
 
 
-@contextmanager
-def _activate_full_plugin_worlds_for_body() -> Iterator[None]:
-    """
-    For nested function-body tracing: activate BOTH
-      1) function patches (via apply_monkey_patches), and
-      2) leaf plugin bindings (via PrimitiveLeafPlugin.plugin_binding()).
-    Mirrors the outer stack used by converter._activate_plugin_worlds().
-    """
-    import_conversion_plugins()
-    with ExitStack() as stack:
-        # Function plugins' monkey patches
-        stack.enter_context(apply_monkey_patches())
-        # Leaf plugins' binding_specs (e.g., nnx/jnp/lax rewrites)
-        leaf_prims: list[Primitive] = []
-        for cls in leaf_plugin_classes():
-            stack.enter_context(cls.plugin_binding())
-            prim = getattr(cls, "_PRIM", None)
-            if isinstance(prim, Primitive):
-                leaf_prims.append(prim)
-        derive_missing_rules(leaf_prims)
-        # Last, so that the scopes surround the patched calls.
-        stack.enter_context(module_call_scopes())
-        yield
-
-
 def _qualname_of_target(target: Any) -> str:
     module = target.__module__ if inspect.isclass(target) else inspect.getmodule(target)
     name = getattr(module, "__name__", module) or "<unknown>"
@@ -642,10 +596,14 @@ class FunctionPlugin(PrimitivePlugin):
         registry = ctx.get_function_registry()
         if registry is None:
             raise RuntimeError("[onnx_function] Function registry missing")
+        # Imported here because _physicalize imports this module.
+        from jax2onnx.plugins.jax.random._physicalize import physicalize_closed_jaxpr
+
         with call.context.restored():
-            body, names = self._function_body(call, self._model_input_flags(ctx, call))
-            flags = {name: ctx.ensure_external_flag(name, None) for name in names}
+            # Typed PRNG keys travel as their key data, as in the outer JAXPR.
+            body = drop_unused_state(physicalize_closed_jaxpr(call.body))
             body, eqn, result_names = without_unused_state(call, body, eqn)
+            inputs = self._inputs(ctx, call, eqn)
             # Without `unique`, each instance has a function of its own.
             key = FunctionKey(
                 call.settings,
@@ -655,11 +613,9 @@ class FunctionPlugin(PrimitivePlugin):
             )
             definition = registry.get(key)
             if definition is None:
-                definition = self._build_function(
-                    ctx, call, body, eqn, flags, result_names
-                )
+                definition = self._build_function(ctx, call, body, inputs, result_names)
                 registry.put(key, definition)
-        self._emit_function_call(ctx, call, eqn, definition, flags)
+        self._emit_function_call(ctx, call, eqn, definition, inputs)
 
     def get_handler(self, converter: Any) -> Callable[[Any, Any, dict[str, Any]], Any]:
         """Retain the converter-facade entry point for legacy callers."""
@@ -701,55 +657,29 @@ class FunctionPlugin(PrimitivePlugin):
         return base, domain
 
     @staticmethod
-    def _model_input_flags(ctx: ConverterContext, call: FunctionCall) -> list[str]:
-        """Arguments of the call that are flags in the ``input_params`` of the export.
-
-        The recorded call contains only the value of such a flag. An argument with
-        another value, such as a dropout that is always active, is not the flag.
-        """
-        if not ctx._promote_call_input_params:
-            return []
-        values = call.argument_values
+    def _inputs(
+        ctx: ConverterContext, call: FunctionCall, eqn: JaxprEqn
+    ) -> list[ir.Value]:
+        """The values of the operands. Flags are inputs of the model."""
+        count = len(eqn.invars) - len(call.flags)
         return [
-            name
-            for name, literal in ctx._call_input_param_literals.items()
-            if isinstance(literal, (bool, np.bool_))
-            and name in values
-            and static_value_key(values[name]) == static_value_key(literal)
+            *(ctx.require_value_for_var(var) for var in eqn.invars[:count]),
+            *(ctx.ensure_external_flag(name, None) for name in call.flags),
         ]
-
-    @staticmethod
-    def _function_body(
-        call: FunctionCall, flags: Sequence[str]
-    ) -> tuple[ClosedJaxpr, Sequence[str]]:
-        """The operations of a call, and the flags that are additional operands."""
-        # Imported here because _physicalize imports this module.
-        from jax2onnx.plugins.jax.random._physicalize import physicalize_closed_jaxpr
-
-        body = call.body
-        if flags:
-            with _activate_full_plugin_worlds_for_body():
-                body, flags = record_with_flags(call, flags)
-        # Typed PRNG keys travel as their key data, as in the outer JAXPR.
-        return drop_unused_state(physicalize_closed_jaxpr(body)), flags
 
     def _build_function(
         self,
         ctx: ConverterContext,
         call: FunctionCall,
         closed: ClosedJaxpr,
-        eqn: JaxprEqn,
-        flags: Mapping[str, ir.Value],
+        inputs: list[ir.Value],
         result_names: Sequence[str],
     ) -> ir.Function:
         name, domain = self._allocate_friendly_name(ctx, call.settings)
         scope = FunctionScope(ctx, name=name, domain=domain)
         scope.ctx.enter_module(call.path, linen_scope(call.owner))
-        parent_values = [ctx.require_value_for_var(var) for var in eqn.invars]
-        formals = scope.begin(
-            [*parent_values, *flags.values()], unique_names((*call.names, *flags))
-        )
-        scope.ctx._call_param_value_by_name.update(zip((*call.names, *flags), formals))
+        formals = scope.begin(inputs, call.names)
+        scope.ctx._call_param_value_by_name.update(zip(call.names, formals))
         body = closed.jaxpr
         scope.ctx.bind_captured_arrays(body.constvars, closed.consts)
         for var, value in zip(body.invars, formals, strict=True):
@@ -773,9 +703,8 @@ class FunctionPlugin(PrimitivePlugin):
         call: FunctionCall,
         eqn: JaxprEqn,
         definition: ir.Function,
-        flags: Mapping[str, ir.Value],
+        inputs: list[ir.Value],
     ) -> None:
-        inputs = [ctx.require_value_for_var(var) for var in eqn.invars]
         for var, declared in zip(eqn.outvars, definition.outputs):
             if jax.dtypes.issubdtype(var.aval.dtype, jax.dtypes.prng_key):
                 # A typed key has no ONNX dtype; the function returns its key data.
@@ -796,7 +725,7 @@ class FunctionPlugin(PrimitivePlugin):
         ]
         ctx.builder.op_multi_out(
             definition.name,
-            [*inputs, *flags.values()],
+            inputs,
             outputs=outputs,
             domain=definition.domain,
             name=name,

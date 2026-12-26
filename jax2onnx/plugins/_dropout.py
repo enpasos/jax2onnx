@@ -12,7 +12,7 @@ from jax.interpreters import batching
 import numpy as np
 import onnx_ir as ir
 
-from jax2onnx._compat.jax import JaxprEqn, Primitive
+from jax2onnx._compat.jax import JaxprEqn, Primitive, Tracer
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._runtime_flags import is_runtime_flag
@@ -37,13 +37,24 @@ def uses_onnx_dropout(flag_name: str, inference: object, *, call_time: bool) -> 
     return not threefry_enabled()
 
 
-def _evaluate(x: jax.Array, inference: Any, **params: Any) -> jax.Array:
-    """Evaluate a dropout primitive outside of the traced program."""
-    if not bool(inference):
+def require_inference(rate: float, inference: Any) -> None:
+    """Raise an error if a dropout that can be active is evaluated during the export."""
+    traced = isinstance(inference, Tracer)
+    if rate != 0 and (traced or not bool(inference)):
         raise NotImplementedError(
             "The random numbers of an ONNX Dropout are not known during the export. "
-            "Use prng_mode='threefry' for dropout in a compile-time calculation."
+            + (
+                "Pass True or False as its flag, not an array."
+                if traced
+                else "Use prng_mode='threefry' for dropout in a derivative or a "
+                "compile-time calculation."
+            )
         )
+
+
+def _evaluate(x: jax.Array, inference: Any, *, rate: float, **params: Any) -> jax.Array:
+    """Evaluate a dropout primitive outside of the traced program."""
+    require_inference(rate, inference)
     return x
 
 
@@ -85,12 +96,7 @@ def lower_dropout(
     x = ctx.get_value_for_var(x_var)
     shape = tuple(x_var.aval.shape)
     constant = ctx.try_evaluate_const(flag_var)
-    if constant is None:
-        flag = ctx.get_value_for_var(flag_var)
-    elif call_time and _is_model_input(ctx, flag_name, bool(constant)):
-        flag = ctx.ensure_external_flag(flag_name, None)
-    else:
-        flag = None
+    flag = flag_value(ctx, flag_name if call_time else "", flag_var)
     if flag is None:
         training = ctx.builder.add_initializer_from_scalar(
             name=ctx.fresh_name("training"),
@@ -120,6 +126,16 @@ def _ratio(ctx: LoweringContextProtocol, rate: float) -> ir.Value:
     return ctx.builder.add_initializer_from_scalar(
         name=ctx.fresh_name("ratio"), value=np.asarray(rate, dtype=np.float32)
     )
+
+
+def flag_value(ctx: LoweringContextProtocol, name: str, var: Any) -> ir.Value | None:
+    """The value of a flag that the model decides about, or None if it is fixed."""
+    constant = ctx.try_evaluate_const(var)
+    if constant is None:
+        return ctx.get_value_for_var(var)
+    if _is_model_input(ctx, name, bool(constant)):
+        return ctx.ensure_external_flag(name, None)
+    return None
 
 
 def _is_model_input(ctx: LoweringContextProtocol, name: str, value: bool) -> bool:

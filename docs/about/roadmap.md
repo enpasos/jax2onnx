@@ -74,6 +74,8 @@ section lists what else changes.
   to proceed.
 - **Dropout masks match JAX.** With `prng_mode="onnx"`, a layer draws a mask of its own.
   Dropout in attention layers was left out before.
+- **Every export uses its own `prng_mode`.** If a function with `jax.jit` was exported
+  again with another mode, the new model still used the first one.
 - **Flax transformations keep their variables.** Models can use `nnx.jit`, `nnx.remat`,
   `nnx.scan`, `nnx.vmap` and `nnx.cond` inside, and also `nnx.RNN`, `sow` and `perturb`.
 - **Invalid models are refused.** Every node is compared with the operators of the target

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 import functools
 from typing import Any, Final
 
-from flax import nnx
+from flax import linen, nnx
 from flax.errors import TraceContextError
 import jax
 import numpy as np
@@ -627,6 +627,24 @@ def trace_call_state(
         return _trace_call(function, [active_source_names(), reachable], *specs)
 
 
+@contextmanager
+def _rewound_after_an_error(modules: Sequence[SourceNames | None]) -> Iterator[None]:
+    """Let Flax Linen draw the same random numbers if a call is traced once more."""
+    counters = [
+        module.scope.rng_counters
+        for names in modules
+        for module in (() if names is None else names.objects)
+        if isinstance(module, linen.Module) and module.scope is not None
+    ]
+    before = [dict(counter) for counter in counters]
+    try:
+        yield
+    except Exception:
+        for counter, values in zip(counters, before):
+            counter.update(values)
+        raise
+
+
 def _trace_call(
     function: Callable[..., Any], modules: Sequence[SourceNames | None], *specs: Any
 ) -> tuple[ClosedJaxpr, CallState]:
@@ -641,4 +659,5 @@ def _trace_call(
             return result, state.collect()
 
     name_in_errors(traced, function)
-    return jax.make_jaxpr(traced)(*specs), states[0]
+    with _rewound_after_an_error(modules):
+        return jax.make_jaxpr(traced)(*specs), states[0]

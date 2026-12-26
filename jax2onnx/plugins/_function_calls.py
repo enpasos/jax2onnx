@@ -6,16 +6,17 @@ A call is traced at the moment when it happens, and the lowering uses this
 recording. So the function sees the weights, settings and Python values of that
 moment, as it does in JAX. The recording is a JAXPR. Its operands are
 
-* the arrays among the arguments, also those inside lists and dictionaries, and
+* the arrays among the arguments, also those inside lists and dictionaries,
 * traced arrays that the function takes from its surroundings, for example a
-  weight that the exported program calculated.
+  weight that the exported program calculated, and
+* the flags of the exported program that the call receives.
 
 All other arguments keep their Python values, and modules stay what they are.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import partial
@@ -45,15 +46,14 @@ from jax2onnx.converter.name_scopes import inside_module, linen_path
 from jax2onnx.converter.pytree_io import leaves_with_paths, path_name, unique_names
 from jax2onnx.converter.source_names import SourceNames, active_source_names
 from jax2onnx.ir_utils import same_payload
-from jax2onnx.plugins._function_keys import snapshot_static_value
 from jax2onnx.plugins._module_state import (
+    CallState,
     is_watched,
     name_in_errors,
     trace_call_state,
-    trace_module_state,
-    watch_callable,
 )
 from jax2onnx.plugins._optional_libraries import is_usable
+from jax2onnx.plugins._runtime_flags import runtime_flag_scope, runtime_flags
 
 
 _Structure = TypeVar("_Structure")
@@ -110,14 +110,12 @@ class FunctionCall:
     """One call. As a parameter of a primitive, it is only equal to itself."""
 
     settings: FunctionSettings
-    function: Callable[..., Any]
     owner: object  # the module that is called, or the function itself
     path: str | None  # of the owner in the exported callable
-    arguments: tuple[tuple[Any, ...], dict[str, Any]]
     names: tuple[str, ...]  # one for each operand
+    flags: tuple[str, ...]  # the last operands, which are inputs of the model
     result_names: tuple[str, ...]
     returned: int  # number of returned arrays; new module state follows them
-    taken: tuple[Any, ...]  # the last operands, taken from the surroundings
     body: ClosedJaxpr
     context: TraceContext
 
@@ -131,17 +129,6 @@ class FunctionCall:
     @property
     def results(self) -> list[ShapedArray]:
         return [variable.aval for variable in self.body.jaxpr.outvars]
-
-    @property
-    def argument_values(self) -> dict[str, Any]:
-        """The Python value of each parameter; arrays only have a placeholder."""
-        args, kwargs = self.arguments
-        try:
-            bound = inspect.signature(self.function).bind(*args, **kwargs)
-        except (TypeError, ValueError):
-            return dict(kwargs)
-        bound.apply_defaults()
-        return {**bound.arguments, **kwargs}
 
 
 def is_module(value: object) -> bool:
@@ -243,15 +230,44 @@ def _split_arguments(
     return (positional, keywords), operands, names
 
 
-def _snapshot(
+def _received_flags(
+    function: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> dict[str, bool]:
+    """The flags of the model among the arguments, also those with a default value.
+
+    The arguments contain only the value of a flag. One with another value, such as
+    that of a dropout which is always active, is not the flag.
+    """
+    values = kwargs
+    if runtime_flags():
+        try:
+            bound = inspect.signature(function).bind(*args, **kwargs)
+        except (TypeError, ValueError):
+            pass
+        else:
+            bound.apply_defaults()
+            values = {**bound.arguments, **kwargs}
+    return {
+        name: flag
+        for name, flag in runtime_flags().items()
+        if isinstance(value := values.get(name), (bool, np.bool_)) and value == flag
+    }
+
+
+def _with_flag_operands(
+    function: Callable[..., Any],
     arguments: tuple[tuple[Any, ...], dict[str, Any]],
+    flags: Mapping[str, bool],
+    first: int,
 ) -> tuple[tuple[Any, ...], dict[str, Any]]:
-    """The arguments with copies of their lists, dictionaries and NumPy arrays."""
+    """Replace ``flags`` by the places of operands, beginning with ``first``."""
     args, kwargs = arguments
-    return (
-        tuple(snapshot_static_value(value) for value in args),
-        {name: snapshot_static_value(value) for name, value in kwargs.items()},
-    )
+    places: dict[str, Any] = {
+        name: _Operand(first + index) for index, name in enumerate(flags)
+    }
+    names = _positional_names(function, len(args))
+    args = tuple(places.pop(name, value) for name, value in zip(names, args))
+    return args, {**kwargs, **places}
 
 
 def _positional_names(function: Callable[..., object], count: int) -> list[str]:
@@ -274,6 +290,8 @@ def _positional_names(function: Callable[..., object], count: int) -> list[str]:
 
 
 def _specification(value: Any) -> jax.ShapeDtypeStruct:
+    if isinstance(value, bool):  # a flag
+        return jax.ShapeDtypeStruct((), np.bool_)
     aval = getattr(value, "aval", None)
     if aval is not None:
         return jax.ShapeDtypeStruct(aval.shape, aval.dtype, weak_type=aval.weak_type)
@@ -288,7 +306,14 @@ class CallResult:
     names: tuple[str, ...]  # one for each array
 
     @classmethod
-    def split(cls, result: Any) -> tuple[CallResult, list[Any]]:
+    def split(
+        cls, result: Any, flags: Mapping[int, bool]
+    ) -> tuple[CallResult, list[Any]]:
+        """Replace the arrays in ``result`` by their places.
+
+        A flag of the model stays a Python value; ``flags`` has the identity of its
+        array in the trace.
+        """
         paths = [path for path, _ in leaves_with_paths(result)]
         names = dict(zip(map(keystr, paths), default_output_names(result)))
         arrays: list[Any] = []
@@ -309,6 +334,8 @@ class CallResult:
         def place(path: tuple[Any, ...], leaf: Any) -> Any:
             if is_module(leaf):
                 return split_module(path, leaf)
+            if id(leaf) in flags:
+                return flags[id(leaf)]
             if not _is_array(leaf):
                 return leaf
             arrays.append(leaf)
@@ -321,35 +348,45 @@ class CallResult:
         return _insert(self.structure, arrays)
 
 
-_Traced = TypeVar("_Traced")
-
-
 def _trace(
-    trace: Callable[..., _Traced],
     function: Callable[..., Any],
     path: str | None,
     arguments: tuple[tuple[Any, ...], dict[str, Any]],
     specs: Sequence[jax.ShapeDtypeStruct],
+    flags: Mapping[str, bool],
     context: TraceContext,
-) -> tuple[_Traced, CallResult]:
-    """Trace a call with ``trace``; also describe what the function returned."""
+) -> tuple[ClosedJaxpr, CallState, CallResult]:
+    """Trace a call; also describe what it changed and what it returned.
+
+    The last ones of ``specs`` belong to ``flags``.
+    """
     returned: list[CallResult] = []
+    first = len(specs) - len(flags)
 
     def call(*values: Any) -> list[Any]:
+        known = dict(zip(map(id, values[first:]), flags.values()))
         with context.restored():
             args, kwargs = _insert(arguments, values)
-            result, arrays = CallResult.split(function(*args, **kwargs))
+            result, arrays = CallResult.split(function(*args, **kwargs), known)
         returned[:] = [result]
         return arrays
 
     # The operands are the arrays in the arguments, so they need other names.
     setattr(call, "__signature__", inspect.signature(call))
     name_in_errors(call, function)
-    # A double precision operand keeps its type where the call itself turns
-    # double precision off.
-    with inside_module(path or ""), outside_named_scopes(), jax.enable_x64(True):
-        traced = trace(call, partial(function, *arguments[0], **arguments[1]), *specs)
-    return traced, returned[0]
+    # A function inside this one receives the flags that this one passes on. A
+    # double precision operand keeps its type where the call itself turns double
+    # precision off.
+    with (
+        inside_module(path or ""),
+        outside_named_scopes(),
+        runtime_flag_scope({}),
+        jax.enable_x64(True),
+    ):
+        body, state = trace_call_state(
+            call, partial(function, *arguments[0], **arguments[1]), *specs
+        )
+    return body, state, returned[0]
 
 
 def _with_operands(
@@ -396,34 +433,56 @@ def record_call(
     Return it with its operands, and a function that takes the results of the
     recorded operations and does the rest of the call.
     """
+    record = partial(_record_call, settings, function, owner, args, kwargs)
+    recorded = None
+    usable: dict[str, bool] = {}
+    for name, flag in _received_flags(function, args, kwargs).items():
+        try:
+            recorded = record({**usable, name: flag})
+        except Exception:
+            # Python code needs the value of this flag, for example in an ``if``. So
+            # the flag keeps the value that it has in this call. Any other error
+            # comes again below.
+            continue
+        usable[name] = flag
+    return recorded or record({})
+
+
+def _record_call(
+    settings: FunctionSettings,
+    function: Callable[..., Any],
+    owner: object,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    flags: Mapping[str, bool],
+) -> tuple[FunctionCall, list[Any], Callable[[Sequence[Any]], Any]]:
+    """Trace a call with ``flags`` as additional operands."""
     context = TraceContext.current()
     arguments, operands, names = _split_arguments(function, args, kwargs)
-    specs = [_specification(value) for value in operands]
+    count = len(operands)
+    arguments = _with_flag_operands(function, arguments, flags, first=count)
+    specs = [_specification(value) for value in (*operands, *flags.values())]
     exported = active_source_names()
     path = (None if exported is None else exported.name(owner)) or linen_path(owner)
-    (body, state), result = _trace(
-        trace_call_state, function, path, arguments, specs, context
-    )
-    taken = tuple(value for value in body.consts if isinstance(value, Tracer))
+    body, state, result = _trace(function, path, arguments, specs, flags, context)
+    taken = [value for value in body.consts if isinstance(value, Tracer)]
     if taken:
         paths = SourceNames(partial(function, *args, **kwargs))
         names += [
             paths.path(value) or f"captured_{index}"
             for index, value in enumerate(taken)
         ]
-    body = _with_operands(body, taken, len(operands))
-    operands += taken
+    body = _with_operands(body, taken, count)
+    operands += [*taken, *flags.values()]
     body, state_names = state.select(body, operands)
     call = FunctionCall(
         settings,
-        function,
         owner,
         path,
-        _snapshot(arguments),
-        tuple(unique_names(names)),
+        tuple(unique_names((*names, *flags))),
+        tuple(flags),
         (*result.names, *state_names),
         len(result.names),
-        taken,
         body,
         context,
     )
@@ -433,54 +492,6 @@ def record_call(
         return result.restore(arrays)
 
     return call, operands, finish
-
-
-def record_with_flags(
-    call: FunctionCall, flags: Sequence[str]
-) -> tuple[ClosedJaxpr, Sequence[str]]:
-    """Trace a call again with the arguments ``flags`` as additional operands.
-
-    Also return the flags that are operands. Python code can need the value of a flag,
-    for example in an ``if``. Such a flag keeps the value that it has in ``call``.
-    """
-    if not flags:
-        return call.body, []
-    try:
-        return _trace_with_flags(call, flags), flags
-    except jax.errors.ConcretizationTypeError:
-        others = flags if len(flags) > 1 else []
-        free = [flag for flag in others if record_with_flags(call, [flag])[1]]
-    return record_with_flags(call, free if len(free) < len(flags) else free[:1])
-
-
-def _trace_with_flags(call: FunctionCall, flags: Sequence[str]) -> ClosedJaxpr:
-    args, kwargs = call.arguments
-    count = len(call.names) - len(call.taken)
-    specs = [_specification(v) for v in call.body.jaxpr.invars[:count]]
-    given = {name: _Operand(count + index) for index, name in enumerate(flags)}
-    values = call.argument_values
-    specs += [_specification(np.asarray(values[name])) for name in flags]
-    positional = list(args)
-    for index, name in enumerate(_positional_names(call.function, len(args))):
-        if name in given:
-            positional[index] = given.pop(name)
-
-    def trace(function: Callable[..., Any], objects: Any, *specs: Any) -> ClosedJaxpr:
-        def watched(*values: Any) -> Any:
-            watch_callable(objects)
-            return function(*values)
-
-        return trace_module_state(watched, *specs)
-
-    body, _ = _trace(
-        trace,
-        call.function,
-        call.path,
-        (tuple(positional), {**kwargs, **given}),
-        specs,
-        call.context,
-    )
-    return _with_operands(body, call.taken, count)
 
 
 def record_batched_call(
