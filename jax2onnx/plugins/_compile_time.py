@@ -28,7 +28,7 @@ _SURROUNDING_TRACE: ContextVar[object | None] = ContextVar(
 )
 
 
-def _is_exporting() -> bool:
+def is_exporting() -> bool:
     """Whether this thread exports a program."""
     return bool(PLUGIN_JIT_CONTEXT.value) or _SURROUNDING_TRACE.get() is not None
 
@@ -39,7 +39,7 @@ def is_outside_export(arguments: Any) -> bool:
     The call can come from another thread. It can also come later, if a module imported
     the function during an export. An export itself computes constants with JAX.
     """
-    if not _is_exporting():
+    if not is_exporting():
         return True
     surrounding = _SURROUNDING_TRACE.get()
     if surrounding is None:
@@ -67,7 +67,7 @@ def original_functions_at_compile_time() -> Iterator[None]:
 
     @contextmanager
     def ensure_compile_time_eval() -> Iterator[None]:
-        if not _is_exporting():
+        if not is_exporting():
             with original():
                 yield
             return

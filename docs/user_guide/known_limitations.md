@@ -156,6 +156,12 @@ model = to_onnx(embed, [jax.ShapeDtypeStruct(shape, jnp.float32)])
 The model does not check these sizes. For another size, it can stop with an error or
 return an array of another shape. Two axes with the same name have the same size.
 
+A program can also decide by an unknown size `n`. For JAX, `n == 3` is then `False` and
+`n % 2` counts as true, so the model contains only one path of `if n % 2:`. If this can be
+wrong, the export gives a warning that names the line. Use a calculation that suits every
+size, such as `x[: n // 2 * 2]` to drop the last element of an odd number. Or name the
+accepted sizes: for `"2*N"`, `n % 2` is 0.
+
 ### Linear algebra
 
 These functions accept matrices of every size that is known at export, and any number

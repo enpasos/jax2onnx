@@ -53,6 +53,7 @@ from jax2onnx.plugins._function_calls import (
     without_unused_state,
 )
 from jax2onnx.plugins._function_keys import static_value_key
+from jax2onnx.plugins._undecided_sizes import undecided_sizes_reported
 from jax2onnx.plugins.jax._autodiff_utils import (
     derive_missing_rules,
     differentiate,
@@ -1075,7 +1076,11 @@ def apply_monkey_patches() -> Iterator[None]:
     count nested uses, then restore the original attribute on exit so user code
     stays pristine once conversion finishes.
     """
-    with PLUGIN_JIT_CONTEXT(True), original_functions_at_compile_time():
+    with (
+        PLUGIN_JIT_CONTEXT(True),
+        original_functions_at_compile_time(),
+        undecided_sizes_reported(),
+    ):
         touched: list[tuple[Any, str]] = []
         try:
             for patch_fn, targets, attr in _iter_patch_specs():
