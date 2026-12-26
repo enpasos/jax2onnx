@@ -219,7 +219,8 @@ def _maybe_inline_constant_broadcast(
     if target_dtype is not None and broadcasted.dtype != target_dtype:
         broadcasted = np.asarray(broadcasted, dtype=target_dtype)
 
-    ctx.bind_const_for_var(out_var, np.asarray(broadcasted))
+    name = ctx.derived_name(x_val, "const", "expanded")
+    ctx.bind_const_for_var(out_var, np.asarray(broadcasted), name=name)
     return True
 
 

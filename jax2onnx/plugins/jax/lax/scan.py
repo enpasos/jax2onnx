@@ -719,11 +719,15 @@ class ScanPlugin(PrimitiveLeafPlugin):
         body_ctx = make_subgraph_context(ctx, prefix="scan_loop")
         call_parameters = LoopCallParameters(ctx, body_ctx)
         body_ctx.bind_captured_arrays(body.constvars, eqn.params["jaxpr"].consts)
-        step, condition = create_loop_header_inputs(body_ctx, prefix="scan_loop")
+        step, condition = create_loop_header_inputs(body_ctx)
 
         state = []
         for index, var in enumerate(body.invars[:num_state]):
             value = body_ctx.add_input_for_invar(var, index + 2)
+            if index < num_consts:
+                body_ctx.name_capture(value, operands[index], ctx)
+            else:
+                value.name = body_ctx.fresh_name("carry")
             _forget_sizes(value)
             state.append(value)
         arrays = [

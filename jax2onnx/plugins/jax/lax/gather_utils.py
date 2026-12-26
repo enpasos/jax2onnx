@@ -189,7 +189,9 @@ def _emit(
         shape = shape[:-1]
     if known is not None:
         known = np.asarray(known).astype(np.int64).reshape(shape)
-        positions = _const_i64(ctx, known, "indices")
+        types = (np.int64,) if axis is None else (np.int32, np.int64)
+        captured = ctx.captured_indices(known, types)
+        positions = captured or _const_i64(ctx, known, "indices")
     else:
         positions = ctx.require_value_for_var(indices)
     if not are_valid:

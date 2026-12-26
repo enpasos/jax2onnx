@@ -287,10 +287,7 @@ def _build_loop_body_graph(
     body_ctx = make_subgraph_context(ctx, prefix="while_body")
     call_parameters = LoopCallParameters(ctx, body_ctx)
 
-    iter_input, cond_input = create_loop_header_inputs(
-        body_ctx,
-        prefix="while_body",
-    )
+    iter_input, cond_input = create_loop_header_inputs(body_ctx)
 
     predicate_input: ir.Value | None = None
     if predicate_template is not None:
@@ -315,8 +312,9 @@ def _build_loop_body_graph(
         cloned = clone_value_for_subgraph(
             body_ctx,
             tmpl_val,
-            name_hint="loop_const_in",
+            name_hint="capture",
         )
+        body_ctx.name_capture(cloned, tmpl_val, ctx)
         body_ctx.builder.inputs.append(cloned)
         body_ctx.bind_value_for_var(var, cloned)
         const_inputs.append(cloned)
@@ -326,8 +324,9 @@ def _build_loop_body_graph(
         cloned = clone_value_for_subgraph(
             body_ctx,
             tmpl_val,
-            name_hint="loop_cond_const_in",
+            name_hint="capture",
         )
+        body_ctx.name_capture(cloned, tmpl_val, ctx)
         body_ctx.builder.inputs.append(cloned)
         cond_const_inputs.append(cloned)
 
@@ -337,7 +336,7 @@ def _build_loop_body_graph(
         cloned = clone_value_for_subgraph(
             body_ctx,
             tmpl_val,
-            name_hint="loop_state_in",
+            name_hint="carry",
         )
         body_ctx.builder.inputs.append(cloned)
         body_ctx.bind_value_for_var(var, cloned)

@@ -10,7 +10,6 @@ import onnx_ir as ir
 import pytest
 
 from jax2onnx import onnx_function, to_onnx
-from jax2onnx.converter.conversion_api import _apply_late_ir_attr_overrides
 from jax2onnx.converter.function_scope import (
     FunctionKey,
     FunctionRegistry,
@@ -43,7 +42,6 @@ def test_function_finalization_owns_its_body_and_preserves_metadata():
         metadata_props={"node": "preserved"},
         output=output,
     )
-    scope.ctx.add_node_attr_override("activation", {"alpha": 0.4})
 
     function = scope.end([output])
 
@@ -68,11 +66,8 @@ def test_function_finalization_owns_its_body_and_preserves_metadata():
     assert node.metadata_props["node"] == "preserved"
     assert function.opset_imports == {"": 21, "custom.Activation.1": 21}
 
-    # Late overrides apply to the finalized function, without mutating staging IR.
-    model = ir.Model(parent.builder.graph, ir_version=10)
-    model.functions[function.identifier()] = function
-    _apply_late_ir_attr_overrides(model, parent)
-    assert node.attributes["alpha"].as_float() == pytest.approx(0.4)
+    # Changes of the finalized function and of the staging IR stay apart.
+    node.attributes["alpha"] = ir.AttrFloat32("alpha", 0.4)
     assert tuple(staging_graph)[0].attributes["alpha"].as_float() == pytest.approx(0.2)
     staging_graph.metadata_props["body"] = "changed after finalization"
     assert function.graph.metadata_props["body"] == "preserved"
@@ -90,7 +85,7 @@ def test_function_scope_finalizes_once_and_registry_retains_the_native_definitio
     with pytest.raises(RuntimeError, match="only be called once"):
         scope.begin([])
 
-    key = FunctionKey("Identity", (), ())
+    key = FunctionKey("Identity", None, "body", ())
     registry = FunctionRegistry()
     registry.put(key, function)
     assert registry.get(key) is function

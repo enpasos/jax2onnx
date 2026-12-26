@@ -101,7 +101,9 @@ from jax2onnx.converter.ir_postprocess import postprocess_ir_model
 from jax2onnx.converter.pytree_io import CallArguments
 from jax2onnx.converter.state_inputs import StateInput, prepare_state_inputs
 from jax2onnx.plugins.plugin_system import onnx_function as onnx_function_impl
+from jax2onnx.plugins.plugin_system import undecorated
 from jax2onnx.plugins.jax.random._prng_mode import (
+    DEFAULT_PRNG_MODE,
     PrngMode,
     normalize_prng_mode,
     prng_mode_scope,
@@ -441,7 +443,7 @@ def to_onnx(
     output_names: Optional[Sequence[str]] = None,
     export_mode: ExportMode = "standard",
     normalization_mode: NormalizationMode = "auto",
-    prng_mode: PrngMode = "onnx",
+    prng_mode: PrngMode = DEFAULT_PRNG_MODE,
     state: Optional[Sequence[StateInput]] = None,
     allow_unused_state: bool = False,
     **removed_options: Never,
@@ -503,6 +505,8 @@ def to_onnx(
         TypeError: If an argument is unknown or has the wrong type.
         ValueError: If an argument has an invalid value, or if `output_path` is
             missing for `return_mode="file"`.
+        UnfaithfulExportError: If the model would behave differently from `fn`. The
+            message explains the difference and lists the ways to proceed.
 
     Example:
         ```python
@@ -622,6 +626,8 @@ def to_onnx(
                 f"output_names collide with names reserved by input_params: {names}."
             )
 
+    # The main graph shows the operations of the exported function itself.
+    fn = undecorated(fn)
     reserved_state_names = set(param_map)
     reserved_state_names.update(
         normalized_input_names

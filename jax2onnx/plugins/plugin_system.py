@@ -6,14 +6,11 @@ import functools
 import re
 import importlib
 import inspect
-import itertools
 import logging
 import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Collection
 from contextlib import contextmanager, ExitStack
-from contextvars import ContextVar
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import (
     Any,
@@ -26,14 +23,10 @@ from typing import (
     Optional,
     Sequence,
     Set,
-    TypeVar,
     Union,
-    cast,
 )
 
 import jax
-import jax.tree_util as jtu
-import numpy as np
 import onnx_ir as ir
 
 from jax2onnx.plugins._compile_time import (
@@ -49,24 +42,38 @@ from jax2onnx.plugins._patching import (
     restore_attribute,
     stored_attribute,
 )
-from jax2onnx.plugins._function_keys import snapshot_static_value, static_value_key
+from jax2onnx.plugins._function_calls import (
+    FunctionCall,
+    FunctionSettings,
+    RecordedBody,
+    drop_unused_state,
+    record_batched_call,
+    record_call,
+    record_with_flags,
+    without_unused_state,
+)
+from jax2onnx.plugins._function_keys import static_value_key
 from jax2onnx.plugins._undecided_sizes import undecided_sizes_reported
-from jax2onnx.plugins.jax._autodiff_utils import derive_missing_rules
+from jax2onnx.plugins.jax._autodiff_utils import (
+    derive_missing_rules,
+    differentiate,
+    register_jvp_rule,
+)
 from jax2onnx._compat.jax import (
     NOT_MAPPED,
     ClosedJaxpr,
     JaxprEqn,
-    Literal,
     Primitive,
-    ShapedArray,
-    Tracer,
-    Var,
     batching,
     ensure_batching_not_mapped_attr,
-    explicit_x64_dtypes,
 )
 from jax2onnx.converter.function_scope import FunctionScope, FunctionKey
-from jax2onnx.converter.optimizer_graph_utils import consumers_in_graph
+from jax2onnx.converter.name_scopes import (
+    bound_method,
+    linen_scope,
+    module_call_scopes,
+)
+from jax2onnx.converter.pytree_io import unique_names
 from jax2onnx.converter.lowering_dispatch import (
     lower_jaxpr_with_plugins,
 )
@@ -74,10 +81,8 @@ from jax2onnx.converter.lowering_registry import PluginRegistry
 from jax2onnx.converter.typing_support import (
     LoweringContextProtocol,
     ConverterContext,
-    NativeLoweringContext,
     PrimitiveLowering,
     RngTrace,
-    SymbolicDimOrigin,
 )
 
 logger: logging.Logger = logging.getLogger("jax2onnx.plugins.plugin_system")
@@ -110,50 +115,17 @@ PatchSpec = tuple[PatchCallable, list[Any], str]
 # Primitive names of @onnx_function calls: f"{prefix}{qualified target}".
 ONNX_FUNCTION_PRIMITIVE_PREFIX: Final[str] = "onnx_fn::"
 
+# Attribute of the function that takes the place of a decorated one: its plugin.
+_WRAPPER_PLUGIN: Final[str] = "__j2o_onnx_function_plugin__"
+
+# Attribute of the patched ``__call__`` of a decorated class: what the class stores.
+_PATCHED_CALL: Final[str] = "__j2o_patched_call__"
+
 # Qualified target name -> FunctionPlugin (for reference)
 ONNX_FUNCTION_PLUGIN_REGISTRY: Dict[str, "FunctionPlugin"] = {}
 
-# Store instance objects for class-based call targets
-INSTANCE_MAP2: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
-
-# id(instance) -> (weak reference to the instance, its key in INSTANCE_MAP2)
-_INSTANCE_KEYS: dict[int, tuple[weakref.ReferenceType[Any], int]] = {}
-_NEXT_INSTANCE_KEY: Iterator[int] = itertools.count(1)
-
-
-def _instance_key(instance: object) -> int:
-    """Register ``instance`` and return a key that no other object receives.
-
-    The key becomes a parameter of the function primitive, and JAX caches
-    abstract evaluation by primitive, input types and parameters. An ``id`` is
-    free for a new object once its owner dies, so a later instance at the same
-    address would be given the output type of the dead one.
-    """
-    address = id(instance)
-    entry = _INSTANCE_KEYS.get(address)
-    if entry is not None and entry[0]() is instance:
-        return entry[1]
-    key = next(_NEXT_INSTANCE_KEY)
-
-    def _forget(reference: weakref.ReferenceType[Any]) -> None:
-        current = _INSTANCE_KEYS.get(address)
-        if current is not None and current[0] is reference:
-            del _INSTANCE_KEYS[address]
-
-    _INSTANCE_KEYS[address] = (weakref.ref(instance, _forget), key)
-    INSTANCE_MAP2[key] = instance
-    return key
-
-
-# Track @onnx_function hits (optional)
-_ONNX_FN_HITS: ContextVar[frozenset[str]] = ContextVar(
-    "_ONNX_FN_HITS", default=frozenset()
-)
-
-# During function body build, prevent that function from rebinding itself
-_IN_FUNCTION_BUILD: ContextVar[frozenset[str]] = ContextVar(
-    "_IN_FUNCTION_BUILD", default=frozenset()
-)
+# Identity of a decorated class or function -> FunctionPlugin, while it exists
+_DECORATED_TARGETS: Dict[int, "FunctionPlugin"] = {}
 
 # Optional examples registry (used by docs/test generation tooling)
 EXAMPLE_REGISTRY: Dict[str, dict[str, Any]] = {}
@@ -307,102 +279,6 @@ class _DynamicParamWrapper:
 
     def __eq__(self, other: object) -> bool:  # pragma: no cover - trivial
         return isinstance(other, _DynamicParamWrapper) and other.value is self.value
-
-
-@dataclass(frozen=True)
-class _DynamicParamRef:
-    """Hashable reference to a keyword value carried as a primitive operand."""
-
-    index: int
-
-
-@dataclass(frozen=True)
-class _StaticParam:
-    """Hashable static configuration for JAX's primitive-parameter caches."""
-
-    value: object = field(compare=False, hash=False, repr=False)
-    signature: tuple[object, ...]
-
-
-@dataclass(frozen=True)
-class _FunctionTraceContext:
-    """Effective precision settings needed when a function body is traced later."""
-
-    x64: bool
-    matmul_precision: str | None
-    explicit_x64: str
-    dtype_promotion: str
-
-
-def _capture_function_trace_context() -> _FunctionTraceContext:
-    return _FunctionTraceContext(
-        bool(jax.config.jax_enable_x64),
-        jax.config.jax_default_matmul_precision,
-        jax.config.jax_explicit_x64_dtypes.name.lower(),
-        str(jax.config.jax_numpy_dtype_promotion),
-    )
-
-
-def _function_trace_context(params: Mapping[str, object]) -> _FunctionTraceContext:
-    for value in params.values():
-        if isinstance(value, _FunctionTraceContext):
-            return value
-    raise RuntimeError("[onnx_function] Missing call-site precision context")
-
-
-@contextmanager
-def _restore_function_trace_context(context: _FunctionTraceContext) -> Iterator[None]:
-    with (
-        jax.enable_x64(context.x64),
-        jax.default_matmul_precision(context.matmul_precision),
-        explicit_x64_dtypes(context.explicit_x64),
-        jax.numpy_dtype_promotion(context.dtype_promotion),
-    ):
-        yield
-
-
-_Operand = TypeVar("_Operand")
-
-
-def _pack_function_arguments(
-    args: tuple[object, ...], kwargs: Mapping[str, object]
-) -> tuple[tuple[object, ...], dict[str, object]]:
-    """Encode dynamic dependencies and hashable static configuration for JAX."""
-    operands = list(args)
-    params: dict[str, object] = {}
-    for name, value in kwargs.items():
-        if isinstance(value, (Tracer, jax.Array)):
-            params[name] = _DynamicParamRef(len(operands))
-            operands.append(value)
-        else:
-            frozen_value = snapshot_static_value(value)
-            params[name] = _StaticParam(frozen_value, static_value_key(frozen_value))
-    context_name = "_jax2onnx_trace_context"
-    while context_name in params:
-        context_name += "_"
-    params[context_name] = _capture_function_trace_context()
-    return tuple(operands), params
-
-
-def _unpack_function_arguments(
-    operands: Sequence[_Operand], params: Mapping[str, object]
-) -> tuple[tuple[_Operand, ...], dict[str, object]]:
-    """Restore positional arguments and kwargs from the shared primitive format."""
-    keyword_count = sum(
-        isinstance(value, _DynamicParamRef) for value in params.values()
-    )
-    positional_count = len(operands) - keyword_count
-    kwargs: dict[str, object] = {}
-    for name, value in params.items():
-        if isinstance(value, _FunctionTraceContext):
-            continue
-        elif isinstance(value, _DynamicParamRef):
-            kwargs[name] = operands[value.index]
-        elif isinstance(value, _StaticParam):
-            kwargs[name] = value.value
-        else:
-            kwargs[name] = value
-    return tuple(operands[:positional_count]), kwargs
 
 
 class _ConstructAndCall:
@@ -607,17 +483,22 @@ def _activate_full_plugin_worlds_for_body() -> Iterator[None]:
             if isinstance(prim, Primitive):
                 leaf_prims.append(prim)
         derive_missing_rules(leaf_prims)
+        # Last, so that the scopes surround the patched calls.
+        stack.enter_context(module_call_scopes())
         yield
 
 
 def _qualname_of_target(target: Any) -> str:
-    if inspect.isclass(target):
-        return f"{target.__module__}.{target.__name__}"
-    elif callable(target):
-        mod = inspect.getmodule(target)
-        return f"{(mod.__name__ if mod else '<unknown>')}.{target.__name__}"
-    else:
-        return repr(target)
+    module = target.__module__ if inspect.isclass(target) else inspect.getmodule(target)
+    name = getattr(module, "__name__", module) or "<unknown>"
+    return f"{name}.{target.__name__}"
+
+
+def _parameters(function: Callable[..., object]) -> Mapping[str, inspect.Parameter]:
+    try:
+        return inspect.signature(function).parameters
+    except (TypeError, ValueError):
+        return {}
 
 
 # ------------------------------------------------------------------------------
@@ -625,28 +506,15 @@ def _qualname_of_target(target: Any) -> str:
 # ------------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class DynamicCapture:
-    """One ordered function parameter and its already-bound parent value."""
-
-    name: str
-    spec: jax.ShapeDtypeStruct
-    value: ir.Value
-
-
-@dataclass(frozen=True)
-class FunctionCaptures:
-    """Call arguments, kept in signature order for tracing and call emission."""
-
-    dynamic: tuple[DynamicCapture, ...]
-    static_kwargs: Mapping[str, object]
-    signature: tuple[tuple[str, tuple[object, ...]], ...]
-
-
 class FunctionPlugin(PrimitivePlugin):
     """
     Wrap a decorated target (class or function) in a JAX Primitive
     ('onnx_fn::<qualified>') and lower each call to an ONNX Function def + call-site.
+
+    A plugin does not keep its target alive: a program can decorate a function
+    inside of another one, each time that it runs. Targets with the same qualified
+    name share the primitive. A recorded call has the settings of its target, so
+    each of their plugins can lower it.
     """
 
     def __init__(
@@ -658,304 +526,155 @@ class FunctionPlugin(PrimitivePlugin):
         namespace: str | None = None,
     ) -> None:
         self.name = primitive_name
-        self.target = target
         self.unique = bool(unique)
         self.namespace = _normalize_namespace(namespace)
         # Optional human-readable override for the function base name/op_type.
         # When unset, we fall back to the underlying callable name.
         self.display_name: str | None = None
-        self._qualified_target = _qualname_of_target(target)
-        self.primitive = Primitive(primitive_name)
-        self.primitive.def_abstract_eval(self._abstract_eval_with_kwargs)
-        self.primitive.def_impl(self._primitive_impl)
-        batching.primitive_batchers[self.primitive] = self._batching_rule
-        self._orig_fn: Callable[..., Any] | None = None  # set by patch wrapper
-        self._unbound_orig_fn: Callable[..., Any] | None = None
+        self.primitive = _function_primitive(primitive_name)
+        key = id(target)
+        self._target = _weak_reference(
+            target, lambda: _DECORATED_TARGETS.pop(key, None)
+        )
+        self._wrapper: Callable[[], Callable[..., Any] | None] = lambda: None
 
-    def _resolve_orig_fn(
-        self, instance_key: object | None = None
-    ) -> Callable[..., Any] | None:
-        if isinstance(instance_key, int):
-            instance = INSTANCE_MAP2.get(instance_key)
-            unbound = self._unbound_orig_fn
-            if instance is not None and unbound is not None:
-                return cast(
-                    Callable[..., Any],
-                    unbound.__get__(instance, type(instance)),
-                )
-        return self._orig_fn
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Tools such as cloudpickle store the functions of a notebook with all that
+        # they refer to.
+        settings = self.unique, self.namespace, self.display_name
+        return _decorated_target_plugin, (self.target, *settings)
+
+    @property
+    def target(self) -> Any:
+        """The decorated class or function, or None if it does not exist any more."""
+        return self._target()
+
+    @property
+    def wrapper(self) -> Callable[..., Any] | None:
+        """The function that takes the place of the target; classes keep theirs."""
+        return self._wrapper()
+
+    @property
+    def settings(self) -> FunctionSettings:
+        name = self.display_name or getattr(self.target, "__name__", "") or "Function"
+        return FunctionSettings(self.name, name, self.namespace, self.unique)
 
     # Implement abstract method (used by monkey-patch activator)
     def get_patch_params(self) -> list[tuple[Any, str, Callable[..., Any]]]:
         info = self.patch_info()
-        targets = info["patch_targets"]
-        patch_func = info["patch_function"]
-        attr = info.get("target_attribute", "__call__")
-        return [(t, attr, patch_func) for t in targets]
+        return [
+            (target, info["target_attribute"], info["patch_function"])
+            for target in info.get("patch_targets", [])
+        ]
 
     def patch_info(self) -> dict[str, Any]:
-        if inspect.isclass(self.target):
+        target = self.target
+        if target is None:
+            return {}
+        if inspect.isclass(target):
             return {
-                "patch_targets": [self.target],
-                "patch_function": self._make_patch_fn(self.primitive, is_class=True),
+                "patch_targets": [target],
+                "patch_function": self._wrap_method,
                 "target_attribute": "__call__",
             }
-        elif callable(self.target):
-            mod = inspect.getmodule(self.target)
-            return {
-                "patch_targets": [mod],
-                "patch_function": self._make_patch_fn(self.primitive, is_class=False),
-                "target_attribute": self.target.__name__,
-            }
-        else:
-            raise TypeError(
-                f"Unsupported target type for patching: {type(self.target)}"
-            )
+        # The decorator returned the wrapper. Its result was dropped if the
+        # module still has the function itself.
+        module = inspect.getmodule(target)
+        name = target.__name__
+        replaces = getattr(module, name, None) is target
+        return {
+            "patch_targets": [module] if replaces else [],
+            "patch_function": lambda original: self.wrapper or self.wrap_function(),
+            "target_attribute": name,
+        }
 
-    @staticmethod
-    def _aval_to_shaped_array(aval: Any) -> ShapedArray:
-        if isinstance(aval, ShapedArray):
-            return aval
-        if hasattr(aval, "shape") and hasattr(aval, "dtype"):
-            return ShapedArray(
-                aval.shape,
-                aval.dtype,
-                weak_type=bool(getattr(aval, "weak_type", False)),
-            )
-        raise TypeError(
-            f"Cannot convert abstract value of type {type(aval)} to ShapedArray."
-        )
+    def _wrap_method(self, original: Callable[..., Any]) -> Callable[..., Any]:
+        # ``original`` no longer tells whether the class stores a static method.
+        stored = inspect.getattr_static(self.target, "__call__")
+        # A call inherited from another decorated class is not a second call.
+        stored = getattr(stored, "__dict__", {}).get(_PATCHED_CALL, stored)
 
-    def _abstract_eval_with_kwargs(self, *args: Any, **kwargs: Any) -> Any:
-        trace_context = _function_trace_context(kwargs)
-        instance_key = kwargs.get("instance_key")
-        orig_fn = self._resolve_orig_fn(instance_key)
-        if orig_fn is None:
-            raise ValueError(f"Original function not set for '{self.name}'")
+        @functools.wraps(original)
+        def wrapper(instance: Any, /, *args: Any, **kwargs: Any) -> Any:
+            method = bound_method(stored, instance)
+            if is_outside_export((args, kwargs)):
+                return method(*args, **kwargs)
+            return self._call(method, instance, args, kwargs)
 
-        specs = [
-            (
-                jax.ShapeDtypeStruct(arg.shape, arg.dtype, weak_type=arg.weak_type)
-                if isinstance(arg, ShapedArray)
-                else arg
-            )
-            for arg in args
-        ]
+        setattr(wrapper, _PATCHED_CALL, stored)
+        return wrapper
 
-        def _call_with_static_kwargs(*operand_args: Any) -> Any:
-            positional_args, call_kwargs = _unpack_function_arguments(
-                operand_args, kwargs
-            )
-            call_kwargs.pop("instance_key", None)
-            with _restore_function_trace_context(trace_context):
-                return orig_fn(*positional_args, **call_kwargs)
+    def wrap_function(self) -> Callable[..., Any]:
+        """A function that calls the target and becomes an ONNX function in exports."""
+        function = self.target
+        is_method = next(iter(_parameters(function)), None) == "self"
 
-        # Formal values already have source types. Abstract input preparation
-        # must not narrow an existing FP64 formal when its body locally disables
-        # x64. Replay the call-site context inside the actual calculation.
-        with jax.enable_x64(True):
-            out_aval = jax.eval_shape(_call_with_static_kwargs, *specs)
-        if isinstance(out_aval, jax.ShapeDtypeStruct):
-            out_aval = self._aval_to_shaped_array(out_aval)
-        elif isinstance(out_aval, tuple):
-            out_aval = tuple(self._aval_to_shaped_array(a) for a in out_aval)
-        elif isinstance(out_aval, list):
-            out_aval = [self._aval_to_shaped_array(a) for a in out_aval]
-        return out_aval
+        @functools.wraps(function)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            if is_outside_export((args, kwargs)):
+                return function(*args, **kwargs)
+            if not is_method:
+                return self._call(function, function, args, kwargs)
+            method = function.__get__(args[0], type(args[0]))
+            return self._call(method, args[0], args[1:], kwargs)
 
-    def _primitive_impl(self, *args: Any, **kwargs: Any) -> Any:
-        trace_context = _function_trace_context(kwargs)
-        instance_key = kwargs.pop("instance_key", None)
-        orig_fn = self._resolve_orig_fn(instance_key)
-        if orig_fn is None:
-            raise ValueError("Original function not set for primitive!")
-        positional_args, call_kwargs = _unpack_function_arguments(args, kwargs)
-        with _restore_function_trace_context(trace_context):
-            return orig_fn(*positional_args, **call_kwargs)
+        setattr(wrapper, _WRAPPER_PLUGIN, self)
+        self._wrapper = weakref.ref(wrapper)
+        return wrapper
 
-    def _batching_rule(
-        self, args: tuple[Any, ...], dims: tuple[Any, ...], **params: Any
-    ) -> tuple[Any, Any]:
-        trace_context = _function_trace_context(params)
-        instance_key = params.pop("instance_key", None)
-        original_fn = self._resolve_orig_fn(instance_key)
-
-        if original_fn is None:
-            raise NotImplementedError(
-                f"Batching rule for '{self.name}' missing original callable."
-            )
-
-        def _call_single(*single_args: Any) -> Any:
-            positional_args, call_kwargs = _unpack_function_arguments(
-                single_args, params
-            )
-            with _restore_function_trace_context(trace_context):
-                return original_fn(*positional_args, **call_kwargs)
-
-        axis_size: Any | None = None
-        for arg, bdim in zip(args, dims):
-            if bdim is NOT_MAPPED:
-                continue
-            shape = getattr(arg, "shape", None)
-            if shape is None or bdim >= len(shape):
-                continue
-            axis_size = shape[bdim]
-            break
-
-        if axis_size is None:
-            result = _call_single(*args)
-            out_dims = jtu.tree_map(lambda _: NOT_MAPPED, result)
-            return result, out_dims
-
-        prepared_args = [
-            batching.bdim_at_front(arg, bdim, axis_size)
-            for arg, bdim in zip(args, dims)
-        ]
-
-        batched_result = jax.vmap(_call_single)(*prepared_args)
-        out_dims = jtu.tree_map(lambda _: 0, batched_result)
-        return batched_result, out_dims
-
-    def _make_patch_fn(self, primitive: Primitive, is_class: bool) -> PatchCallable:
-        def patch(original_call: Callable[..., Any]) -> Callable[..., Any]:
-            sig = inspect.signature(original_call)
-            params = list(sig.parameters.keys())
-            self._unbound_orig_fn = original_call
-
-            @functools.wraps(original_call)
-            def wrapped(*args: Any, **kwargs: Any) -> Any:
-                if is_outside_export((args, kwargs)):
-                    return original_call(*args, **kwargs)
-                expects_self = is_class or (params and params[0] == "self")
-                if expects_self:
-                    instance = args[0]
-                    instance_key = _instance_key(instance)
-                    bound_orig = original_call.__get__(instance, type(instance))
-                    prev_orig_fn = self._orig_fn
-                    self._orig_fn = bound_orig
-                    # If we are currently constructing this function's body, do NOT emit
-                    # the function primitive again—call through so inner patches take effect.
-                    if self.name in _IN_FUNCTION_BUILD.get():
-                        try:
-                            return bound_orig(*args[1:], **kwargs)
-                        finally:
-                            self._orig_fn = prev_orig_fn
-                    # Record a hit (for optional test bookkeeping) and bind the primitive.
-                    _ONNX_FN_HITS.set(
-                        _ONNX_FN_HITS.get() | {self.name.split("::", 1)[1]}
-                    )
-                    operands, bound_kwargs = _pack_function_arguments(
-                        args[1:],
-                        {
-                            key: value
-                            for key, value in kwargs.items()
-                            if key != "instance_key"
-                        },
-                    )
-                    return primitive.bind(
-                        *operands,
-                        **{**bound_kwargs, "instance_key": instance_key},
-                    )
-                else:
-                    self._orig_fn = original_call
-                    if self.name in _IN_FUNCTION_BUILD.get():
-                        return original_call(*args, **kwargs)
-                    _ONNX_FN_HITS.set(
-                        _ONNX_FN_HITS.get() | {self.name.split("::", 1)[1]}
-                    )
-                    operands, bound_kwargs = _pack_function_arguments(args, kwargs)
-                    return primitive.bind(*operands, **bound_kwargs)
-
-            return wrapped
-
-        return patch
-
-    def _friendly_name_base(self) -> str:
-        """Human-readable base name for this function (class or function name)."""
-        override = getattr(self, "display_name", None)
-        if isinstance(override, str) and override:
-            return override
-        tgt = self.target
-        try:
-            if inspect.isclass(tgt):
-                return tgt.__name__ or "Function"
-            if callable(tgt):
-                return getattr(tgt, "__name__", "Function")
-        except Exception:
-            pass
-        return "Function"
-
-    @staticmethod
-    def _value_fingerprint(value: object) -> tuple[object, ...]:
-        return static_value_key(value)
-
-    def _fingerprint_instance_state(self, instance: Any) -> tuple[Any, ...]:
-        if instance is None:
-            return (("instance", "none"),)
-        components: list[tuple[Any, ...]] = []
-        try:
-            leaves, treedef = jtu.tree_flatten(instance)
-        except Exception:
-            leaves = None
-            treedef = None
-        else:
-            components.append(("treedef", treedef))
-        if leaves:
-            for idx, leaf in enumerate(leaves):
-                components.append(("leaf", idx, self._value_fingerprint(leaf)))
-        else:
-            state = getattr(instance, "__dict__", None)
-            if isinstance(state, dict):
-                for key in sorted(state):
-                    components.append(
-                        ("attr", key, self._value_fingerprint(state[key]))
-                    )
-            else:
-                components.append(("opaque", self._value_fingerprint(instance)))
-        return tuple(components)
-
-    def _build_unique_signature(
+    def _call(
         self,
-        callee: object,
-        capture_items: tuple[tuple[str, tuple[object, ...]], ...],
-    ) -> tuple[object, ...]:
-        signature_parts: list[tuple[object, ...]] = [
-            ("target", self._qualified_target),
-            ("captures", tuple(capture_items)),
-        ]
-        if inspect.isclass(self.target):
-            inst_type = type(callee)
-            signature_parts.append(
-                (
-                    "instance_type",
-                    f"{inst_type.__module__}.{getattr(inst_type, '__qualname__', inst_type.__name__)}",
-                )
-            )
-            signature_parts.append(
-                ("instance_state", self._fingerprint_instance_state(callee))
-            )
-        else:
-            if callee is None:
-                signature_parts.append(("callable_module", "<unknown>"))
-                signature_parts.append(("callable_name", "<none>"))
-            else:
-                call_ident = getattr(
-                    callee, "__qualname__", getattr(callee, "__name__", repr(callee))
-                )
-                module_name = getattr(callee, "__module__", "<unknown>")
-                signature_parts.append(("callable_module", module_name))
-                signature_parts.append(("callable_name", call_ident))
-        return tuple(signature_parts)
+        function: Callable[..., Any],
+        owner: object,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+    ) -> Any:
+        call, operands, finish = record_call(
+            self.settings, function, owner, args, kwargs
+        )
+        return finish(self.primitive.bind(*operands, call=call) if call.results else ())
 
     def lower(self, ctx: ConverterContext, eqn: JaxprEqn) -> None:
         """Lower directly in the context and bind every function-call output."""
-        self._lower_in_context(ctx, eqn, eqn.params)
+        call = eqn.params["call"]
+        assert isinstance(call, FunctionCall)
+        registry = ctx.get_function_registry()
+        if registry is None:
+            raise RuntimeError("[onnx_function] Function registry missing")
+        flags = self._model_input_flags(ctx, call)
+        with call.context.restored():
+            body, eqn, result_names = without_unused_state(
+                call, self._function_body(call, flags), eqn
+            )
+            # Without `unique`, each instance has a function of its own.
+            key = FunctionKey(
+                call.settings,
+                None if call.settings.unique else id(call.owner),
+                RecordedBody(body),
+                call.context,
+            )
+            definition = registry.get(key)
+            if definition is None:
+                definition = self._build_function(
+                    ctx, call, body, eqn, flags, result_names
+                )
+                registry.put(key, definition)
+        self._emit_function_call(ctx, call, eqn, definition, flags)
 
     def get_handler(self, converter: Any) -> Callable[[Any, Any, dict[str, Any]], Any]:
         """Retain the converter-facade entry point for legacy callers."""
         return self._lower_and_call
 
-    def _allocate_friendly_name(self, ctx: ConverterContext) -> tuple[str, str]:
+    def _lower_and_call(self, converter: Any, eqn: Any, params: dict[str, Any]) -> None:
+        ctx = _extract_ir_ctx(converter)
+        if ctx is None:
+            raise RuntimeError("[onnx_function] Cannot locate IRContext")
+        self.lower(ctx, eqn)
+
+    @staticmethod
+    def _allocate_friendly_name(
+        ctx: ConverterContext, settings: FunctionSettings
+    ) -> tuple[str, str]:
         """
         Produce the human-readable FunctionProto identifiers.
 
@@ -966,13 +685,13 @@ class FunctionPlugin(PrimitivePlugin):
             name and `domain` carries the per-instance suffix to keep the
             (domain, name) pair unique inside the model.
         """
-        base = _sanitize_op_type_name(self._friendly_name_base())
-        namespace = self.namespace or _FUNCTION_DOMAIN
-        kind = "unique" if self.unique else "shared"
+        base = _sanitize_op_type_name(settings.name)
+        namespace = settings.namespace or _FUNCTION_DOMAIN
+        kind = "unique" if settings.unique else "shared"
         counter_key = (namespace, base, kind)
         idx = ctx._func_name_counters.get(counter_key, 0) + 1
         ctx._func_name_counters[counter_key] = idx
-        if self.unique:
+        if settings.unique:
             if idx == 1:
                 domain = f"{namespace}.{base}.unique"
             else:
@@ -981,275 +700,59 @@ class FunctionPlugin(PrimitivePlugin):
         domain = f"{namespace}.{base}.{idx}"
         return base, domain
 
-    def _lower_and_call(self, converter: Any, eqn: Any, params: dict[str, Any]) -> None:
-        ctx = _extract_ir_ctx(converter)
-        if ctx is None:
-            raise RuntimeError("[onnx_function] Cannot locate IRContext")
-        self._lower_in_context(ctx, eqn, params)
+    @staticmethod
+    def _model_input_flags(
+        ctx: ConverterContext, call: FunctionCall
+    ) -> dict[str, ir.Value]:
+        """Arguments of the call that the caller of ``to_onnx`` made model inputs.
 
-    def _lower_in_context(
-        self,
-        ctx: ConverterContext,
-        eqn: JaxprEqn,
-        params: dict[str, object],
-    ) -> None:
-        trace_context = _function_trace_context(params)
-        invars, params = _unpack_function_arguments(eqn.invars, params)
-        eqn = eqn.replace(invars=list(invars), params=params)
-        callee, callee_key = self._resolve_lowering_callee(params)
-        captures = self._capture_arguments(ctx, callee, params)
-        registry = ctx.get_function_registry()
-        if registry is None:
-            raise RuntimeError("[onnx_function] Function registry missing")
-        key = self._function_key(callee, callee_key, eqn, captures, trace_context)
-        definition = registry.get(key)
-        if definition is None:
-            with _restore_function_trace_context(trace_context):
-                definition = self._build_function(ctx, callee, eqn, captures)
-            registry.put(key, definition)
-        self._emit_function_call(ctx, eqn, definition, captures)
-
-    def _resolve_lowering_callee(
-        self, params: dict[str, object]
-    ) -> tuple[Callable[..., object], int]:
-        """Return the callee and a key that tells it apart from other callees."""
-        if "instance_key" in params:
-            instance_key = params.pop("instance_key")
-            if not isinstance(instance_key, int):
-                raise TypeError("[onnx_function] instance_key must be an integer")
-            instance = INSTANCE_MAP2.get(instance_key)
-            if instance is None:
-                raise RuntimeError("[onnx_function] Cannot resolve callee")
-            return instance, instance_key
-        # A function target lives as long as its module, so its id stays its own.
-        callee = self._orig_fn
-        if callee is None:
-            raise RuntimeError("[onnx_function] Cannot resolve callee")
-        return callee, id(callee)
-
-    def _capture_spec(
-        self, ctx: ConverterContext, var: Var | Literal
-    ) -> jax.ShapeDtypeStruct:
-        aval = self._aval_to_shaped_array(var.aval)
-        shape: list[object] = []
-        for dim in aval.shape:
-            actual_dim = dim
-            if not isinstance(dim, (int, np.integer)):
-                origin = SymbolicDimOrigin.resolve(ctx.get_symbolic_dim_origin, dim)
-                if origin is not None and origin.value.shape is not None:
-                    source_dims = origin.value.shape.dims
-                    if len(source_dims) > origin.axis:
-                        candidate = source_dims[origin.axis]
-                        if isinstance(candidate, (int, np.integer)):
-                            actual_dim = int(candidate)
-            shape.append(actual_dim)
-        return jax.ShapeDtypeStruct(tuple(shape), aval.dtype, weak_type=aval.weak_type)
+        The recorded call contains only the value of such a flag. An argument with
+        another value, such as a dropout that is always active, is not the flag.
+        """
+        if not ctx._promote_call_input_params:
+            return {}
+        values = call.argument_values
+        return {
+            name: ctx.ensure_external_flag(name, None)
+            for name, literal in ctx._call_input_param_literals.items()
+            if name in values
+            and static_value_key(values[name]) == static_value_key(literal)
+        }
 
     @staticmethod
-    def _parameter_spec(value: object) -> jax.ShapeDtypeStruct:
-        """Inspect a Python/JAX parameter at the capture boundary."""
-        if isinstance(value, (Tracer, jax.Array)):
-            aval = value.aval
-            if isinstance(aval, ShapedArray):
-                try:
-                    dtype = np.dtype(aval.dtype)
-                except TypeError:
-                    dtype = np.dtype(np.float32)
-                return jax.ShapeDtypeStruct(aval.shape, dtype, weak_type=aval.weak_type)
-        array = np.asarray(value)
-        return jax.ShapeDtypeStruct(array.shape, array.dtype)
-
-    @staticmethod
-    def _static_capture_signature(value: object) -> tuple[object, ...]:
-        return static_value_key(value)
-
-    def _capture_arguments(
-        self,
-        ctx: ConverterContext,
-        callee: Callable[..., object],
-        params: Mapping[str, object],
-    ) -> FunctionCaptures:
-        dynamic: list[DynamicCapture] = []
-        static: dict[str, object] = {}
-        signature: list[tuple[str, tuple[object, ...]]] = []
-        for name, value in params.items():
-            if isinstance(value, (Var, Literal)):
-                spec = self._capture_spec(ctx, value)
-                parent_value = ctx.require_value_for_var(value)
-                dynamic.append(DynamicCapture(name, spec, parent_value))
-                aval = self._aval_to_shaped_array(value.aval)
-                signature.append(
-                    (
-                        name,
-                        ("dynamic", tuple(aval.shape), str(aval.dtype), aval.weak_type),
-                    )
-                )
-            elif ctx._promote_call_input_params and name in ctx._call_input_param_names:
-                spec = self._parameter_spec(value)
-                dynamic.append(
-                    DynamicCapture(name, spec, ctx.ensure_external_flag(name, None))
-                )
-                signature.append(
-                    (
-                        name,
-                        (
-                            "call_input",
-                            tuple(spec.shape),
-                            str(spec.dtype),
-                            spec.weak_type,
-                        ),
-                    )
-                )
-            else:
-                signature.append((name, self._static_capture_signature(value)))
-                static[name] = value
-
-        handled = set(static) | {capture.name for capture in dynamic}
-        implicit_names = (
-            ctx._call_input_param_names - handled
-            if ctx._promote_call_input_params
-            else set()
-        )
-        if implicit_names:
-            # Signature inspection is a Python-callable boundary, not an IR capability check.
-            accepted_names: Mapping[str, inspect.Parameter]
-            try:
-                accepted_names = inspect.signature(callee).parameters
-            except (TypeError, ValueError):
-                accepted_names = {}
-            for name in ctx._call_input_param_names:
-                if name not in implicit_names or name not in accepted_names:
-                    continue
-                if name not in ctx._call_input_param_literals:
-                    continue
-                spec = self._parameter_spec(ctx._call_input_param_literals[name])
-                dynamic.append(
-                    DynamicCapture(name, spec, ctx.ensure_external_flag(name, None))
-                )
-                signature.append(
-                    (
-                        name,
-                        (
-                            "call_input",
-                            tuple(spec.shape),
-                            str(spec.dtype),
-                            spec.weak_type,
-                        ),
-                    )
-                )
-        return FunctionCaptures(tuple(dynamic), static, tuple(signature))
-
-    def _function_key(
-        self,
-        callee: Callable[..., object],
-        callee_key: int,
-        eqn: JaxprEqn,
-        captures: FunctionCaptures,
-        trace_context: _FunctionTraceContext,
-    ) -> FunctionKey:
-        input_signature = tuple(
-            (tuple(aval.shape), str(aval.dtype), aval.weak_type)
-            for aval in self._input_avals(eqn)
-        )
-        capture_signature = (
-            self._build_unique_signature(callee, captures.signature)
-            if self.unique
-            else (callee_key, captures.signature)
-        )
-        return FunctionKey(
-            self.name,
-            input_signature,
-            capture_signature,
-            (
-                trace_context.x64,
-                trace_context.matmul_precision,
-                trace_context.explicit_x64,
-                trace_context.dtype_promotion,
-            ),
-        )
-
-    def _input_avals(self, eqn: JaxprEqn) -> tuple[ShapedArray, ...]:
-        return tuple(self._aval_to_shaped_array(var.aval) for var in eqn.invars)
-
-    def _trace_function_body(
-        self,
-        callee: Callable[..., object],
-        eqn: JaxprEqn,
-        captures: FunctionCaptures,
+    def _function_body(
+        call: FunctionCall, flags: Mapping[str, ir.Value]
     ) -> ClosedJaxpr:
-        trace_context = _capture_function_trace_context()
-        base_specs = tuple(
-            jax.ShapeDtypeStruct(aval.shape, aval.dtype, weak_type=aval.weak_type)
-            for aval in self._input_avals(eqn)
-        )
-        base_count = len(base_specs)
-
-        def wrapped(*arguments: object) -> object:
-            kwargs = dict(captures.static_kwargs)
-            kwargs.update(
-                (capture.name, argument)
-                for capture, argument in zip(captures.dynamic, arguments[base_count:])
-            )
-            with _restore_function_trace_context(trace_context):
-                return callee(*arguments[:base_count], **kwargs)
-
         # Imported here because _physicalize imports this module.
         from jax2onnx.plugins.jax.random._physicalize import physicalize_closed_jaxpr
 
-        active = _IN_FUNCTION_BUILD.get()
-        token = _IN_FUNCTION_BUILD.set(active | {self.name})
-        try:
-            with _activate_full_plugin_worlds_for_body(), jax.enable_x64(True):
-                closed = jax.make_jaxpr(wrapped)(
-                    *base_specs, *(capture.spec for capture in captures.dynamic)
-                )
-                # Typed PRNG keys travel as their key data, as in the outer JAXPR.
-                return physicalize_closed_jaxpr(closed)
-        finally:
-            _IN_FUNCTION_BUILD.reset(token)
-
-    @staticmethod
-    def _keep_unused_captures(
-        ctx: NativeLoweringContext,
-        captures: tuple[DynamicCapture, ...],
-        child_values: list[ir.Value],
-    ) -> None:
-        """Keep declared, unused dynamic parameters in the function signature."""
-        builder = ctx.builder
-        for capture, value in zip(captures, child_values):
-            if consumers_in_graph(builder.graph, value) or any(
-                output is value for output in builder.outputs
-            ):
-                continue
-            sink = ir.Value(
-                name=ctx.fresh_name(f"{capture.name}_sink"),
-                type=value.type,
-                shape=value.shape,
-            )
-            builder.op("Identity", [value], output=sink)
+        body = call.body
+        if flags:
+            with _activate_full_plugin_worlds_for_body():
+                body = record_with_flags(call, list(flags))
+        # Typed PRNG keys travel as their key data, as in the outer JAXPR.
+        return drop_unused_state(physicalize_closed_jaxpr(body))
 
     def _build_function(
         self,
         ctx: ConverterContext,
-        callee: Callable[..., object],
+        call: FunctionCall,
+        closed: ClosedJaxpr,
         eqn: JaxprEqn,
-        captures: FunctionCaptures,
+        flags: Mapping[str, ir.Value],
+        result_names: Sequence[str],
     ) -> ir.Function:
-        name, domain = self._allocate_friendly_name(ctx)
+        name, domain = self._allocate_friendly_name(ctx, call.settings)
         scope = FunctionScope(ctx, name=name, domain=domain)
+        scope.ctx.enter_module(call.path, linen_scope(call.owner))
         parent_values = [ctx.require_value_for_var(var) for var in eqn.invars]
-        child_values = scope.begin(
-            parent_values + [capture.value for capture in captures.dynamic]
+        formals = scope.begin(
+            [*parent_values, *flags.values()], unique_names((*call.names, *flags))
         )
-        child_captures = child_values[len(parent_values) :]
-        scope.ctx._call_param_value_by_name.update(
-            (capture.name, value)
-            for capture, value in zip(captures.dynamic, child_captures)
-        )
-        closed = self._trace_function_body(callee, eqn, captures)
+        scope.ctx._call_param_value_by_name.update(zip((*call.names, *flags), formals))
         body = closed.jaxpr
         scope.ctx.bind_captured_arrays(body.constvars, closed.consts)
-        for var, value in zip(body.invars, child_values):
+        for var, value in zip(body.invars, formals, strict=True):
             scope.ctx.bind_value_for_var(var, value)
         lower_jaxpr_with_plugins(
             ctx=scope.ctx,
@@ -1258,22 +761,21 @@ class FunctionPlugin(PrimitivePlugin):
             source="onnx_function",
             missing_plugin_detail="in function body",
         )
-        self._keep_unused_captures(scope.ctx, captures.dynamic, child_captures)
         outputs = [scope.ctx.require_value_for_var(var) for var in body.outvars]
-        definition = scope.end(outputs=outputs)
+        definition = scope.end(outputs=outputs, names=result_names)
         ctx.ir_functions.append(definition)
         ctx.ir_functions.extend(scope.ctx.ir_functions)
         return definition
 
     @staticmethod
     def _emit_function_call(
-        ctx: NativeLoweringContext,
+        ctx: ConverterContext,
+        call: FunctionCall,
         eqn: JaxprEqn,
         definition: ir.Function,
-        captures: FunctionCaptures,
+        flags: Mapping[str, ir.Value],
     ) -> None:
         inputs = [ctx.require_value_for_var(var) for var in eqn.invars]
-        inputs.extend(capture.value for capture in captures.dynamic)
         for var, declared in zip(eqn.outvars, definition.outputs):
             if jax.dtypes.issubdtype(var.aval.dtype, jax.dtypes.prng_key):
                 # A typed key has no ONNX dtype; the function returns its key data.
@@ -1285,18 +787,73 @@ class FunctionPlugin(PrimitivePlugin):
                         shape=declared.shape,
                     ),
                 )
-        outputs = [ctx.allocate_value_for_var(var) for var in eqn.outvars]
-        builder = ctx.builder
-        # Builder names have a numeric suffix starting at zero; calls historically start at one.
-        base, _, suffix = builder.fresh_name(definition.name).rpartition("_")
-        call_name = f"{base}_{int(suffix) + 1}"
-        builder.op_multi_out(
+        name = ctx.call_name(call.path, definition.name)
+        outputs = [
+            ctx.allocate_value_for_var(
+                var, name_hint=ctx.builder.reserve_name(f"{name}/{declared.name}")
+            )
+            for var, declared in zip(eqn.outvars, definition.outputs)
+        ]
+        ctx.builder.op_multi_out(
             definition.name,
-            inputs,
+            [*inputs, *flags.values()],
             outputs=outputs,
             domain=definition.domain,
-            name=call_name,
+            name=name,
         )
+
+
+def _weak_reference(value: Any, forget: Callable[[], object]) -> Callable[[], Any]:
+    """A reference to ``value`` that does not keep it; ``forget`` is called at its end."""
+    try:
+        return weakref.ref(value, lambda _: forget())
+    except TypeError:
+        return lambda: value  # For example a NumPy function.
+
+
+@functools.cache
+def _function_primitive(name: str) -> Primitive:
+    """The primitive for the calls of all functions with the same qualified name.
+
+    JAX keeps every primitive that has rules, so there cannot be one per function.
+    """
+    primitive = Primitive(name)
+    primitive.multiple_results = True
+    primitive.def_abstract_eval(lambda *_, call: call.results)
+    primitive.def_impl(lambda *operands, call: list(call(*operands)))
+    register_jvp_rule(primitive, _differentiate_call)
+    batching.axis_primitive_batchers[primitive] = functools.partial(
+        _batch_call, primitive
+    )
+    return primitive
+
+
+def _differentiate_call(
+    operands: Sequence[Any], tangents: Sequence[Any], *, call: FunctionCall
+) -> tuple[list[Any], list[Any]]:
+    """Derivatives apply to the recorded operations, not to an ONNX function."""
+    return differentiate(call, operands, tangents)
+
+
+def _batch_call(
+    primitive: Primitive,
+    size: int,
+    axis_name: object,
+    _: object,
+    operands: Sequence[Any],
+    axes: Sequence[int | None],
+    *,
+    call: FunctionCall,
+) -> tuple[list[Any], list[int]]:
+    batched = record_batched_call(
+        call,
+        operands,
+        [None if axis is NOT_MAPPED else axis for axis in axes],
+        axis_name=axis_name,
+        axis_size=size,
+    )
+    results = primitive.bind(*operands, call=batched)
+    return results, [0] * len(results)
 
 
 # ------------------------------------------------------------------------------
@@ -1309,55 +866,48 @@ def _onnx_function_override_name(name: str | None, type_name: str | None) -> str
     return type_name if isinstance(type_name, str) and type_name else name
 
 
-def _register_onnx_function_plugin(
+def _decorated_target_plugin(
     actual_target: Any,
-    *,
     unique: bool,
     normalized_namespace: str,
     override_name: str | None,
-) -> tuple[str, FunctionPlugin]:
+) -> FunctionPlugin:
+    """Find or register the plugin of a class or function."""
     qual = _qualname_of_target(actual_target)
     prim_name = f"{ONNX_FUNCTION_PRIMITIVE_PREFIX}{qual}"
-    plugin = PLUGIN_REGISTRY.get(prim_name)
-
-    if plugin is None:
-        fp = FunctionPlugin(
+    registered = PLUGIN_REGISTRY.get(prim_name)
+    if registered is not None and not isinstance(registered, FunctionPlugin):
+        raise ValueError(
+            f"@onnx_function registry collision for {qual}: "
+            f"{registered.__class__.__name__} already owns {prim_name}"
+        )
+    # Local functions and the repeated definitions of a notebook share a name.
+    plugin = _DECORATED_TARGETS.get(id(actual_target))
+    if registered is None or plugin is None or plugin.name != prim_name:
+        plugin = FunctionPlugin(
             prim_name,
             actual_target,
             unique=unique,
             namespace=normalized_namespace,
         )
-        if isinstance(override_name, str) and override_name:
-            fp.display_name = override_name
-        ONNX_FUNCTION_PLUGIN_REGISTRY[qual] = fp
-        PLUGIN_REGISTRY.register_canonical(prim_name, fp)
-        return qual, fp
-
-    if isinstance(plugin, FunctionPlugin):
+        plugin.display_name = override_name or None
+        _DECORATED_TARGETS[id(actual_target)] = plugin
+    else:
         if normalized_namespace and plugin.namespace != normalized_namespace:
             raise ValueError(
                 f"@onnx_function namespace mismatch for {qual}: "
                 f"{plugin.namespace} vs {normalized_namespace}"
             )
-        if isinstance(override_name, str) and override_name:
-            current = getattr(plugin, "display_name", None)
-            if current is None or current == "":
-                plugin.display_name = override_name
-            elif current != override_name:
-                raise ValueError(
-                    f"@onnx_function name/type mismatch for {qual}: "
-                    f"{current} vs {override_name}"
-                )
-        if unique:
-            plugin.unique = True
-        ONNX_FUNCTION_PLUGIN_REGISTRY[qual] = plugin
-        PLUGIN_REGISTRY.register_canonical(prim_name, plugin)
-        return qual, plugin
-
-    raise ValueError(
-        f"@onnx_function registry collision for {qual}: "
-        f"{plugin.__class__.__name__} already owns {prim_name}"
-    )
+        if override_name and (plugin.display_name or override_name) != override_name:
+            raise ValueError(
+                f"@onnx_function name/type mismatch for {qual}: "
+                f"{plugin.display_name} vs {override_name}"
+            )
+        plugin.display_name = plugin.display_name or override_name
+        plugin.unique = plugin.unique or unique
+    ONNX_FUNCTION_PLUGIN_REGISTRY[qual] = plugin
+    PLUGIN_REGISTRY.register_canonical(prim_name, plugin)
+    return plugin
 
 
 def _mark_onnx_function_target(
@@ -1387,42 +937,49 @@ def onnx_function(
     name: str | None = None,
     type: str | None = None,  # noqa: A002 - allow user-facing keyword 'type'
 ) -> Any:
-    """
-    Mark a class or free function as an ONNX function boundary.
-    We do **not** wrap/capture the original callable here to avoid freezing out
-    later monkey patches. Instead, we only register a FunctionPlugin so that
-    when plugin activation runs, the patch wrapper (above) intercepts calls,
-    records a hit, and binds the function primitive.
-    """
+    """Mark a class or function as an ONNX function boundary.
 
-    def _decorate(actual_target: Any) -> Any:
-        normalized_ns = _normalize_namespace(namespace)
-        override_name = _onnx_function_override_name(name, type)
-        _register_onnx_function_plugin(
-            actual_target,
-            unique=unique,
-            normalized_namespace=normalized_ns,
-            override_name=override_name,
-        )
-        _mark_onnx_function_target(
-            actual_target,
-            unique=unique,
-            normalized_namespace=normalized_ns,
-            override_name=override_name,
-        )
-        return actual_target
-
+    The calls of a class are intercepted during an export only. A function is
+    replaced by a wrapper, so that every reference to it works the same: an
+    import by name, an entry of a table, a method or a function in a function.
+    """
     if target is None:
-        return _decorate
-    if inspect.isclass(target) or callable(target):
-        return _decorate(target)
-    raise TypeError("@onnx_function expects a class or callable target")
+        return functools.partial(
+            onnx_function, unique=unique, namespace=namespace, name=name, type=type
+        )
+    # Decorating a function again changes its settings.
+    target = undecorated(target)
+    if isinstance(target, (staticmethod, classmethod, property)):
+        raise TypeError(
+            f"@onnx_function must be applied before @{target.__class__.__name__}: "
+            f"write it below @{target.__class__.__name__}"
+        )
+    if not callable(target) or not hasattr(target, "__name__"):
+        raise TypeError(
+            "@onnx_function expects a class or function, but got an object of type "
+            f"{target.__class__.__name__}. Decorate its class instead"
+        )
+    normalized_ns = _normalize_namespace(namespace)
+    override_name = _onnx_function_override_name(name, type)
+    plugin = _decorated_target_plugin(target, unique, normalized_ns, override_name)
+    _mark_onnx_function_target(
+        target,
+        unique=unique,
+        normalized_namespace=normalized_ns,
+        override_name=override_name,
+    )
+    if inspect.isclass(target):
+        return target
+    return plugin.wrapper or plugin.wrap_function()
 
 
-def _consume_onnx_function_hits() -> set[str]:
-    hits = set(_ONNX_FN_HITS.get())
-    _ONNX_FN_HITS.set(frozenset())
-    return hits
+def undecorated(function: Any) -> Any:
+    """The function that ``@onnx_function`` wrapped; anything else as it is."""
+    # Functions such as jax.vmap(f) receive a copy of the attributes of f.
+    plugin = getattr(function, "__dict__", {}).get(_WRAPPER_PLUGIN)
+    if isinstance(plugin, FunctionPlugin) and plugin.wrapper is function:
+        return plugin.target
+    return function
 
 
 def register_example(**metadata: Any) -> dict[str, Any]:
@@ -1490,14 +1047,15 @@ def _iter_patch_specs() -> Iterator[PatchSpec]:
     Leaf plugin AssignSpec/MonkeyPatchSpec are handled by apply_patches()
     when a plugin opts into its own @plugin_binding context.
     """
-    for plugin in PLUGIN_REGISTRY.values():
+    decorated = [
+        p for p in list(_DECORATED_TARGETS.values()) if p.name in PLUGIN_REGISTRY
+    ]
+    plugins = {id(p): p for p in (*PLUGIN_REGISTRY.values(), *decorated)}
+    for plugin in plugins.values():
         pinfo = getattr(plugin, "patch_info", None)
         # Only function plugins implement patch_info() in this system.
         if callable(pinfo):
-            try:
-                info = pinfo()
-            except Exception:
-                continue
+            info = pinfo()
             if not info:
                 continue
             patch_fn = info.get("patch_function")

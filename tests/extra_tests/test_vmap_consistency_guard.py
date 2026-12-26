@@ -109,7 +109,9 @@ def _random(rng: np.random.Generator, shape: tuple[int, ...], dtype: np.dtype) -
     return np.asarray(raw).astype(dtype)
 
 
-def _defect(source: Any, inputs: list[np.ndarray], opset: int) -> str | None:
+def _defect(
+    source: Any, inputs: list[np.ndarray], opset: int, *, may_refuse: bool = True
+) -> str | None:
     """Describe how the export of ``source`` disagrees with JAX, if it does."""
     try:
         expected = source(*[jnp.asarray(x) for x in inputs])
@@ -122,8 +124,8 @@ def _defect(source: Any, inputs: list[np.ndarray], opset: int) -> str | None:
             [jax.ShapeDtypeStruct(x.shape, x.dtype) for x in inputs],
             opset=opset,
         )
-    except Exception:
-        return None  # refused
+    except Exception as error:
+        return None if may_refuse else f"refused: {_brief(error)}"
     try:
         onnx.checker.check_model(model, full_check=True)
     except Exception as error:

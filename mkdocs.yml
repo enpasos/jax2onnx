@@ -79,7 +79,9 @@ nav:
   - Home: index.md
   - User Guide:
       - Getting Started: user_guide/getting_started.md
+      - Faithful Inference: user_guide/faithful_inference.md
       - Validation: user_guide/validation.md
+      - Readable Models: user_guide/readable_models.md
       - ONNX Functions: user_guide/onnx_functions.md
       - Model State as Inputs: user_guide/state_inputs.md
       - State Inputs Walkthrough: user_guide/state_inputs_walkthrough.md

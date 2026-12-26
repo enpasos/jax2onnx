@@ -175,3 +175,17 @@ def test_an_error_about_known_sizes_has_no_hint_about_unknown_ones():
     with pytest.raises(ValueError, match="more than 1") as error:
         to_onnx(fail, [(1,)])
     assert not any("4*H" in note for note in getattr(error.value, "__notes__", []))
+
+
+@pytest.mark.parametrize("draws_noise", [False, True])
+def test_an_error_names_the_line_of_the_operation(draws_noise):
+    def fail(x):
+        # The converter replaces random keys and traces the program again for this.
+        noise = jax.random.normal(jax.random.key(0), x.shape) if draws_noise else 1
+        return jax.pure_callback(np.sin, x, x + noise)
+
+    with pytest.raises(Exception) as error:
+        to_onnx(fail, [(3,)])
+    (note,) = error.value.__notes__
+    assert "'pure_callback'" in note
+    assert "test_error_messages.py" in note and note.endswith("fail.")

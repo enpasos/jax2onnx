@@ -22,8 +22,6 @@ from jax.typing import DTypeLike
 from jax2onnx._compat import jax as jax_compat
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.plugin_system import (
-    FunctionPlugin,
-    PLUGIN_REGISTRY,
     construct_and_call,
     onnx_function,
     register_example,
@@ -443,12 +441,6 @@ class RotaryEmbedding(eqx.Module):
         rotated_query = self._apply_rotary(query, cos_q, sin_q)
         rotated_key = self._apply_rotary(key, cos_k, sin_k)
         return rotated_query, rotated_key
-
-
-cast(
-    FunctionPlugin,
-    PLUGIN_REGISTRY["onnx_fn::jax2onnx.plugins.examples.eqx.gpt_oss.RotaryEmbedding"],
-).primitive.multiple_results = True
 
 
 @onnx_function
@@ -1364,7 +1356,7 @@ register_example(
             ),
             "input_shapes": [("B", _TEST_CONFIG.hidden_size)],
             "post_check_onnx_graph": EG(
-                ["Mul:Bx64 -> Mul:Bx64"],
+                ["RMSNorm:Bx64"],
                 symbols={"B": None},
                 no_unused_inputs=True,
             ),

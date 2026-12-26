@@ -8,11 +8,15 @@ import jax
 import numpy as np
 import onnx_ir as ir
 
+from jax2onnx.converter.faithfulness import UnfaithfulExportError
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins.jax.random._onnx_random import uniform_bits
-from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
+from jax2onnx.plugins.jax.random._prng_mode import (
+    NATIVE_RANDOM_CHOICE,
+    threefry_enabled,
+)
 from jax2onnx.plugins.jax.random._threefry import normalized_shape
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -48,6 +52,7 @@ from jax2onnx.plugins.plugin_system import (
                 key, shape=(2, 3), dtype=np.uint32
             ),
             "input_values": [np.asarray([0, 1], dtype=np.uint32)],
+            "prng_mode": "onnx",
             "skip_numeric_validation": True,
             "post_check_onnx_graph": EG(
                 ["Identity", "RandomUniform:2x3x2 -> Mul -> Cast -> MatMul:2x3"],
@@ -62,11 +67,15 @@ class RngBitGeneratorPlugin(PrimitiveLeafPlugin):
 
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
         if threefry_enabled():
-            raise NotImplementedError(
-                "lax.rng_bit_generator: XLA generates these bits with an algorithm "
-                "that depends on the backend, so prng_mode='threefry' cannot "
-                "reproduce them. Use jax.random with a key of the default "
-                "'threefry2x32' generator, or export with prng_mode='onnx'."
+            raise UnfaithfulExportError(
+                "jax.lax.rng_bit_generator",
+                "XLA generates these bits with an algorithm that depends on the "
+                "backend, so the exported model cannot reproduce them.",
+                [
+                    "use jax.random with a key of the default 'threefry2x32' "
+                    "generator, which exports exactly",
+                    NATIVE_RANDOM_CHOICE,
+                ],
             )
         key_var = eqn.invars[0]
         out_key_var, out_bits_var = eqn.outvars

@@ -29,6 +29,25 @@ These rules keep both parts separate and the exports correct:
   checks this before and after each equation.
 - **Neither part imports `onnx`.** Both use `onnx_ir`. A test checks this.
 
+## Reasons for the main decisions
+
+- **Whole functions and layers become one equation.** During tracing, functions such as
+  `jax.nn.gelu` and layers such as `nnx.LayerNorm` are replaced by one primitive each.
+  The model then contains `Gelu` instead of many small nodes. People can read it, and
+  runtimes have fast kernels for it. A replacement must accept every argument of the
+  original and compute the same. If it cannot, it calls the original, and JAX
+  decomposes it.
+- **Missing operators are written in JAX.** If ONNX or ONNX Runtime has no accurate
+  operator for a dtype, the plugin states the formula as a JAX function
+  (`plugins/jax/lax/_formulas.py`). The formula can be tested without an export.
+- **The target opset decides, not the installed runtime.** A model is often exported on
+  one machine and run on another.
+- **An export stops if the model would lose a state update.** An error is better than a
+  model that computes something else.
+- **A call of an `@onnx_function` is recorded when it happens.** Python code can change
+  weights between two calls. If the function was traced later, both calls would use the
+  last weights.
+
 ## Modules
 
 | Module in `jax2onnx/` | Task |
@@ -36,6 +55,8 @@ These rules keep both parts separate and the exports correct:
 | `user_interface.py` | Public functions: checks the arguments, saves the file |
 | `converter/conversion_api.py` | Runs the steps of a conversion |
 | `converter/pytree_io.py` | Turns arguments and results that are pytrees into inputs and outputs |
+| `converter/interface_names.py`, `source_names.py`, `name_scopes.py` | Names inputs and outputs, weights, nodes and values |
+| `converter/faithfulness.py` | Contains `UnfaithfulExportError`, for exports that would change the behavior of the program |
 | `converter/lowering_dispatch.py` | Calls the plugin of each equation |
 | `converter/lowering_registry.py` | Stores the registered plugins |
 | `converter/output_binding.py` | Checks that the inputs and outputs of an equation are bound |
@@ -43,7 +64,6 @@ These rules keep both parts separate and the exports correct:
 | `converter/ir_builder.py` | Adds nodes and constants to a graph |
 | `converter/index_calculations.py` | Calculates positions that do not depend on an input |
 | `converter/function_scope.py` | Builds the bodies of ONNX Functions |
-| `converter/interface_names.py` | Names the inputs and outputs of the model |
 | `converter/state_inputs.py` | Turns weights into inputs for `state=` |
 | `converter/ir_optimizations.py` | Lists and runs the optimizer passes |
 | `converter/bfloat16_legalization.py` | Computes in `float32` where the opset does not allow `bfloat16` |
@@ -51,6 +71,7 @@ These rules keep both parts separate and the exports correct:
 | `converter/int64_extrema.py`, `unsupported_fusions.py`, `branch_outputs.py`, `random_seeds.py` | Avoid errors of ONNX Runtime |
 | `converter/ir_postprocess.py` | Removes shape details that could be wrong at run time |
 | `plugins/plugin_system.py` | Registers plugins, activates their patches, implements `@onnx_function` |
+| `plugins/_function_calls.py` | Records the calls of decorated functions |
 | `_comparison.py`, `validation/` | Compares exported models with JAX |
 | `_web/` | Runs models with ONNX Runtime Web |
 | `_compat/jax.py` | Contains everything that differs between JAX versions |
@@ -66,14 +87,19 @@ These rules keep both parts separate and the exports correct:
 - The [patches](plugin_system.md#patch-a-public-function) of the plugins become
   active. A patched function such as `jnp.concatenate` or `nnx.Linear.__call__`
   appears as one equation in the JAXPR, instead of the many primitives inside it.
-- `jax.make_jaxpr` records the function. Then the patches are removed.
+- `jax.make_jaxpr` records the function. A call of a decorated function
+  [records a JAXPR of its own](advanced_topics/subgraph_input_handling.md#functions).
+  Then the patches are removed.
+- If the function changes a Flax module and the model would lose the change, the export
+  stops with [`UnfaithfulExportError`](../user_guide/faithful_inference.md).
 - Typed PRNG keys are replaced by their `uint32` data, because ONNX has no dtype
   for them.
 
 ### 2. Inputs and constants
 
 An `IRContext` is created. The inputs and the constants of the JAXPR are added to
-the graph. Each input listed in `inputs_as_nchw` gets a `Transpose`.
+the graph. A constant is named after the attribute or variable that holds it. Each
+input listed in `inputs_as_nchw` gets a `Transpose`.
 
 ### 3. Lowering
 

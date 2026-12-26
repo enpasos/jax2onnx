@@ -8,8 +8,8 @@ from jax2onnx import to_onnx
 class MLP(nnx.Module):
     def __init__(self, din, dmid, dout, *, rngs):
         self.linear1 = nnx.Linear(din, dmid, rngs=rngs)
-        self.dropout = nnx.Dropout(rate=0.1, rngs=rngs)
-        self.bn = nnx.BatchNorm(dmid, rngs=rngs)
+        self.dropout = nnx.Dropout(rate=0.1, deterministic=True, rngs=rngs)
+        self.bn = nnx.BatchNorm(dmid, use_running_average=True, rngs=rngs)
         self.linear2 = nnx.Linear(dmid, dout, rngs=rngs)
 
     def __call__(self, x):

@@ -62,11 +62,10 @@ serialization; that remains in `jax2onnx/user_interface.py`.
    NHWC-to-NCHW `Transpose` and appends that value as the graph output.
 8. It builds an `onnx_ir.Model`, attaches collected `onnx_ir.Function` objects,
    and ensures function domains appear in model opset imports.
-9. It runs `optimize_graph` in a non-fatal wrapper by default, applies late
-   attribute overrides, fixes missing `Concat(axis)` attributes, consumes
-   function-hit bookkeeping, and normalizes symbolic shape labels to
-   `ir.SymbolicDim`. Set `JAX2ONNX_STRICT_OPTIMIZER_FAILURES=1` to re-raise
-   optimizer failures during debugging or CI.
+9. It runs `optimize_graph` in a non-fatal wrapper by default and normalizes
+   symbolic shape labels to `ir.SymbolicDim`. Set
+   `JAX2ONNX_STRICT_OPTIMIZER_FAILURES=1` to re-raise optimizer failures during
+   debugging or CI.
 10. The public API then calls `postprocess_ir_model`, materializes dynamic
     `input_params` as graph inputs when needed, applies final custom I/O names,
     and either returns IR, returns protobuf, or writes a file.
@@ -140,8 +139,7 @@ shape tensors for `Reshape` and related ops.
   Functions cannot own graph initializers.
 - Parent input values are mirrored as fresh function inputs. Symbolic dimension
   origins are remapped from parent values to those function inputs.
-- `end(...)` snapshots child inputs, outputs, nodes, and attribute overrides into
-  a `FunctionDef`.
+- `end(...)` snapshots child inputs, outputs and nodes into a `FunctionDef`.
 - `to_ir_function()` clones the child graph, updates body opset imports, and
   creates an `onnx_ir.Function` whose domain and name match the call-site node.
 
@@ -151,8 +149,7 @@ domain.
 
 ## Optimization And Postprocessing
 
-`ir_optimizations.optimize_graph` runs after lowering and before late attribute
-overrides. The current pass sequence includes:
+`ir_optimizations.optimize_graph` runs after lowering. The current pass sequence includes:
 
 - name fixing via `onnx_ir` common passes,
 - redundant cast removal,

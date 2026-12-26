@@ -328,6 +328,25 @@ def _nnx_transformer(dtype: Any) -> Any:
     )
 
 
+def _nnx_lstm(dtype: Any) -> Any:
+    from flax import nnx
+
+    class Tagger(nnx.Module):
+        def __init__(self, rngs: nnx.Rngs) -> None:
+            make = {"dtype": dtype, "param_dtype": dtype, "rngs": rngs}
+            self.recurrent = nnx.RNN(nnx.OptimizedLSTMCell(6, 12, **make))
+            self.output = nnx.Linear(12, 4, **make)
+
+        def __call__(self, x: jax.Array) -> jax.Array:
+            return nnx.log_softmax(self.output(self.recurrent(x)))
+
+    return (
+        Tagger(nnx.Rngs(0)),
+        [_specification(dtype, "batch", 7, 6)],
+        lambda size: [_normal(dtype, size, 7, 6)],
+    )
+
+
 # --- Flax Linen ----------------------------------------------------------------
 
 
@@ -569,6 +588,9 @@ MODELS: Final[tuple[ValidationModel, ...]] = (
         _ALL,
         tolerances={"float64": Tolerance(rtol=1e-6, atol=1e-6)},
         note="JAX computes the softmax of this attention in float32 for all dtypes.",
+    ),
+    ValidationModel(
+        "nnx_lstm", "Flax NNX", "Recurrent layer with an LSTM cell", _nnx_lstm
     ),
     ValidationModel(
         "linen_cnn",

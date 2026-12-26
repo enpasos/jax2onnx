@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,7 +16,7 @@ from jax2onnx import to_onnx
 from jax2onnx._compat.jax import Jaxpr, JaxprEqn
 from jax2onnx.converter.ir_context import IRContext
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.converter import lowering_registry
+from jax2onnx.converter import lowering_dispatch, lowering_registry
 from jax2onnx.converter.lowering_dispatch import (
     dispatch_plugin_lowering,
     get_registered_lowering_plugin,
@@ -364,24 +365,6 @@ def test_function_body_recording_shares_the_parent_log(tmp_path) -> None:
         plugin_system.ONNX_FUNCTION_PLUGIN_REGISTRY.pop(qualified, None)
 
 
-def test_lower_jaxpr_with_plugins_restores_existing_constant_producers() -> None:
-    outer_jaxpr, ctx = _jaxpr_and_context()
-    inner_jaxpr, _ = _jaxpr_and_context()
-    ctx.bind_value_for_var(inner_jaxpr.invars[0], ctx.builder.inputs[0])
-    ctx._const_folder.install_producers(outer_jaxpr)
-
-    lower_jaxpr_with_plugins(
-        ctx=ctx,
-        jaxpr=inner_jaxpr,
-        registry={"add": _ReturnGraphInputPlugin()},
-        source="test",
-    )
-
-    assert ctx.lookup_value_for_var(inner_jaxpr.outvars[0]) is ctx.builder.inputs[0]
-    assert id(outer_jaxpr.outvars[0]) in ctx._const_folder._producer
-    assert id(inner_jaxpr.outvars[0]) not in ctx._const_folder._producer
-
-
 def test_lower_jaxpr_with_plugins_reports_missing_plugin_detail() -> None:
     jaxpr, ctx = _jaxpr_and_context()
 
@@ -411,3 +394,16 @@ def test_reports_unsupported_plugin_type() -> None:
             primitive_name="missing",
             source="test",
         )
+
+
+def test_library_files_are_known_by_the_installed_packages() -> None:
+    is_library_file = lowering_dispatch._is_library_file
+
+    assert is_library_file(str(jax.__file__))
+    assert is_library_file(str(lowering_dispatch.__file__))
+    # Projects can lie in folders with the names of the libraries.
+    assert not is_library_file("/home/me/jax/model.py")
+    assert not is_library_file("/home/me/jax2onnx/tests/test_model.py")
+    # The examples stand for the code of users.
+    examples = Path(plugin_system.__file__).with_name("examples")
+    assert not is_library_file(str(examples / "nnx" / "cnn.py"))

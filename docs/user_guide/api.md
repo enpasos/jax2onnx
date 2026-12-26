@@ -1,6 +1,6 @@
 # API Reference
 
-The package exports six names:
+The package exports seven names:
 
 | Name | Purpose |
 | --- | --- |
@@ -10,6 +10,7 @@ The package exports six names:
 | [`allclose_onnxruntime_web`](#jax2onnx.user_interface.allclose_onnxruntime_web) | Compare ONNX Runtime Web with ONNX Runtime. |
 | [`StateInput`](state_inputs.md#reference) | Name a weight that becomes a [graph input](state_inputs.md). |
 | [`StateCaptureError`](state_inputs.md#reference) | Raised when a declared weight cannot be exported as an input. |
+| [`UnfaithfulExportError`](faithful_inference.md#state-that-changes) | Raised when the exported model would behave differently from the JAX function. |
 
 ## Export a model
 

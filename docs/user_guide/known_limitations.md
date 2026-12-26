@@ -8,6 +8,7 @@ implement every operator for every dtype.
 | --- | --- |
 | A function or an argument without support | [Use a replacement or write a plugin](#unsupported-functions-and-arguments) |
 | Python code, for example `jax.pure_callback` | [Remove the call](#calls-of-python-code) |
+| State that changes, or layers in training mode | [Choose the behavior before the export](faithful_inference.md) |
 | Variable dimensions | [Fix the sizes that some operations need](#variable-dimensions) |
 | `jnp.linalg` | [Check signs and supported sizes](#linear-algebra) |
 | Random numbers | [Export with `opset=21`, or use `prng_mode="threefry"`](#random-numbers) |
@@ -17,8 +18,8 @@ implement every operator for every dtype.
 | `float16` weights with `state=` | [Use ONNX Runtime 1.30 or newer](#float16-state-inputs) |
 | Quantized layers | [Check the target CPU and the opset](quantization_qdq.md#limits) |
 
-This page describes version 0.22.0. Earlier versions have more limits; the
-[Roadmap](../about/roadmap.md#current-version-0220) lists the changes.
+This page describes version 0.23.0, which is in development. Earlier versions have more
+limits; the [Roadmap](../about/roadmap.md) lists the changes.
 
 Statements about ONNX Runtime refer to the CPU and to version 1.32.0, unless
 another version is named.
@@ -46,7 +47,9 @@ An ONNX model cannot call Python code:
 
 - `jax.debug.print` and `jax.debug.callback` are left out, with a warning. The results
   do not depend on them.
-- `jax.pure_callback` and `jax.experimental.io_callback` raise `NotImplementedError`.
+- `jax.pure_callback` and `jax.experimental.io_callback` raise `UnfaithfulExportError`.
+  Compute the result with JAX operations, or export the parts before and after the call
+  as separate models.
 - `eqx.error_if` uses such a call to raise its error. To export the model without
   these checks, set the environment variable `EQX_ON_ERROR=off` before you import
   Equinox.
@@ -55,8 +58,8 @@ An ONNX model cannot call Python code:
 
 jax2onnx exports functions, not training loops. A gradient that the function
 itself computes, for example with `jax.grad`, is exported like any other
-computation. A gradient through a function decorated with `@onnx_function` is not
-supported.
+computation. [Faithful Inference](faithful_inference.md) describes layers in training
+mode.
 
 <!-- Published release notes link to these anchors and to those further below. -->
 <a id="functions-that-need-a-newer-opset"></a>
@@ -229,14 +232,16 @@ Other operations raise `NotImplementedError` and name the JAX operation. Example
 
 ### Accuracy settings
 
-- Functions such as `lax.exp` accept an `accuracy` argument. Only the default
-  can be exported.
+- Functions such as `lax.exp` accept an `accuracy` argument. An `AccuracyMode` selects
+  one of the implementations of JAX. ONNX has only one operator for each function, so
+  every mode exports the same model. A `Tolerance` raises `NotImplementedError`,
+  because no runtime guarantees it.
 - The `precision` argument of matrix products can be `None`, a level such as
   `"highest"`, or one of the algorithms `F16_F16_F16`, `F16_F16_F32`,
   `BF16_BF16_F32`, `F32_F32_F32` and `F64_F64_F64`. With `BF16_BF16_F32`, the model
   rounds `float32` operands to `bfloat16`. JAX does not do this on the CPU.
 
-Other values raise `NotImplementedError`.
+Other precisions raise `NotImplementedError`.
 
 ## Limits of ONNX Runtime
 

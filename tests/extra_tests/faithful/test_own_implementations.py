@@ -185,5 +185,5 @@ def test_prints_and_debug_callbacks_are_left_out() -> None:
 def test_calls_of_python_code_are_refused(
     callback: Callable[[jax.Array], jax.Array],
 ) -> None:
-    with pytest.raises(NotImplementedError, match="It calls Python code"):
+    with pytest.raises(NotImplementedError, match="it calls a Python function"):
         to_onnx(callback, [(3,)])

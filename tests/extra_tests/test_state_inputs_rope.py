@@ -158,7 +158,9 @@ def test_state_export_keeps_the_ordinary_computation(exported):
     model, x, _, proto, session = exported
     ordinary = _ordinary(model, x)
     assert [value.name for value in ordinary.graph.input] == ["x"]
-    assert not set(example.STATE_NAMES) & {t.name for t in ordinary.graph.initializer}
+    initializers = {tensor.name for tensor in ordinary.graph.initializer}
+    assert {"shared_weight", "independent_weight"} <= initializers
+    assert "shared_frozen" not in initializers
     assert _op_types(ordinary) == _op_types(proto)
     assert _float_weights(ordinary) == _float_weights(proto)
     np.testing.assert_allclose(

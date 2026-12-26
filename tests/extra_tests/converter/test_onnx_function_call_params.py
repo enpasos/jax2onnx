@@ -86,7 +86,7 @@ def test_function_node_names_are_human_friendly():
         if node.domain.startswith("custom") and node.op_type == "_SimpleBlock"
     ]
     assert [node.op_type for node in fn_nodes] == ["_SimpleBlock", "_SimpleBlock"]
-    assert [node.name for node in fn_nodes] == ["_SimpleBlock_1", "_SimpleBlock_2"]
+    assert [node.name for node in fn_nodes] == ["block1", "block2"]
 
     functions = list(getattr(onnx_model, "functions", []))
     assert len(functions) == 2
