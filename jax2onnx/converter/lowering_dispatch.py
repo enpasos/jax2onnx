@@ -418,7 +418,7 @@ def lower_jaxpr_with_plugins(
 ) -> None:
     """Lower equations through prepared ``(ctx, eqn) -> None`` plugins."""
     lowerings = prepared_lowerings(registry, converter)
-    with primitive_recording_scope(ctx):
+    with primitive_recording_scope(ctx), ctx.program_name_scope(jaxpr):
         for eqn_index, eqn in enumerate(_needed_equations(jaxpr)):
             primitive_name = eqn.primitive.name
             try:

@@ -65,6 +65,8 @@ They follow modules, attributes, dictionary keys, `jax.named_scope` and `checkpo
 | Call of an ONNX function | `Block_1` | `blocks.0` |
 | Input of an ONNX function | `f_in_0` | `x` |
 
+Transformations such as `jax.jit` and `nnx.remat` do not change the names.
+
 ### ONNX functions
 
 A call of an [`@onnx_function`](../user_guide/onnx_functions.md) is now recorded when it

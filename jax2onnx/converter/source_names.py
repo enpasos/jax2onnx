@@ -209,7 +209,7 @@ def _stored(value: object) -> Mapping[str, object]:
         return {}
 
 
-def _wrapped(value: object) -> object:
+def wrapped_function(value: object) -> object:
     """The function inside of, for example, the result of jax.vmap or jax.jit."""
     if not callable(value):
         return None
@@ -246,7 +246,7 @@ def _children(value: object) -> Iterator[_Child]:
         if _in_program(value):
             yield from (("", base) for base in value.__bases__)
         return
-    wrapped = _wrapped(value)
+    wrapped = wrapped_function(value)
     if callable(wrapped):
         yield "", wrapped
     if isinstance(value, FunctionType):
@@ -262,8 +262,12 @@ def _children(value: object) -> Iterator[_Child]:
     except (TypeError, ValueError):  # For example keys that cannot be sorted.
         entries = ([], None)
     for path, part in entries[0]:
-        if path:
-            yield ("" if isinstance(value, variables) else path_name(path)), part
+        if not path:
+            continue
+        name = "" if isinstance(value, variables) else path_name(path)
+        # Private fields of a wrapper are for example those of eqx.filter_jit(model).
+        is_private = callable(wrapped) and name.startswith("_")
+        yield None if is_private else name, part
     if isinstance(value, variables):
         return
     yield from _items(value)

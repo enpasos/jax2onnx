@@ -11,6 +11,7 @@ import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Collection
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import (
     Any,
@@ -47,6 +48,7 @@ from jax2onnx.plugins._function_calls import (
     FunctionSettings,
     RecordedBody,
     drop_unused_state,
+    is_module,
     record_batched_call,
     record_call,
     without_unused_state,
@@ -608,6 +610,8 @@ class FunctionPlugin(PrimitivePlugin):
         """Lower directly in the context and bind every function-call output."""
         call = eqn.params["call"]
         assert isinstance(call, FunctionCall)
+        if call.path is None and is_module(call.owner):
+            call = replace(call, path=ctx.path_of_copy(eqn))
         registry = ctx.get_function_registry()
         if registry is None:
             raise RuntimeError("[onnx_function] Function registry missing")
@@ -695,6 +699,8 @@ class FunctionPlugin(PrimitivePlugin):
         scope.ctx.enter_module(call.path, linen_scope(call.owner))
         formals = scope.begin(inputs, call.names)
         scope.ctx._call_param_value_by_name.update(zip(call.names, formals))
+        for index, weight in call.weights.items():
+            scope.ctx._captured_paths[formals[index]] = weight
         body = closed.jaxpr
         scope.ctx.bind_captured_arrays(body.constvars, closed.consts)
         for var, value in zip(body.invars, formals, strict=True):
