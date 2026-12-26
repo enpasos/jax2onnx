@@ -58,7 +58,7 @@ from .interface_names import (
     given_output_names,
     name_interface,
 )
-from .name_scopes import module_call_scopes, program_scope
+from .name_scopes import module_call_scopes, program_scopes
 from .pytree_io import keep_order
 from .runtime_types import use_supported_types
 from .int64_extrema import compare_int64_exactly
@@ -673,7 +673,7 @@ def to_onnx(
         state=state,
         source_names=source_names,
     )
-    ctx.enter_module(None, program_scope(source_names, trace.jaxpr))
+    ctx.enter_module(None, program_scopes(source_names, trace.jaxpr))
     _bind_closed_jaxpr_constants(ctx, trace.jaxpr, trace.closed_jaxpr.consts)
     _bind_jaxpr_inputs(ctx, trace.jaxpr, inputs_as_nchw=trace.inputs_as_nchw)
     ctx.locate_state(trace.jaxpr.invars)

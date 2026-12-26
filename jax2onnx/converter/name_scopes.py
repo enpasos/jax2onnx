@@ -53,6 +53,9 @@ _SHARED: Final[str] = "\x1d"
 # Follows the scope of a Flax Linen module that has the name of the module around it.
 # Without it, the same name again is a call of the module's own method.
 _PART: Final[str] = "\x1c"
+# Stands for the model, or a part of it that contains all layers. Neither adds
+# anything to the names.
+_MODEL: Final[str] = "\x1b"
 
 
 @dataclass(frozen=True)
@@ -61,7 +64,7 @@ class _Running:
 
     path: str = ""
     copy: SourceNames | None = None  # Names of the parts, if it is part of a copy.
-    linen: str = ""  # Path that Flax gives to the innermost Linen module.
+    linen: _Path = ()  # Path and scope of the innermost Linen module.
 
 
 _RUNNING: ContextVar[_Running] = ContextVar(
@@ -155,14 +158,15 @@ def linen_scopes(module: Any) -> tuple[str, ...]:
     scope = linen_scope(module)
     if scope is None:
         return ()
-    caller, path = _RUNNING.get().linen, linen_path(module) or ""
-    is_part = path != caller and path.rpartition(".")[2] == caller.rpartition(".")[2]
+    caller, called = _RUNNING.get().linen, (*_linen_path(module), scope)
+    is_part = called != caller and called[-1:] == caller[-1:]
     return (scope, _PART) if is_part else (scope,)
 
 
 @contextmanager
 def _linen_call(module: Any, scopes: tuple[str, ...]) -> Iterator[None]:
-    running = replace(_RUNNING.get(), linen=linen_path(module) or "")
+    called = (*_linen_path(module), linen_scope(module) or "")
+    running = replace(_RUNNING.get(), linen=called)
     with ExitStack() as contexts:
         contexts.enter_context(_running(running))
         for scope in scopes:
@@ -189,13 +193,14 @@ def _inner_scope(module: Any) -> str:
     return scopes[0] if len(scopes) == 1 else ""
 
 
-def program_scope(names: SourceNames, program: Jaxpr) -> str | None:
-    """The scope that would be a part of every name in the exported model.
+def program_scopes(names: SourceNames, program: Jaxpr) -> _Path:
+    """The scopes that would be a part of every name in the exported model.
 
-    Flax Linen names a model after its class. A program can also consist only of
-    calls of one function under ``jax.jit``.
+    Flax Linen names a model after its class. The parts that contain all layers
+    follow, maybe after the names of the variables that hold the parameters. A
+    program can also consist only of calls of one function under ``jax.jit``.
     """
-    models: dict[tuple[str, ...], str] = {}
+    models: dict[_Path, str] = {}
     for value in names.objects:
         if (scope := linen_scope(value)) is None:
             continue
@@ -206,21 +211,36 @@ def program_scope(names: SourceNames, program: Jaxpr) -> str | None:
         ):
             models[place] = scope
     if len(models) == 1:
-        return next(iter(models.values()))
+        return (*models.values(), *names.model)
     outermost = {next(iter(_scopes(eqn)), "") for eqn in program.eqns}
     scope = outermost.pop() if len(outermost) == 1 else ""
-    return scope if scope.endswith(_CALL) else None
+    return (scope,) if scope.endswith(_CALL) else ()
 
 
-def linen_path(module: Any) -> str | None:
-    """Path of a running Flax Linen module, such as ``encoder.layers_0``.
-
-    Linen creates its modules during the call. The exported callable does not hold
-    them.
-    """
+def _linen_path(module: Any) -> _Path:
+    """Path that Flax gives to a running Linen module; ``()`` is the model."""
     if linen_scope(module) is None or module.scope is None:
+        return ()
+    return tuple(module.path)
+
+
+def module_path(module: Any) -> str | None:
+    """Path of a running module inside the model, such as ``encoder.layers_0``.
+
+    It is None for the model itself, for an object around it and for all others.
+    """
+    names = active_source_names()
+    if names is None:
         return None
-    return ".".join(module.path) or None
+    # The variables of a Linen module have the path that Flax gives to it. The model
+    # can be a part of other objects, for example of a dictionary.
+    path, model = _linen_path(module), names.model
+    for start in range(len(model)):
+        levels = model[start:]
+        if path[: len(levels)] == levels[: len(path)]:
+            path = path[len(levels) :]
+            break
+    return ".".join(path) or names.name(module)
 
 
 @functools.cache
@@ -252,7 +272,7 @@ def inside_module(path: str | None) -> ContextManager[None]:
 
     ``None`` is the module that is already running.
     """
-    running = replace(_RUNNING.get(), linen="")
+    running = replace(_RUNNING.get(), linen=())
     return _running(running if path is None else replace(running, path=path))
 
 
@@ -445,48 +465,60 @@ class NameScope:
     """
 
     parts: tuple[str, ...] = ()
-    # The scope that the innermost Flax Linen module enters itself, or _CALL if the
-    # innermost scope is a function.
+    # The name of the innermost Flax Linen module, _MODEL if it adds nothing, or _CALL
+    # if the innermost scope is a function.
     own: str = ""
     # The parts up to this module. The method that runs can follow in ``parts``.
     module: tuple[str, ...] = ()
     # Paths of the modules that the scopes of copies stand for. The functions that
     # read weights are here, too: the places of the weights replace their names.
     places: Mapping[str, str] = field(default_factory=dict)
-    # The module that a shared body names, and the name of the one that uses it here.
-    # The parts of this module have their own names.
-    renamed: tuple[str, str] | None = None
+    # The scope that the innermost Linen module enters, and its name. They differ in a
+    # body that equal modules share. If ``own`` has another value, the module follows.
+    linen: tuple[str, str] | None = None
+    # Scopes that add nothing to the names: see ``program_scopes``. The first ``level``
+    # ones are around this scope.
+    model: _Path = ()
+    level: int = 0
 
-    def enter(
-        self, eqn: JaxprEqn, array_paths: Iterable[str], model: str = ""
-    ) -> NameScope:
-        """Return the scope of ``eqn``, which reads the arrays at ``array_paths``.
-
-        ``model`` is the scope that the Flax Linen model around the equation enters,
-        or the function that is the whole program.
-        """
+    def enter(self, eqn: JaxprEqn, array_paths: Iterable[str]) -> NameScope:
+        """Return the scope of ``eqn``, which reads the arrays at ``array_paths``."""
         named, functions = _modules_inside(eqn)
         modules = {path.rpartition(".")[0] for path in array_paths} | functions
-        scope = self.inside(_scopes(eqn), model)
-        if scope.renamed and not scope.own:
-            first, real = scope.renamed
+        scope = self.inside(_scopes(eqn))
+        if scope.linen and not scope.own:
+            first, real = scope.linen
             named = {(real, *x[1:]) if x[:1] == (first,) else x for x in named}
         candidates = [{_outside(module, x) for x in named} for module in modules]
         return scope.at(_place(candidates))
 
-    def inside(self, scopes: Iterable[str], model: str = "") -> NameScope:
+    def inside(self, scopes: Iterable[str]) -> NameScope:
         """Return the last one of ``scopes``, which follow each other inside this one."""
         scope = self
         for name, following in itertools.pairwise((*scopes, "")):
             if name != _PART:
-                scope = scope._inside(name, model, following == _PART)
+                scope = scope._inside(name, following == _PART)
         return scope
 
     def _enter(self, name: str, own: str) -> NameScope:
         parts = (*self.parts, name) if name else self.parts
         return replace(self, parts=parts, own=own, module=parts)
 
-    def _inside(self, name: str, model: str, is_part: bool) -> NameScope:
+    def _level(self, scope: str) -> int | None:
+        """The place of ``scope`` in ``model``, if it follows there or is the first."""
+        places = (*range(self.level, len(self.model)), 0)
+        return next((x for x in places if self.model[x : x + 1] == (scope,)), None)
+
+    def _enter_linen(self, scope: str, name: str) -> NameScope:
+        """Return the scope of the Linen module ``name``, which enters ``scope``."""
+        entered = replace(self, linen=(scope, name))
+        if name != _MODEL:
+            return entered._enter(name, name)
+        level = self._level(scope)
+        level = self.level if level is None else level
+        return replace(entered._enter("", _MODEL), level=level + 1)
+
+    def _inside(self, name: str, is_part: bool) -> NameScope:
         # Equinox enters a scope with the type of a layer, which names no layer.
         if not name or name.startswith("eqx."):
             return self
@@ -495,54 +527,57 @@ class NameScope:
             return self.at(self.places.get(path, ""))._enter("", inner)
         if path.startswith(_SHARED):
             caller, _, first = inner.partition(_SEPARATOR)
-            return self._shared(self.places.get(path), caller, first, model)
+            return self._shared(self.places.get(path), caller, first)
         if is_module:
             return self._enter(path, inner)
         # The private helpers of a function or module add nothing to its name.
         if name.endswith(_CALL):
             is_helper = name.startswith("_") and self.own == _CALL
-            if is_helper or name == model or name in self.places:
+            if is_helper or name in self.model or name in self.places:
                 return self._enter("", _CALL)
             return self._enter(name.removesuffix(_CALL).strip("_"), _CALL)
         # A Linen module ``encoder`` enters ``encoder.attend`` for its method. If the
         # method calls the module itself, ``encoder`` follows once more.
         module, _, method = name.partition(".")
-        first, real = self.renamed or (self.own, self.own)
+        first, real = self.linen or (self.own, self.own)
         if module == first and real != self.own:
-            scope = self._enter("" if real == model else real, real)
+            scope = self._enter_linen(module, real)
         elif module == first and not is_part:
             scope = self
         else:
-            is_model = module == model and not is_part
-            scope = self._enter("" if is_model else module, module)
-            scope = replace(scope, renamed=None)
+            level = self._level(module)
+            # The model can call its own method inside of another scope.
+            is_own = bool(method) and not is_part
+            is_model = level is not None and (level >= self.level or is_own)
+            scope = self._enter_linen(module, _MODEL if is_model else module)
         if not method:
             return replace(scope, parts=scope.module)
         if method.startswith(("_", "<lambda>")):
             return scope
-        if scope is self or scope.own == model:
+        if scope.parts == self.parts:
             return replace(scope, parts=(*scope.parts, method))
         return replace(scope, parts=(*self.parts, f"{scope.own}.{method}"))
 
-    def _shared(
-        self, place: str | None, caller: str, first: str, model: str
-    ) -> NameScope:
+    def _shared(self, place: str | None, caller: str, first: str) -> NameScope:
         """Return the scope for a body whose first scope is ``first``.
 
         The body was traced for this module or method. The module at ``place`` uses it
         here. This is None if the body reads no arrays.
         """
         first, _, method = first.partition(".")
-        if not (self.own or self.renamed) and model and not model.endswith(_CALL):
-            return replace(self, renamed=(first, model))
         around, _, name = (place or "").rpartition(".")
         if place and self.at(place) is not self:
-            return replace(self.at(around), own="", renamed=(first, name))
+            return replace(self.at(around), own="", linen=(first, name))
+        # The model has no module around it. A module that contains all layers has
+        # the same place as the model.
+        is_model = bool(self.model) and not (place or self.own or self.linen)
+        if is_model or (place == "" and not method and first != caller):
+            return replace(self, own="", linen=(first, _MODEL))
         is_own = first == caller
-        if place is not None and self.own:
+        if place is not None:
             # The arrays belong to this module, so it calls its own method.
-            is_own |= self.own == (name or (model if method else ""))
-        return replace(self, renamed=(first, self.own)) if is_own else self
+            is_own |= self.own == (name or (_MODEL if method else ""))
+        return replace(self, linen=(first, self.own)) if is_own else self
 
     def _has_part(self, module: str) -> bool:
         """Whether ``module`` is a part of this module and has the same name."""
@@ -629,10 +664,19 @@ class NameScope:
             inner.insert(0, scope)
         return None
 
+    def function(self) -> NameScope:
+        """Return the scope for the body of an ONNX function that is called here."""
+        return NameScope(model=self.model[self.level :])
+
     def body(self, name: str) -> NameScope:
         """Return the scope ``name`` for the body of a loop or branch in this scope."""
         parts = tuple(name.split("/"))
         return replace(self, parts=parts, module=parts)
+
+    @property
+    def is_model(self) -> bool:
+        """Whether the innermost module is the model or contains all its layers."""
+        return self.own == _MODEL
 
     @property
     def prefix(self) -> str:

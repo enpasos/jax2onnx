@@ -698,7 +698,7 @@ class FunctionPlugin(PrimitivePlugin):
     ) -> ir.Function:
         name, domain = self._allocate_friendly_name(ctx, call.settings)
         scope = FunctionScope(ctx, name=name, domain=domain)
-        scope.ctx.enter_module(call.path, next(iter(call.scopes), None))
+        scope.ctx.enter_module(call.path, call.scopes[:1])
         formals = scope.begin(inputs, call.names)
         scope.ctx._call_param_value_by_name.update(zip(call.names, formals))
         for index, weight in call.weights.items():

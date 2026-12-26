@@ -384,11 +384,12 @@ class IRBuilder:
         """Put ``scope``, such as ``layers.0``, in front of every new name."""
         self._name_scope = scope
 
-    def fresh_name(self, base: str) -> str:
-        """Return an unused name: the scope, ``base`` and a counter."""
-        if self._name_scope:
+    def fresh_name(self, base: str, scope: str | None = None) -> str:
+        """Return an unused name: the current or the given scope, ``base`` and a
+        counter."""
+        if scope := self._name_scope if scope is None else scope:
             # A base that contains the name of a value brings the scope of that value.
-            base = f"{self._name_scope}/{base.rstrip('/').rsplit('/', 1)[-1]}"
+            base = f"{scope}/{base.rstrip('/').rsplit('/', 1)[-1]}"
         separator = "" if base.endswith(("_", "/")) else "_"
         count = self._counters.get(base, 0)
         while (name := f"{base}{separator}{count}") in self._names:
