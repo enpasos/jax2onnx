@@ -15,7 +15,7 @@ import numpy as np
 import onnx
 import pytest
 
-from jax2onnx import onnx_function, to_onnx
+from jax2onnx import StateInput, onnx_function, to_onnx
 
 _SHAPE = (3, 4)
 _X = np.ones(_SHAPE, np.float32)
@@ -209,6 +209,35 @@ def _three_blocks() -> _Block:
     """Three blocks whose weights are stacked."""
     keys = jax.random.split(jax.random.key(0), 3)
     return nnx.vmap(lambda key: _Block(nnx.Rngs(key)))(keys)
+
+
+def _nodes_with_state(program: Callable[..., Any]) -> list[str]:
+    """The nodes of ``program`` if all of its weights are declared as state."""
+    weights = filter(eqx.is_inexact_array, jax.tree.leaves(program))
+    state = [StateInput(weight, f"w{index}") for index, weight in enumerate(weights)]
+    return _names(to_onnx(program, [_SHAPE], state=state))[0]
+
+
+@pytest.mark.parametrize("transform", [nnx.jit, nnx.remat])
+def test_weights_that_are_state(transform: Callable[[Any], Any]) -> None:
+    for block in (_Block, _Function):
+        nodes = _names(to_onnx(_Net(block=block), [_SHAPE]))[0]
+        assert _nodes_with_state(_Net(transform(_run), block)) == nodes
+
+    def layer(weights: dict[str, jax.Array], x: jax.Array) -> jax.Array:
+        return jnp.tanh(x @ weights["w"])
+
+    def model(weights: dict[str, dict[str, jax.Array]], x: jax.Array) -> jax.Array:
+        x = transform(layer)(weights["encoder"], x)
+        return transform(layer)(weights["decoder"], x)
+
+    weights = {"encoder": {"w": jnp.eye(4)}, "decoder": {"w": jnp.eye(4) + 1}}
+    assert _nodes_with_state(jax.tree_util.Partial(model, weights)) == [
+        "encoder/Gemm_0",
+        "encoder/Tanh_0",
+        "decoder/Gemm_0",
+        "decoder/Tanh_0",
+    ]
 
 
 def test_vmap_over_modules() -> None:
