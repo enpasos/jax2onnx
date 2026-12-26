@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, Final
 
+from jax import core
 import numpy as np
 import onnx_ir as ir
 
@@ -91,6 +92,39 @@ def _constant_end(start: Any, end: Any, total: Any) -> Any:
             if isinstance(bound, int):
                 return bound
     return _constant_bound(end, total)
+
+
+def cut_at_window(start: Any, size: Any, total: Any) -> tuple[Any, Any, Any] | None:
+    """A part of an axis that has the window nearest to ``start`` at one of its ends.
+
+    ``x[3]`` is the last entry of ``x[:4]``, also if ``x`` has fewer entries, and
+    ``x[-2]`` is the first one of ``x[-2:]``. Constants describe such parts for every
+    size of ``x``. The result is the start and the end of the part, and the start of the
+    window in it. It is None for a window that is not near an end.
+    """
+    if not isinstance(size, int):
+        return None
+    if isinstance(start, int) and start >= 0:
+        end = core.min_dim(start + size, total)
+        return 0, end, end - size
+    distance = total - start
+    if isinstance(distance, int) and distance >= size:
+        return core.max_dim(start, 0), total, 0
+    return None
+
+
+def end_of_steps(start: Any, step: int, count: Any, total: Any) -> Any:
+    """A bound for ``count`` entries with a distance of ``step``, from ``start`` on."""
+    end = start + step * count
+    if is_at_most(total, end):
+        return total
+    # JAX divides by ``step`` to count the entries of ``x[start:bound:step]``.
+    operands = _operands(count, "floordiv")
+    if operands and operands[1] == step:
+        bound = operands[0] - step + 1 + start
+        if isinstance(_constant_bound(bound, total), int):
+            return bound
+    return end
 
 
 def emit_slice(

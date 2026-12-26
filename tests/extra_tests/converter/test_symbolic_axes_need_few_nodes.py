@@ -21,9 +21,19 @@ from jax2onnx import to_onnx
 from tests.extra_tests.helpers.runtime import run_onnx
 
 _CASES: dict[str, tuple[Callable[[jax.Array], Any], list[str]]] = {
-    "first": (lambda x: x[0], ["Slice", "Squeeze"]),
-    "last": (lambda x: x[-1], ["Slice", "Squeeze"]),
-    "last_in_batch": (lambda x: x.T[:, -1], ["Transpose", "Slice", "Squeeze"]),
+    "first": (lambda x: x[0], ["Gather"]),
+    "last": (lambda x: x[-1], ["Gather"]),
+    "last_in_batch": (lambda x: x.T[:, -1], ["Transpose", "Gather"]),
+    "second": (lambda x: x[1], ["Slice", "Gather"]),
+    "second_from_the_end": (lambda x: x[-2], ["Slice", "Gather"]),
+    "first_and_last": (lambda x: x[jnp.asarray([0, -1])], ["Gather"]),
+    "row_and_column": (lambda x: x[-1, 2], ["Slice", "Squeeze"]),
+    "every_second": (lambda x: x[::2], ["Slice"]),
+    "every_second_but_the_last": (lambda x: x[1:-1:2], ["Slice"]),
+    "backwards": (lambda x: x[::-1], ["Slice"]),
+    "steps_on_both_axes": (lambda x: x[::3, 1::2], ["Slice"]),
+    "steps_and_a_window": (lambda x: x[::2, 1:], ["Slice"]),
+    "steps_in_a_column": (lambda x: x[::2, 1], ["Slice", "Squeeze"]),
     "from_the_second": (lambda x: x[1:], ["Slice"]),
     "without_the_last": (lambda x: x[:-1], ["Slice"]),
     "at_most_three": (lambda x: x[:3], ["Slice"]),
@@ -61,14 +71,86 @@ def test_symbolic_axis(name: str) -> None:
     found = _operators(model)
     if name.startswith("write"):  # The layout of the new values can differ.
         found = [operator for operator in found if operator not in {"Reshape"}]
-    if name == "first" and jax.__version_info__ < (0, 9):
-        operators = ["Gather"]
     assert found == operators
     for size in (1, 2, 3, 5):
         x = np.arange(4 * size, dtype=np.float32).reshape(size, 4)
         for optimize in (True, False):
             (actual,) = run_onnx(model, [x], optimize=optimize)
             np.testing.assert_array_equal(actual, function(jnp.asarray(x)))
+
+
+@pytest.mark.parametrize(
+    ("function", "operators"),
+    [
+        (lambda x: x[:, None], ["Unsqueeze"]),
+        (lambda x: x[:, None, :, None] + 1, ["Unsqueeze", "Add"]),
+        (lambda x: jnp.squeeze(x[:, None] + 1, 1), ["Unsqueeze", "Add", "Squeeze"]),
+        (lambda x: x[:, 0], ["Gather"]),
+        (lambda x: x[:, 2], ["Slice", "Gather"]),
+        (lambda x: x[1:, ::2], ["Slice"]),
+        (lambda x: x[jnp.asarray([0, 0, -1]), 1:], ["Slice", "Gather"]),
+        (lambda x: x[::2, None, :-1], ["Slice", "Unsqueeze"]),
+    ],
+)
+def test_two_symbolic_axes(function: Callable[..., Any], operators: list[str]) -> None:
+    model = to_onnx(function, [("B", "T")])
+    onnx.checker.check_model(model, full_check=True)
+    assert _operators(model) == operators
+    for size in ((1, 1), (1, 4), (3, 1), (5, 2), (4, 3)):
+        x = np.random.default_rng(0).normal(size=size).astype(np.float32)
+        (actual,) = run_onnx(model, [x])
+        np.testing.assert_array_equal(actual, function(jnp.asarray(x)))
+
+
+def _read_at(x: jax.Array, positions: jax.Array) -> jax.Array:
+    """The nearest elements, with a primitive that accepts positions of any type."""
+    numbers = lax.GatherDimensionNumbers((), (0,), (0,))
+    return lax.gather(x, positions[:, None], numbers, (1,), mode="clip")
+
+
+@pytest.mark.parametrize("step", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize("divisor", [1, 2, 4])
+def test_steps_with_any_number_of_positions(step: int, divisor: int) -> None:
+    def function(x: jax.Array) -> jax.Array:
+        return _read_at(x, lax.iota(np.int32, x.shape[0] // divisor) * step)
+
+    model = to_onnx(function, [("T",)])
+    for size in (1, 4, 5, 9, 12):
+        x = np.arange(size, dtype=np.float32)
+        (actual,) = run_onnx(model, [x])
+        np.testing.assert_array_equal(actual, function(jnp.asarray(x)))
+
+
+@pytest.mark.parametrize(
+    "function",
+    [
+        lambda x: _read_at(x, lax.iota(np.int8, x.shape[0])),
+        lambda x: _read_at(x, jnp.asarray(x.shape[0]).astype(np.int8)[None] - 1),
+    ],
+)
+def test_positions_overflow_as_in_jax(
+    function: Callable[[jax.Array], jax.Array],
+) -> None:
+    model = to_onnx(function, [("T",)])
+    for size in (5, 200):
+        x = np.arange(size, dtype=np.float32)
+        (actual,) = run_onnx(model, [x])
+        np.testing.assert_array_equal(actual, function(jnp.asarray(x)))
+
+
+@pytest.mark.parametrize("mode", ["clip", "fill"])
+@pytest.mark.parametrize("row", [0, 2, 4, 9])
+def test_one_row_is_read_as_often_as_an_unknown_size(row: int, mode: str) -> None:
+    def function(x: jax.Array) -> jax.Array:
+        rows = jnp.broadcast_to(jnp.int32(row), (x.shape[1], 1))
+        numbers = lax.GatherDimensionNumbers((1,), (0,), (0,))
+        return lax.gather(x, rows, numbers, (1, x.shape[1]), mode=mode)
+
+    model = to_onnx(function, [(5, "T")])
+    for size in (1, 3, 6):
+        x = np.arange(5 * size, dtype=np.float32).reshape(5, size)
+        (actual,) = run_onnx(model, [x])
+        np.testing.assert_array_equal(actual, function(jnp.asarray(x)))
 
 
 def test_operators_broadcast_without_a_copy() -> None:

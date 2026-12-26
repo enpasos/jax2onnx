@@ -1,7 +1,7 @@
 # jax2onnx/plugins/jax/lax/reshape.py
 
 from __future__ import annotations
-from typing import Any, Dict, Final, Iterable, List, Optional, Union, cast
+from typing import Any, Dict, Final, Iterable, List, Optional, cast
 from functools import reduce
 import operator
 import os
@@ -547,27 +547,20 @@ class ReshapePlugin(PrimitiveLeafPlugin):
             reshape_val.type = ir.TensorType(output_dtype)
         ctx.bind_value_for_var(y_var, reshape_val)
 
-        # ---- Stamp symbolic output dims (reuse input labels; fresh for derived) ----
-        y_aval_shape = tuple(getattr(getattr(y_var, "aval", None), "shape", ()))
-
-        # precompute labels for input symbolic dims (DimExpr → label string)
-        sym_label_map: Dict[object, str] = {}
-        for i, d in enumerate(x_shape):
-            if not isinstance(d, (int, np.integer)):
-                label = _dim_label_from_value_or_aval(x_val, x_shape, i)
-                sym_label_map[d] = (
-                    label if isinstance(label, str) else ctx.fresh_name("dynamic")
-                )
-
-        final_dims: List[Union[int, str]] = []
-        for d in y_aval_shape:
-            if isinstance(d, (int, np.integer)):
-                final_dims.append(int(d))
-            elif d in sym_label_map:
-                final_dims.append(sym_label_map[d])
-            else:
-                # derived symbolic (e.g., B*4): give it a fresh name
-                final_dims.append(ctx.fresh_name("dynamic"))
-
+        # A size of the input keeps its name. JAX names a calculated one, such as H*W.
+        labels: Dict[object, str | int | None] = {
+            size: _dim_label_from_value_or_aval(x_val, x_shape, axis)
+            for axis, size in enumerate(x_shape)
+            if not isinstance(size, (int, np.integer))
+        }
+        y_shape = tuple(getattr(getattr(y_var, "aval", None), "shape", ()))
+        final_dims = [
+            (
+                int(size)
+                if isinstance(size, (int, np.integer))
+                else (labels.get(size) or str(size))
+            )
+            for size in y_shape
+        ]
         _stamp_type_and_shape(reshape_val, tuple(final_dims))
         _ensure_value_metadata(ctx, reshape_val)

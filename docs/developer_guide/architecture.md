@@ -41,6 +41,7 @@ These rules keep both parts separate and the exports correct:
 | `converter/output_binding.py` | Checks that the inputs and outputs of an equation are bound |
 | `converter/ir_context.py` | State of a conversion: values of the JAX variables, constants, origins of variable dimensions |
 | `converter/ir_builder.py` | Adds nodes and constants to a graph |
+| `converter/index_calculations.py` | Calculates positions that do not depend on an input |
 | `converter/function_scope.py` | Builds the bodies of ONNX Functions |
 | `converter/interface_names.py` | Names the inputs and outputs of the model |
 | `converter/state_inputs.py` | Turns weights into inputs for `state=` |

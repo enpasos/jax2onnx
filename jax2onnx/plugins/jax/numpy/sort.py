@@ -60,7 +60,7 @@ def _sort_eval(x: AbstractValue, axis: int = -1) -> jax.ShapeDtypeStruct:
                 [
                     (
                         "IsNaN:5 -> Where:5 -> TopK:5 -> GatherElements:5 -> Cast:5"
-                        " -> TopK:5 -> GatherElements:5 -> GatherElements:5 -> Identity:5",
+                        " -> TopK:5 -> GatherElements:5 -> GatherElements:5",
                         {"counts": {"TopK": 2, "GatherElements": 3}},
                     )
                 ],
@@ -76,7 +76,7 @@ def _sort_eval(x: AbstractValue, axis: int = -1) -> jax.ShapeDtypeStruct:
                     (
                         "IsNaN:3x4 -> Where:3x4 -> TopK:3x4 -> GatherElements:3x4"
                         " -> Cast:3x4 -> TopK:3x4 -> GatherElements:3x4"
-                        " -> GatherElements:3x4 -> Identity:3x4",
+                        " -> GatherElements:3x4",
                         {"counts": {"TopK": 2, "GatherElements": 3}},
                     )
                 ],
@@ -97,7 +97,7 @@ def _sort_eval(x: AbstractValue, axis: int = -1) -> jax.ShapeDtypeStruct:
                     (
                         "IsNaN:3x4 -> Where:3x4 -> TopK:3x4 -> GatherElements:3x4"
                         " -> Cast:3x4 -> TopK:3x4 -> GatherElements:3x4"
-                        " -> GatherElements:3x4 -> Identity:3x4",
+                        " -> GatherElements:3x4",
                         {"counts": {"TopK": 2, "GatherElements": 3}},
                     )
                 ],

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import (
     Callable,
@@ -41,11 +41,14 @@ from .optimizer_graph_utils import (
 from .conv_transpose_bias_folding import fold_conv_transpose_constant_bias
 from .known_shapes import (
     broadcast_in_operators,
+    merge_layout_changes,
+    read_single_positions,
     store_empty_results,
     store_known_shapes,
 )
 from .sub_byte_loop_state import carry_sub_byte_loop_state_as_bytes
 from .value_metadata import complete_value_metadata
+from .work_types import FreshNames, attribute_graphs
 from .dequantize_placement import (
     move_dequantize_below_layout_ops,
     dequantize_in_loop_bodies,
@@ -141,6 +144,8 @@ class _OptimizerPass:
     model_runner: ModelOptimizer | None = None
     graph_runner: GraphOptimizer | None = None
     function_graph_runner: GraphOptimizer | None = None
+    # Whether to run on the bodies of loops and branches, too.
+    nested_graphs: bool = False
 
 
 def _as_ndarray(value: object, *, dtype: np.dtype[Any] | None = None) -> ArrayND:
@@ -270,32 +275,6 @@ def _attr_to_int(attr: Optional[ir.Attr]) -> Optional[int]:
             return int(ints[0])
 
     return None
-
-
-def _collect_value_dtypes(graph: ir.Graph, nodes: Sequence[ir.Node]) -> Dict[str, int]:
-    type_map: Dict[str, int] = {}
-
-    def _record(val: Optional[ir.Value]) -> None:
-        name = _v_name(val)
-        code = _value_dtype_code(val)
-        if name and code is not None:
-            type_map.setdefault(name, code)
-
-    for value in graph.inputs:
-        _record(value)
-    for value in graph.outputs:
-        _record(value)
-    for init in graph.initializers.values():
-        _record(init)
-
-    for node in nodes:
-        for ov in _node_outputs(node):
-            _record(ov)
-        # also inspect inputs, in case they carry dtype metadata
-        for iv in _node_inputs(node):
-            _record(iv)
-
-    return type_map
 
 
 # ---------------- Cast cleanup ----------------
@@ -605,7 +584,6 @@ def remove_redundant_casts_ir(graph: ir.Graph) -> None:
     while changed:
         changed = False
         nodes = list(graph)
-        dtype_map = _collect_value_dtypes(graph, nodes)
         for n in nodes:
             if not _is_standard_onnx_node(n, "Cast"):
                 continue
@@ -621,10 +599,6 @@ def remove_redundant_casts_ir(graph: ir.Graph) -> None:
             if target_code is None:
                 continue
             src_dtype = _value_dtype_code(src_input)
-            if src_dtype is None:
-                src_name = _v_name(src_input)
-                if src_name and src_name in dtype_map:
-                    src_dtype = dtype_map[src_name]
             if src_dtype is None:
                 if DEBUG:
                     _dbg(
@@ -1906,15 +1880,6 @@ def _graph_default_opset(graph: ir.Graph) -> int:
     return graph.opset_imports.get("", 0)
 
 
-def _same_value(left: ir.Value | None, right: ir.Value | None) -> bool:
-    if left is None or right is None:
-        return False
-    if left is right:
-        return True
-    left_name = _v_name(left)
-    return bool(left_name and left_name == _v_name(right))
-
-
 def _match_mul_sigmoid_silu_inputs(
     graph: ir.Graph,
     lhs: ir.Value | None,
@@ -1928,9 +1893,7 @@ def _match_mul_sigmoid_silu_inputs(
         if len(sigmoid_inputs) != 1:
             continue
         sigmoid_input = sigmoid_inputs[0]
-        if isinstance(sigmoid_input, ir.Value) and _same_value(
-            sigmoid_input, passthrough
-        ):
+        if sigmoid_input is not None and sigmoid_input is passthrough:
             return sigmoid_input, sigmoid_node
     return None
 
@@ -2421,6 +2384,10 @@ def _run_name_fix_pass(model: ir.Model) -> None:
     common_passes.NameFixPass()(model)
 
 
+def _run_identity_elimination_pass(model: ir.Model) -> None:
+    common_passes.IdentityEliminationPass()(model)
+
+
 def _run_common_subexpression_elimination_pass(model: ir.Model) -> None:
     common_passes.CommonSubexpressionEliminationPass()(model)
 
@@ -2438,30 +2405,84 @@ def _graph_pass(
     runner: GraphOptimizer,
     *,
     function_bodies: bool = True,
+    nested_graphs: bool = False,
 ) -> _OptimizerPass:
+    """A pass over a graph. ``nested_graphs`` is for runners that do not visit them."""
     return _OptimizerPass(
         name=name,
         graph_runner=runner,
         function_graph_runner=runner if function_bodies else None,
+        nested_graphs=nested_graphs,
     )
+
+
+def _bodies(graph: ir.Graph) -> Iterator[ir.Graph]:
+    """The bodies of all loops and branches, the outer ones first."""
+    for node in list(graph):
+        for body in attribute_graphs(node):
+            yield body
+            yield from _bodies(body)
+
+
+def _run_in_body(runner: GraphOptimizer, body: ir.Graph, names: FreshNames) -> None:
+    """Run ``runner`` on the body of a loop or a branch.
+
+    A body must return results of its own nodes. ``runner`` therefore gets copies as
+    the outputs. A copy only stays if its value now comes from outside of the body.
+    """
+    returned = list(body.outputs)
+    copies: list[ir.Node] = []
+    for index, value in enumerate(returned):
+        copy = ir.Value(type=value.type, shape=value.shape)
+        copies.append(ir.Node("", "Identity", [value], outputs=[copy]))
+        body.append(copies[-1])
+        body.outputs[index] = copy
+    runner(body)
+    for index, node in enumerate(copies):
+        result = node.inputs[0]
+        assert result is not None
+        if result is returned[index] or producer_in_graph(body, result) is not None:
+            body.outputs[index] = result
+            body.remove(node, safe=True)
+        else:
+            node.name = names.fresh("Identity")
+            node.outputs[0].name = names.fresh(f"{result.name}_copy")
 
 
 _OPTIMIZER_PASSES: tuple[_OptimizerPass, ...] = (
     _model_pass("name_fix", _run_name_fix_pass),
-    _graph_pass("remove_redundant_casts", remove_redundant_casts_ir),
+    _model_pass("remove_identities", _run_identity_elimination_pass),
+    # First, because a value that is read to know its size keeps its layout.
+    _model_pass("store_known_shapes", store_known_shapes),
+    _model_pass("store_empty_results", store_empty_results),
+    _graph_pass(
+        "remove_redundant_casts", remove_redundant_casts_ir, nested_graphs=True
+    ),
     _graph_pass(
         "remove_redundant_transpose_reduce",
         remove_redundant_transpose_reduce_ir,
+        nested_graphs=True,
     ),
     _graph_pass(
         "remove_redundant_transpose_add_forests",
         remove_redundant_transpose_add_forests_ir,
+        nested_graphs=True,
     ),
     _graph_pass(
-        "remove_redundant_transpose_pairs", remove_redundant_transpose_pairs_ir
+        "remove_redundant_transpose_pairs",
+        remove_redundant_transpose_pairs_ir,
+        nested_graphs=True,
     ),
-    _graph_pass("remove_redundant_reshape_pairs", remove_redundant_reshape_pairs_ir),
-    _graph_pass("remove_identity_reshapes", remove_identity_reshapes_ir),
+    _graph_pass(
+        "remove_redundant_reshape_pairs",
+        remove_redundant_reshape_pairs_ir,
+        nested_graphs=True,
+    ),
+    _model_pass("merge_layout_changes", merge_layout_changes),
+    _model_pass("read_single_positions", read_single_positions),
+    _graph_pass(
+        "remove_identity_reshapes", remove_identity_reshapes_ir, nested_graphs=True
+    ),
     _graph_pass("dequantize_in_loop_bodies", dequantize_in_loop_bodies),
     _graph_pass("move_dequantize_below_layout_ops", move_dequantize_below_layout_ops),
     # After the passes that bring DequantizeLinear next to its products.
@@ -2471,9 +2492,6 @@ _OPTIMIZER_PASSES: tuple[_OptimizerPass, ...] = (
     _graph_pass(
         "carry_sub_byte_loop_state_as_bytes", carry_sub_byte_loop_state_as_bytes
     ),
-    # Before the passes that merge and move constants.
-    _model_pass("store_known_shapes", store_known_shapes),
-    _model_pass("store_empty_results", store_empty_results),
     _model_pass(
         "common_subexpression_elimination",
         _run_common_subexpression_elimination_pass,
@@ -2481,19 +2499,34 @@ _OPTIMIZER_PASSES: tuple[_OptimizerPass, ...] = (
     _model_pass(
         "lift_constants_to_initializers", _run_lift_constants_to_initializers_pass
     ),
-    _graph_pass("fold_conv_transpose_constant_bias", fold_conv_transpose_constant_bias),
-    _graph_pass("rewrite_mul_sigmoid_as_swish", rewrite_mul_sigmoid_as_swish_ir),
-    _graph_pass("rewrite_mul_rsqrt_as_div", rewrite_mul_rsqrt_as_div_ir),
+    _graph_pass(
+        "fold_conv_transpose_constant_bias",
+        fold_conv_transpose_constant_bias,
+        nested_graphs=True,
+    ),
+    _graph_pass(
+        "rewrite_mul_sigmoid_as_swish",
+        rewrite_mul_sigmoid_as_swish_ir,
+        nested_graphs=True,
+    ),
+    _graph_pass(
+        "rewrite_mul_rsqrt_as_div", rewrite_mul_rsqrt_as_div_ir, nested_graphs=True
+    ),
     _graph_pass(
         "inline_dropout_training_mode_constants",
         inline_dropout_training_mode_constants_ir,
+        nested_graphs=True,
     ),
     _graph_pass("complete_value_metadata", complete_value_metadata),
     _graph_pass("broadcast_in_operators", broadcast_in_operators),
     # The types that a previous pass added can show that more casts are redundant.
-    _graph_pass("remove_redundant_casts_again", remove_redundant_casts_ir),
+    _graph_pass(
+        "remove_redundant_casts_again", remove_redundant_casts_ir, nested_graphs=True
+    ),
     _model_pass("remove_dead_nodes", remove_dead_nodes_ir),
-    _graph_pass("remove_orphan_transposes", remove_orphan_transposes_ir),
+    _graph_pass(
+        "remove_orphan_transposes", remove_orphan_transposes_ir, nested_graphs=True
+    ),
     _graph_pass(
         "prune_unused_graph_inputs",
         prune_unused_graph_inputs_ir,
@@ -2509,12 +2542,20 @@ def _run_optimizer_pass(opt_pass: _OptimizerPass, model: ir.Model) -> None:
         _dbg("running pass", opt_pass.name)
     if opt_pass.model_runner is not None:
         opt_pass.model_runner(model)
-    if opt_pass.graph_runner is not None:
-        opt_pass.graph_runner(model.graph)
-    if opt_pass.function_graph_runner is not None:
-        # The inputs of a function are its signature and always stay.
-        for function in model.functions.values():
-            opt_pass.function_graph_runner(function.graph)
+    names = FreshNames(model)
+    # The inputs of a function are its signature and always stay.
+    function_graphs = [function.graph for function in model.functions.values()]
+    for runner, graphs in (
+        (opt_pass.graph_runner, [model.graph]),
+        (opt_pass.function_graph_runner, function_graphs),
+    ):
+        if runner is None:
+            continue
+        for graph in graphs:
+            runner(graph)
+            if opt_pass.nested_graphs:
+                for body in _bodies(graph):
+                    _run_in_body(runner, body, names)
 
 
 def optimize_graph(ir_model: ir.Model) -> ir.Model:

@@ -28,18 +28,21 @@ from onnx_ir import AttributeType as IRAttrType
 def test_optimizer_pass_registry_declares_order_and_function_scope():
     assert [opt_pass.name for opt_pass in _OPTIMIZER_PASSES] == [
         "name_fix",
+        "remove_identities",
+        "store_known_shapes",
+        "store_empty_results",
         "remove_redundant_casts",
         "remove_redundant_transpose_reduce",
         "remove_redundant_transpose_add_forests",
         "remove_redundant_transpose_pairs",
         "remove_redundant_reshape_pairs",
+        "merge_layout_changes",
+        "read_single_positions",
         "remove_identity_reshapes",
         "dequantize_in_loop_bodies",
         "move_dequantize_below_layout_ops",
         "dequantize_unfusable_operands_apart",
         "carry_sub_byte_loop_state_as_bytes",
-        "store_known_shapes",
-        "store_empty_results",
         "common_subexpression_elimination",
         "lift_constants_to_initializers",
         "fold_conv_transpose_constant_bias",
@@ -969,20 +972,20 @@ def test_lift_constants():
         },
     )
 
-    out_identity = ir.val("out", ir.DataType.FLOAT, (2,))
-    id_node = ir.Node(
-        op_type="Identity",
+    negated = ir.val("out", ir.DataType.FLOAT, (2,))
+    node = ir.Node(
+        op_type="Neg",
         domain="",
         inputs=[out_const],
-        outputs=[out_identity],
-        name="Identity1",
+        outputs=[negated],
+        name="Neg1",
     )
 
     graph = ir.Graph(
         name="lift_const",
         inputs=[],
-        outputs=[out_identity],
-        nodes=[const_node, id_node],
+        outputs=[negated],
+        nodes=[const_node, node],
     )
 
     model = ir.Model(graph=graph, ir_version=10)
@@ -991,10 +994,10 @@ def test_lift_constants():
 
     optimized = optimize_graph(model)
 
-    # Check after: Constant node gone, Identity inputs point to initializer
+    # Check after: Constant node gone, the input of Neg points to initializer
     nodes = optimized.graph
     assert len(nodes) == 1
-    assert nodes[0].op_type == "Identity"
+    assert nodes[0].op_type == "Neg"
 
     assert len(optimized.graph.initializers) == 1
     init_val = list(optimized.graph.initializers.values())[0]

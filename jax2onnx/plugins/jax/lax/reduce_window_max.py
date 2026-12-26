@@ -69,7 +69,7 @@ def reduce_window_max(
             ),
             "input_shapes": [(3, 3)],
             "post_check_onnx_graph": EG(
-                ["Unsqueeze -> Unsqueeze -> MaxPool -> Squeeze"],
+                ["Unsqueeze -> MaxPool -> Squeeze"],
                 no_unused_inputs=True,
             ),
             "run_only_f32_variant": True,
