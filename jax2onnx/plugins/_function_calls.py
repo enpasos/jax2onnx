@@ -400,7 +400,7 @@ def record_call(
     arguments, operands, names = _split_arguments(function, args, kwargs)
     specs = [_specification(value) for value in operands]
     exported = active_source_names()
-    path = (None if exported is None else exported.path(owner)) or linen_path(owner)
+    path = (None if exported is None else exported.name(owner)) or linen_path(owner)
     (body, state), result = _trace(
         trace_call_state, function, path, arguments, specs, context
     )

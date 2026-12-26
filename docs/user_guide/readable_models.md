@@ -30,7 +30,7 @@ print([weight.name for weight in model.graph.initializer])
 
 | In the graph | Name | Example |
 | --- | --- | --- |
-| Weight | Path from the exported function to the array | `blocks.0.linear.kernel` |
+| Weight | Path from the model to the array | `blocks.0.linear.kernel` |
 | Node | Module or scope, operator and a number | `blocks.0/linear/Gemm_0` |
 | Value between nodes | Module or scope, and the operation | `blocks.0/add_out_0` |
 | Call of an ONNX function | Path of the module, or scope and name of the function | `blocks.0`, `encoder/attend` |
@@ -48,6 +48,13 @@ A path follows attributes, list positions and dictionary keys. This works for Fl
 Equinox modules, dictionaries of weights, your own Python objects, and arrays that a
 function reads from outside. An array in a global variable or a class attribute has the
 name of this variable, for example `MEAN`.
+
+The path starts at the innermost object that contains all layers. An object or a function
+that only wraps the model adds nothing: `wrapper.model.head.kernel` becomes `head.kernel`.
+Flax Linen collections such as `params` and the class name of a Linen model are left out
+too. If a Linen module calls one of its methods, the scope contains the name of this
+method, for example `encoder/attend/Gemm_0`. Private helpers, whose names begin with an
+underscore, do not appear.
 
 ## Give your own names
 

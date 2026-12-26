@@ -24,10 +24,14 @@ data:
   for ``rbg`` keys;
 * calls are inlined, and the bodies of ``scan``, ``while``, ``cond`` and
   ``lax.fori_loop`` are re-traced the same way.
+
+Everything else stays as it is. New operations keep the named scopes and the source
+line of the operation that they replace.
 """
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from functools import partial
 from typing import Any, Callable, Final, Sequence
 
@@ -39,8 +43,10 @@ from jax2onnx._compat.jax import (
     Jaxpr,
     Literal,
     bind_eqn_primitive,
+    called_function,
     prng_impl,
     random_sampler,
+    traced_like,
 )
 from jax2onnx.plugins.plugin_system import ONNX_FUNCTION_PRIMITIVE_PREFIX
 
@@ -114,18 +120,19 @@ def _physical_spec(aval: Any) -> jax.ShapeDtypeStruct:
     )
 
 
+def _is_key(var: Any) -> bool:
+    return _is_key_aval(getattr(var, "aval", None))
+
+
 def _jaxpr_has_keys(jaxpr: Jaxpr) -> bool:
-    for var in (*jaxpr.constvars, *jaxpr.invars, *jaxpr.outvars):
-        if _is_key_aval(getattr(var, "aval", None)):
-            return True
-    for eqn in jaxpr.eqns:
-        for var in (*eqn.invars, *eqn.outvars):
-            if _is_key_aval(getattr(var, "aval", None)):
-                return True
-        for sub in _sub_jaxprs(eqn.params):
-            if _jaxpr_has_keys(_open(sub)):
-                return True
-    return False
+    variables = (*jaxpr.constvars, *jaxpr.invars, *jaxpr.outvars)
+    return any(map(_is_key, variables)) or any(map(_eqn_has_keys, jaxpr.eqns))
+
+
+def _eqn_has_keys(eqn: Any) -> bool:
+    return any(map(_is_key, (*eqn.invars, *eqn.outvars))) or any(
+        _jaxpr_has_keys(_open(sub)) for sub in _sub_jaxprs(eqn.params)
+    )
 
 
 def _sub_jaxprs(params: dict[str, Any]) -> list[Any]:
@@ -214,60 +221,60 @@ def _eval(jaxpr: Jaxpr, consts: Sequence[Any], args: Sequence[Any]) -> list[Any]
         env[var] = arg
 
     for eqn in jaxpr.eqns:
-        ins = [read(v) for v in eqn.invars]
-        name = eqn.primitive.name
-        in_keys = [_is_key_aval(getattr(v, "aval", None)) for v in eqn.invars]
-        out_keys = [_is_key_aval(v.aval) for v in eqn.outvars]
-
-        if name in _PASSTHROUGH_PRIMITIVES:
-            outs = ins
-        elif (body := _sampler_body(eqn)) is not None:
-            outs = _eval(body.jaxpr, body.consts, ins)
-        elif _wraps_keys_locally(name, eqn.params):
-            wrapped = [
-                jax.random.wrap_key_data(x, impl=prng_impl(v.aval.dtype)) if k else x
-                for x, v, k in zip(ins, eqn.invars, in_keys)
-            ]
-            raw = _bind(eqn, wrapped, dict(eqn.params))
-            outs = [jax.random.key_data(r) if k else r for r, k in zip(raw, out_keys)]
-        elif name in _INLINE_PRIMITIVES and _sub_jaxprs(eqn.params):
-            sub = next(
-                p
-                for key in ("jaxpr", "call_jaxpr", "fun_jaxpr")
-                if (p := eqn.params.get(key)) is not None
-            )
-            if isinstance(sub, ClosedJaxpr):
-                outs = _eval(sub.jaxpr, sub.consts, ins)
-            else:
-                outs = _eval(sub, (), ins)
-        elif _sub_jaxprs(eqn.params):
-            params = {k: _physicalize_param(v) for k, v in eqn.params.items()}
-            outs = _bind(eqn, ins, params)
-        elif any(in_keys) or any(out_keys):
-            key_aval = next(
-                v.aval
-                for v, k in zip((*eqn.invars, *eqn.outvars), (*in_keys, *out_keys))
-                if k
-            )
-            per_word = [
-                _bind(
-                    eqn,
-                    [_word(x, index) if k else x for x, k in zip(ins, in_keys)],
-                    dict(eqn.params),
-                )
-                for index in range(_key_words(key_aval))
-            ]
-            outs = [
-                _stack_words([word[j] for word in per_word]) if k else per_word[0][j]
-                for j, k in enumerate(out_keys)
-            ]
-        else:
-            outs = _bind(eqn, ins, dict(eqn.params))
-
-        for var, value in zip(eqn.outvars, outs):
-            env[var] = value
+        with traced_like(eqn):
+            outs = _eval_eqn(eqn, [read(v) for v in eqn.invars])
+        env.update(zip(eqn.outvars, outs))
 
     return [read(v) for v in jaxpr.outvars]
+
+
+def _eval_eqn(eqn: Any, ins: list[Any]) -> list[Any]:
+    if not _eqn_has_keys(eqn):
+        return _bind(eqn, ins, dict(eqn.params))
+
+    name = eqn.primitive.name
+    in_keys = [_is_key(v) for v in eqn.invars]
+    out_keys = [_is_key(v) for v in eqn.outvars]
+
+    if name in _PASSTHROUGH_PRIMITIVES:
+        return ins
+    if (body := _sampler_body(eqn)) is not None:
+        return _eval(body.jaxpr, body.consts, ins)
+    if _wraps_keys_locally(name, eqn.params):
+        wrapped = [
+            jax.random.wrap_key_data(x, impl=prng_impl(v.aval.dtype)) if k else x
+            for x, v, k in zip(ins, eqn.invars, in_keys)
+        ]
+        raw = _bind(eqn, wrapped, dict(eqn.params))
+        return [jax.random.key_data(r) if k else r for r, k in zip(raw, out_keys)]
+    if name in _INLINE_PRIMITIVES and _sub_jaxprs(eqn.params):
+        sub = next(
+            p
+            for key in ("jaxpr", "call_jaxpr", "fun_jaxpr")
+            if (p := eqn.params.get(key)) is not None
+        )
+        consts = sub.consts if isinstance(sub, ClosedJaxpr) else ()
+        with ExitStack() as scopes:
+            for function in called_function(eqn):
+                scopes.enter_context(jax.named_scope(function))
+            return _eval(_open(sub), consts, ins)
+    if _sub_jaxprs(eqn.params):
+        params = {k: _physicalize_param(v) for k, v in eqn.params.items()}
+        return _bind(eqn, ins, params)
+
+    key_aval = next(v.aval for v in (*eqn.invars, *eqn.outvars) if _is_key(v))
+    per_word = [
+        _bind(
+            eqn,
+            [_word(x, index) if k else x for x, k in zip(ins, in_keys)],
+            dict(eqn.params),
+        )
+        for index in range(_key_words(key_aval))
+    ]
+    return [
+        _stack_words([word[j] for word in per_word]) if k else per_word[0][j]
+        for j, k in enumerate(out_keys)
+    ]
 
 
 def physicalize_closed_jaxpr(closed: ClosedJaxpr) -> ClosedJaxpr:

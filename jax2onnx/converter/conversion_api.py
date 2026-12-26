@@ -57,7 +57,7 @@ from .interface_names import (
     given_output_names,
     name_interface,
 )
-from .name_scopes import module_call_scopes
+from .name_scopes import model_scope, module_call_scopes
 from .runtime_types import use_supported_types
 from .int64_extrema import compare_int64_exactly
 from .random_seeds import seed_nested_random_operators
@@ -370,7 +370,9 @@ def _create_ir_context(
         input_specs=input_specs,
     )
     ctx._state_inputs = state
-    ctx._source_names = source_names
+    if source_names is not None:
+        ctx._source_names = source_names
+        ctx.enter_module(None, model_scope(source_names))
     for name in (*(f"in_{index}" for index in range(len(input_specs))), *frozen_params):
         ctx.builder.reserve_name(name)
     ctx._call_input_param_names = set(frozen_params.keys())

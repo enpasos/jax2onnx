@@ -468,6 +468,18 @@ def named_scopes(eqn: JaxprEqn) -> tuple[str, ...]:
     )
 
 
+def traced_like(eqn: JaxprEqn) -> ContextManager[Any]:
+    """Trace operations that replace ``eqn`` with its named scopes and source line."""
+    from jax._src import source_info_util
+
+    source = eqn.source_info
+    scopes = source_info_util.current_name_stack() + source.name_stack
+    return cast(
+        ContextManager[Any],
+        source_info_util.user_context(source.traceback, name_stack=scopes),
+    )
+
+
 def outside_named_scopes() -> ContextManager[Any]:
     """Trace a function on its own, without the names of the surrounding scopes."""
     from jax._src import source_info_util
@@ -476,12 +488,11 @@ def outside_named_scopes() -> ContextManager[Any]:
 
 
 def called_function(eqn: JaxprEqn) -> tuple[str, ...]:
-    """Name of the function that a call such as ``jit`` runs, if it has one."""
+    """The function that a call such as ``jit`` runs, for example ``("silu()",)``."""
     name = eqn.params.get("name")
     if not isinstance(name, str) or not {"jaxpr", "call_jaxpr"} & eqn.params.keys():
         return ()
-    name = name.strip("_")
-    return (name,) if name.isidentifier() else ()
+    return (f"{name}()",) if name.strip("_").isidentifier() else ()
 
 
 def prng_impl(dtype: Any) -> Any:
@@ -599,4 +610,5 @@ __all__ = [
     "resize_implementation",
     "scan_arity",
     "trace_decomposition",
+    "traced_like",
 ]

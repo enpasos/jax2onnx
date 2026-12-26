@@ -14,6 +14,7 @@ from typing import Any
 
 import equinox as eqx
 from flax import linen, nnx
+from flax.nnx import bridge
 import jax
 from jax.ad_checkpoint import checkpoint_name
 import jax.numpy as jnp
@@ -67,6 +68,11 @@ def _nodes(model: onnx.ModelProto) -> list[str]:
     return [node.name for node in model.graph.node]
 
 
+def _scopes(model: onnx.ModelProto) -> list[str]:
+    """The scopes of the nodes, without repetitions."""
+    return list(dict.fromkeys(name.rpartition("/")[0] for name in _nodes(model)))
+
+
 def test_flax_nnx() -> None:
     model = to_onnx(_Net(), [("B", 4)])
     assert {
@@ -85,19 +91,102 @@ def test_flax_nnx() -> None:
 def test_flax_linen() -> None:
     module = _Dense()
     variables = module.init(jax.random.key(0), jnp.ones((1, 4)))
-    model = to_onnx(lambda x: module.apply(variables, x), [("B", 4)])
-    assert _nodes(model) == [
-        "_Dense/Dense_0/Gemm_0",
-        "_Dense/Relu_0",
-        "_Dense/head/Gemm_0",
+    for program in (lambda x: module.apply(variables, x), module.bind(variables)):
+        model = to_onnx(program, [("B", 4)])
+        assert _nodes(model) == ["Dense_0/Gemm_0", "Relu_0", "head/Gemm_0"]
+        assert _weights(model) == [
+            "Dense_0.kernel",
+            "Dense_0.bias",
+            "head.kernel",
+            "head.bias",
+        ]
+
+
+class _Encoder(linen.Module):
+    def setup(self) -> None:
+        self.dense = linen.Dense(4)
+        self.norm = linen.BatchNorm(use_running_average=True)
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return self.shift(self.norm(x)) * 2
+
+    def shift(self, x: jax.Array) -> jax.Array:
+        return self._scaled(self.dense(x)) + 1
+
+    def _scaled(self, x: jax.Array) -> jax.Array:
+        return x / 3
+
+
+class _Repeated(linen.Module):
+    """Three layers in one lax.scan."""
+
+    @linen.compact
+    def __call__(self, x: jax.Array) -> jax.Array:
+        layers = linen.scan(
+            lambda layer, x, _: (layer(x), None),
+            variable_axes={"params": 0},
+            split_rngs={"params": True},
+            length=3,
+        )
+        return layers(_Dense(name="layers"), x[:, :2], None)[0]
+
+
+def test_methods_and_statistics_of_flax_linen() -> None:
+    x = jnp.ones((2, 4))
+    encoder, repeated = _Encoder(), _Repeated()
+    first, second = (
+        module.init(jax.random.key(0), x) for module in (encoder, repeated)
+    )
+
+    model = to_onnx(lambda x: encoder.apply(first, x), [("B", 4)])
+    assert _scopes(model) == ["norm", "shift/dense", "shift", ""]
+    assert {"norm.scale", "norm.mean", "dense.kernel"} <= set(_weights(model))
+    method = to_onnx(encoder.bind(first).shift, [("B", 4)])
+    assert _scopes(method) == ["shift/dense", "shift"]
+
+    loop = to_onnx(lambda x: repeated.apply(second, x), [("B", 4)]).graph.node[-1]
+    [body] = [attribute.g for attribute in loop.attribute if attribute.HasField("g")]
+    scopes = {node.name.rpartition("/")[0] for node in body.node}
+    assert {f"scan_loop_0/layers/{name}" for name in ("Dense_0", "head")} <= scopes
+    assert not any("lambda" in name or name.count("layers") > 1 for name in scopes)
+
+    # The class names tell two models apart.
+    both = to_onnx(lambda x: repeated.apply(second, encoder.apply(first, x)), [(2, 4)])
+    assert {"_Encoder/shift/dense", "_Repeated"} <= set(_scopes(both))
+    assert {"first.dense.kernel", "second.layers.head.kernel"} <= set(_weights(both))
+
+
+class _Bridged(nnx.Module):
+    """A Flax NNX model with Flax Linen layers."""
+
+    def __init__(self) -> None:
+        def layer(module: linen.Module) -> nnx.Module:
+            bridged = bridge.ToNNX(module, rngs=nnx.Rngs(0))
+            return bridge.lazy_init(bridged, jnp.ones((2, 4)))
+
+        self.first = nnx.Linear(4, 4, rngs=nnx.Rngs(0))
+        self.layers = nnx.List([layer(_Encoder()) for _ in range(2)])
+        self.last = layer(linen.Dense(4, name="last"))
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        x = self.first(x)
+        for layer in self.layers:
+            x = layer(x)
+        return self.last(x)
+
+
+def test_flax_linen_layers_in_flax_nnx() -> None:
+    model = to_onnx(_Bridged(), [("B", 4)])
+    assert _scopes(model) == [
+        "first",
+        *(
+            f"layers.{index}{name}"
+            for index in range(2)
+            for name in ("/norm", "/shift/dense", "/shift", "")
+        ),
+        "last",
     ]
-    assert _weights(model)[0] == "variables.params.Dense_0.kernel"
-    assert _weights(to_onnx(module.bind(variables), [("B", 4)])) == [
-        "params.Dense_0.kernel",
-        "params.Dense_0.bias",
-        "params.head.kernel",
-        "params.head.bias",
-    ]
+    assert {"layers.1.dense.kernel", "last.kernel"} <= set(_weights(model))
 
 
 def test_equinox() -> None:
@@ -109,6 +198,97 @@ def test_equinox() -> None:
         "layers.1.weight",
     ]
     assert "layers.1/Gemm_0" in _nodes(model)
+
+
+class _Wrapper:
+    """A plain Python object that passes its input to a model."""
+
+    def __init__(self, model: Callable[..., Any]) -> None:
+        self.model = model
+
+    def __call__(self, x: jax.Array) -> Any:
+        return self.model(x)
+
+
+class _WrapperModule(nnx.Module):
+    def __init__(self, model: Callable[..., Any]) -> None:
+        self.model = model
+
+    def __call__(self, x: jax.Array) -> Any:
+        return self.model(x * TABLES["scale"] + TABLES["shift"])
+
+
+TABLES = {"scale": np.arange(4.0, 8.0), "shift": np.arange(4.0)}
+
+
+def test_names_leave_out_the_objects_around_a_model() -> None:
+    net = _Net()
+    model = to_onnx(net, [("B", 4)])
+    for wrapped in (_Wrapper(_Wrapper(net)), lambda x: net(x)):
+        same = to_onnx(wrapped, [("B", 4)])
+        assert _nodes(same) == _nodes(model) and _weights(same) == _weights(model)
+
+    # Arrays that the wrapper reads from elsewhere change nothing.
+    scaled = to_onnx(_Wrapper(_WrapperModule(net)), [("B", 4)])
+    assert set(_scopes(scaled)) == {"TABLES", *_scopes(model)}
+    assert set(_weights(scaled)) >= {"TABLES.scale", "TABLES.shift", "head.kernel"}
+
+    # A decorated class that no name is left for is called like its function.
+    function = to_onnx(_Wrapper(_Function(nnx.Rngs(0))), [("B", 4)])
+    assert _nodes(function) == ["_Function_0"]
+
+
+def test_names_tell_layers_and_models_apart() -> None:
+    rngs = nnx.Rngs(0)
+    layers = [nnx.Linear(4, 4, rngs=rngs) for _ in range(2)]
+    encoder, decoder = _Block(rngs), _Block(rngs)
+    for program, scopes in (
+        (lambda x: encoder.linear(x), {"linear"}),
+        (lambda x: layers[1](layers[0](x)), {"layers.0", "layers.1"}),
+        (
+            lambda x: decoder(encoder(x)),
+            {"encoder", "encoder/linear", "decoder/linear", "decoder/norm"},
+        ),
+    ):
+        model = to_onnx(program, [("B", 4)])
+        assert scopes <= set(_scopes(model))
+        modules = {scope.replace("/", ".") for scope in scopes}
+        assert all(
+            f"{module}.kernel" in _weights(model)
+            for module in modules
+            if module.endswith("linear") or module[-1].isdecimal()
+        )
+
+
+def test_modules_with_the_same_name_inside_each_other() -> None:
+    rngs = nnx.Rngs(0)
+    inner = nnx.Sequential(lambda x: jnp.tanh(x), nnx.Linear(4, 4, rngs=rngs))
+    model = to_onnx(
+        nnx.Sequential(nnx.Sequential(inner, jnp.sin), nnx.Linear(4, 4, rngs=rngs)),
+        [("B", 4)],
+    )
+    assert _nodes(model) == [
+        "layers.0/layers.0/Tanh_0",
+        "layers.0/layers.0/layers.1/Gemm_0",
+        "layers.0/Sin_0",
+        "layers.1/Gemm_0",
+    ]
+
+
+class _Noisy(nnx.Module):
+    def __init__(self) -> None:
+        self.net = _Net()
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        with jax.named_scope("noise"):
+            x += jax.random.normal(jax.random.key(0), x.shape[1:])
+        return self.net(x)
+
+
+def test_names_in_a_program_with_random_numbers() -> None:
+    model = to_onnx(_Noisy(), [("B", 4)])
+    scopes = _scopes(to_onnx(_Net(), [("B", 4)]))
+    assert {"noise", "noise/normal", *scopes} == set(_scopes(model))
 
 
 @onnx_function
@@ -170,7 +350,7 @@ def test_calls_of_functions_name_their_results() -> None:
     assert calls == {
         "encoder/_halves": ["encoder/_halves/left", "encoder/_halves/right"],
         "encoder/_halves_1": ["encoder/_halves_1/left", "encoder/_halves_1/right"],
-        "weights.decoder/_shift": ["weights.decoder/_shift/out_0"],
+        "decoder/_shift": ["decoder/_shift/out_0"],
     }
 
 
@@ -199,7 +379,7 @@ def test_functions_of_linen_modules_have_relative_names() -> None:
     variables = module.init(jax.random.key(0), jnp.ones(4))
     model = to_onnx(lambda x: 2 * module.apply(variables, x), [("B", 4)])
     [encode, layer] = model.functions
-    assert "_LinenModel" in _nodes(model)
+    assert "encode" in _nodes(model)
     assert "first" in [node.name for node in encode.node]
     assert "Dense_0/Gemm_0" in [node.name for node in layer.node]
     names = {
@@ -215,8 +395,8 @@ def test_weights_in_containers_and_closures() -> None:
         return x @ weights["w"] + weights["layers"][0]
 
     assert _weights(to_onnx(lambda x: apply(params, x), [("B", 4)]))[:2] == [
-        "params.w",
-        "params.layers.0",
+        "w",
+        "layers.0",
     ]
     bound = jax.tree_util.Partial(apply, params)
     assert _weights(to_onnx(bound, [("B", 4)]))[0].endswith("w")
@@ -298,7 +478,7 @@ def test_different_arrays_with_the_same_path() -> None:
 
     x = np.asarray([[1.0, 2.0], [3.0, 4.0]], np.float32)
     for program, names in (
-        (of_dictionary, {"params.a.b", "params.a.b_1"}),
+        (of_dictionary, {"a.b", "a.b_1"}),
         (of_files, {"MEAN", "MEAN_1"}),
     ):
         model = to_onnx(program, [("B", 2)])

@@ -7,12 +7,22 @@ array objects. Their names are recovered from the exported callable: the path
 from the callable to the array, such as ``layers.0.kernel`` for a Flax NNX model
 or ``params.dense.bias`` for a function that reads the variable ``params``. A path
 through a global variable or a class attribute starts with its name.
+
+A name leaves out the objects around a model. If two wrappers hold the array at
+``model.model.encoder.kernel``, its name is still ``encoder.kernel``.
 """
 
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import contextmanager
 from contextvars import ContextVar
 import dis
@@ -35,6 +45,7 @@ from .pytree_io import path_name
 _Child: TypeAlias = tuple[str | None, object]
 _Path: TypeAlias = tuple[str, ...]
 _Memory: TypeAlias = tuple[int, tuple[int, ...], tuple[int, ...], str]
+_Pending: TypeAlias = tuple[_Path | None, object, bool]
 
 # Functions and objects of these packages do not hold the arrays of a model.
 _LIBRARIES: Final[frozenset[str]] = frozenset(
@@ -52,11 +63,18 @@ _LEAF_TYPES: Final[tuple[type, ...]] = (
     np.generic,
     ModuleType,
 )
+_LINEN_COLLECTIONS: Final[frozenset[str]] = frozenset(
+    {"params", "batch_stats", "cache", "intermediates"}
+)
 # A model has far fewer parts; the limits bound the search through large objects
 # and through the functions of a large program.
 _MAX_OBJECTS: Final[int] = 100_000
 _MAX_FUNCTIONS: Final[int] = 2_000
 _MAX_ITEMS: Final[int] = 10_000
+
+
+class _Collection(str):
+    """Collection of Flax Linen variables, such as ``params``. It names no module."""
 
 
 def _memory(array: np.ndarray) -> _Memory:
@@ -262,6 +280,17 @@ def _children(value: object) -> Iterator[_Child]:
         yield "", type(value)
 
 
+def _named_children(value: object) -> Iterator[_Child]:
+    """The parts that ``value`` holds; collections of Flax Linen are marked."""
+    in_collections = (
+        isinstance(value, Mapping)
+        and "params" in value
+        and _LINEN_COLLECTIONS.issuperset(value)
+    )
+    for name, part in _children(value):
+        yield (_Collection(name) if in_collections and name else name), part
+
+
 def _searched(children: Iterator[_Child]) -> Iterator[_Child]:
     """The children that can hold arrays.
 
@@ -286,46 +315,86 @@ def _joined(path: _Path | None, name: str | None) -> _Path | None:
     return (*path, name) if name else path
 
 
+def _is_weight(value: object, holder: object) -> bool:
+    """Whether ``value`` is an array of an object, not a variable of a function.
+
+    A single number, such as the counter of a random stream, does not tell where the
+    model is.
+    """
+    return (
+        isinstance(value, (np.ndarray, jax.Array))
+        and value.ndim > 0
+        and not isinstance(holder, (FunctionType, functools.partial))
+    )
+
+
+def _path_name(path: _Path) -> str | None:
+    return ".".join(part for part in path if not isinstance(part, _Collection)) or None
+
+
+def _path_to_model(layers: Collection[_Path]) -> _Path:
+    """Path of the innermost object that contains all ``layers``.
+
+    A single layer keeps its name. So does a list, because numbers name nothing.
+    """
+    model: _Path = ()
+    while len(parts := {layer[: len(model) + 1] for layer in layers}) == 1:
+        (inner,) = parts
+        deeper = {layer[len(inner)] for layer in layers if len(layer) > len(inner)}
+        if inner == model or not deeper or any(map(str.isdecimal, deeper)):
+            break
+        model = inner
+    return model
+
+
 class SourceNames:
     """Paths from an exported callable to its arrays and modules."""
 
     def __init__(self, function: Callable[..., Any]) -> None:
         # The first path is the shortest one, because the search goes level by level.
-        self._paths: dict[int, str | None] = {id(function): ""}
-        self._memory: dict[_Memory, str] = {}
-        self._numpy_arrays: list[tuple[np.ndarray, str]] = []
+        self._paths: dict[int, _Path | None] = {id(function): ()}
+        self._memory: dict[_Memory, _Path] = {}
+        self._numpy_arrays: list[tuple[np.ndarray, _Path]] = []
         self._alive: list[object] = [function]
-        pending: deque[tuple[_Path | None, object]] = deque([((), function)])
+        # The objects with weights: those of the callable, and those that it shares
+        # with other code, for example through a global variable.
+        layers: tuple[set[_Path], set[_Path]] = (set(), set())
+        pending: deque[_Pending] = deque([((), function, False)])
         functions = 0
         while pending and len(self._alive) < _MAX_OBJECTS:
-            path, value = pending.popleft()
+            path, value, is_shared = pending.popleft()
             functions += isinstance(value, FunctionType)
             if isinstance(value, FunctionType) and functions > _MAX_FUNCTIONS:
                 continue
-            for name, part in _searched(_children(value)):
-                self._add(_joined(path, name), part, pending)
+            for name, part in _searched(_named_children(value)):
+                place = _joined(path, name)
+                if place and _is_weight(part, value):
+                    layers[is_shared].add(place[:-1])
+                self._add(place, part, pending, is_shared)
             for name, part in _searched(_shared(value)):
-                self._add(_joined((), name), part, pending)
+                self._add(_joined((), name), part, pending, True)
+        own, shared = layers
+        self._model = _path_to_model(own or shared)
 
     def _add(
         self,
         path: _Path | None,
         part: object,
-        pending: deque[tuple[_Path | None, object]],
+        pending: deque[_Pending],
+        is_shared: bool,
     ) -> None:
         known = id(part) in self._paths
         if known and (path is None or self._paths[id(part)] is not None):
             return
-        name = None if path is None else ".".join(path)
-        self._paths[id(part)] = name
+        self._paths[id(part)] = path
         if not known:
             self._alive.append(part)
         if isinstance(part, np.ndarray):
-            if name:
-                self._memory.setdefault(_memory(part), name)
-                self._numpy_arrays.append((part, name))
+            if path:
+                self._memory.setdefault(_memory(part), path)
+                self._numpy_arrays.append((part, path))
         elif not isinstance(part, jax.Array):
-            pending.append((path, part))
+            pending.append((path, part, is_shared))
 
     @property
     def objects(self) -> Sequence[object]:
@@ -345,14 +414,30 @@ class SourceNames:
 
     def path(self, value: object) -> str | None:
         """Path of an array or module object; None if the callable does not hold it."""
+        return _path_name(self.place(value) or ())
+
+    def name(self, value: object) -> str | None:
+        """Path of an array or module object inside the model.
+
+        It is None for the model itself and for an object around it.
+        """
+        path = self.place(value) or ()
+        for part in self._model:
+            if path[:1] != (part,):
+                break
+            path = path[1:]
+        return _path_name(path)
+
+    def place(self, value: object) -> _Path | None:
+        """The parts of the path: ``()`` is the callable itself, None is not in it."""
         path = self._paths.get(id(value))
         if path is None and isinstance(value, np.ndarray):
             path = self._memory.get(_memory(value))
         if path is None and isinstance(value, (np.ndarray, jax.Array)):
             path = self._converted_path(value)
-        return path or None
+        return path
 
-    def _converted_path(self, value: np.ndarray | jax.Array) -> str | None:
+    def _converted_path(self, value: np.ndarray | jax.Array) -> _Path | None:
         """Path of the only NumPy array that JAX can have converted to ``value``.
 
         Without x64, JAX turns a captured float64 array into a new float32 one,

@@ -107,15 +107,16 @@ happens. It computes what JAX computes at that moment.
 
 - **[Names come from the model](../user_guide/readable_models.md).** Weights, nodes,
   functions and their results are named after modules, attributes, dictionary keys,
-  `jax.named_scope` and `checkpoint_name`. A name occurs only once in each graph.
+  `jax.named_scope` and `checkpoint_name`. Objects that only wrap the model add nothing. A
+  name occurs only once in each graph.
 - **Inputs and outputs can be pytrees.** Every array gets a name such as
   `state.norm.mean`.
 - **Exports are repeatable.** Exporting a model twice gives the same graph.
 - **Models have fewer nodes, also in loops.** `x[:, 0]` takes one node instead of two, and
-  `x[i]` with one position `i` two instead of ten, also under `jax.vmap`. The last token of
-  every sequence takes five instead of 13, `i % 4` one instead of twelve, and
-  `jnp.take_along_axis` four instead of twelve. One `Reshape` replaces several that follow
-  each other. The graph optimizations now also work in the bodies of `lax.scan`,
+  `x[i]` with one position `i` two instead of ten, also under `jax.vmap`. Reading the last
+  token of every sequence with `jax.vmap` takes five instead of 13, `i % 4` one instead of
+  twelve, and `jnp.take_along_axis` four instead of eleven. One `Reshape` replaces several
+  that follow each other. The graph optimizations now also work in the bodies of `lax.scan`,
   `lax.while_loop` and `lax.cond`. A loop that generates 200 tokens became 20 % faster.
 - **Axes of unknown size need fewer calculations.** `x[:, ::2]` takes one node instead of
   13, and `x[:, 3]` two instead of nine. A calculated size of an output has its formula as

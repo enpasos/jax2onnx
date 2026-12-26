@@ -40,7 +40,7 @@ from .index_calculations import (
     steps_of_constant,
 )
 from .lower_dimexpr import LowerDimExpr
-from .name_scopes import NameScope, without_collection
+from .name_scopes import NameScope
 from .source_names import SourceNames
 from .state_inputs import StateInputs
 from .typing_support import ConverterContext, SymbolicDimOrigin
@@ -244,7 +244,7 @@ class IRContext:
         # Path of the module that a function body belongs to; names are relative.
         self._module_path: str = ""
         # The scope that this module enters itself. Only Flax Linen modules do that.
-        self._own_scope: str | None = None
+        self._own_scope: str = ""
         self._captured_values: dict[str, list[ir.Value]] = {}
         self._captured_paths: dict[ir.Value, str] = {}
         self._named_values: set[ir.Value] = set()
@@ -425,8 +425,7 @@ class IRContext:
                 child._implicit_capture_parent = self
 
         if prefix is not None:
-            # The scope of the enclosing graph is part of this name already.
-            child._set_name_scope(NameScope((self.fresh_name(prefix),)))
+            child._set_name_scope(self._name_scope.body(self.fresh_name(prefix)))
         return child
 
     # ------------------------------- IR functions bucket ------------------------
@@ -446,9 +445,7 @@ class IRContext:
         ]
         previous = self._name_scope
         scopes = (*named_scopes(eqn), *called_function(eqn))
-        if scopes and scopes[0] == self._own_scope:
-            scopes = scopes[1:]
-        self._set_name_scope(previous.enter(scopes, paths))
+        self._set_name_scope(previous.enter(scopes, paths, self._own_scope))
         try:
             yield
         finally:
@@ -750,24 +747,30 @@ class IRContext:
         A Flax Linen module enters its ``own_scope``, which adds nothing here.
         """
         self._module_path = path or self._module_path
-        self._own_scope = own_scope
+        self._own_scope = own_scope or ""
 
     def call_name(self, path: str | None, function: str) -> str:
         """Unique name for a call of the module or function at ``path``."""
-        if path is None:
+        scope = self._name_scope
+        if path is not None:
+            scope = scope.call(self._relative_path(path))
+        elif scope.parts[-1:] != (function,):
             return self.fresh_name(function)
-        scope = self._name_scope.call(self._relative_path(path))
         return self.builder.reserve_name(scope.prefix)
 
     def _source_path(self, value: object) -> str | None:
         """Path of an array, relative to the module of this function."""
-        path = None if self._source_names is None else self._source_names.path(value)
+        path = None if self._source_names is None else self._source_names.name(value)
         return None if path is None else self._relative_path(path)
 
     def _relative_path(self, path: str) -> str:
-        if self._own_scope is not None:
-            path = without_collection(path)
-        return path.removeprefix(f"{self._module_path}.") if self._module_path else path
+        if not self._module_path:
+            return path
+        start = f"{self._module_path}."
+        if self._own_scope and f".{start}" in path:
+            # The path of a Linen variable can start with the name of a dictionary.
+            return path.partition(f".{start}")[2]
+        return path.removeprefix(start)
 
     # Bind an existing IR Value to a JAX var (no new Value created).
     # Used by FunctionPlugin to tie function-scope inputs to inner jaxpr invars.
