@@ -162,6 +162,9 @@ JAX configuration instead of overriding it:
 | `"onnx"` (default) | ONNX random operators | Ignored; each run can give new samples |
 | `"threefry"` | JAX's own generator | Same key, same random bits as in JAX |
 
+From version 1.0, `"threefry"` is the default. Until then, the export gives a
+`FutureWarning` if this changes the model. To choose now, pass `prng_mode`.
+
 To draw other numbers with each call, make the key an input of the function. In the
 model, a key consists of its two `uint32` words:
 

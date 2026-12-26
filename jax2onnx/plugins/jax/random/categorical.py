@@ -22,7 +22,10 @@ from jax2onnx._compat.jax import (
     ShapedArray,
 )
 from jax2onnx.plugins.jax.random._onnx_random import uniform_numbers
-from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
+from jax2onnx.plugins.jax.random._prng_mode import (
+    announce_random_numbers,
+    threefry_enabled,
+)
 from jax2onnx.plugins.jax.random._threefry import Shape, normalized_shape
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -289,6 +292,7 @@ class RandomCategoricalPlugin(PrimitiveLeafPlugin):
         return ShapedArray(logits.shape[:-1], np.dtype(jnp.result_type(int)))
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
+        announce_random_numbers()
         (_, logits_var), (out_var,) = eqn.invars, eqn.outvars
         shape = normalized_shape(logits_var.aval.shape)
         logits = cast_value_to_dtype(

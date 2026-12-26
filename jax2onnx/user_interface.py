@@ -90,6 +90,7 @@ from jax2onnx._comparison import (
 )
 from jax2onnx._compat.jax import preserve_precision_globals
 from jax2onnx._web import WebRuntimeError
+from jax2onnx.converter.announcements import announcements
 from jax2onnx.converter.conversion_api import (
     InputSpec,
     ShapeDimSpec,
@@ -492,7 +493,7 @@ def to_onnx(
             possible, `"force_decomposed"` always uses basic operators.
         prng_mode: `"onnx"` exports `jax.random` with the random operators of ONNX,
             which ignore the key. `"threefry"` produces the same random bits as JAX
-            for the same key.
+            for the same key. From version 1.0, `"threefry"` is the default.
         state: Weights to export as named graph inputs with a saved default, one
             `StateInput` for each array.
         allow_unused_state: Leave out arrays in `state` that the exported model
@@ -671,6 +672,7 @@ def to_onnx(
         preserve_precision_globals(),
         _explain_state_value_errors(state_inputs is not None),
         prng_mode_scope(normalized_prng_mode),
+        announcements() as changes,
     ):
         result = to_onnx_impl(
             fn=export_fn,
@@ -690,6 +692,9 @@ def to_onnx(
             assemble=arguments.assemble,
         )
         postprocess_ir_model(result)
+    for change in changes:
+        # The level skips the decorator of this function.
+        warnings.warn(change.value, FutureWarning, stacklevel=3)
 
     protected: set[ir.Value] = set()
     if state_inputs is not None:

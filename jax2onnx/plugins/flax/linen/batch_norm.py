@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from typing import Any, Callable, ClassVar, Final
-import logging
 import numpy as np
 from flax import linen as nn
 
 from jax2onnx._compat.jax import Primitive
+from jax2onnx.converter.announcements import Change, announce
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.flax.nnx import batch_norm as nnx_batch_norm
 from jax2onnx.plugins.flax.test_utils import linen_to_nnx
@@ -230,11 +230,6 @@ class BatchNormPlugin(nnx_batch_norm.BatchNormPlugin):
                     mask=mask,
                 )
 
-            if not use_running_average:
-                logging.warning(
-                    "BatchNorm exported with use_running_average=False; converting to inference mode."
-                )
-
             axis = getattr(self, "axis", -1)
             if not isinstance(axis, int):
                 return call_orig(
@@ -352,6 +347,8 @@ class BatchNormPlugin(nnx_batch_norm.BatchNormPlugin):
                 bias = np.zeros((num_features,), dtype=np_dtype)
                 bias_is_default = True
 
+            if not use_running_average:
+                announce(Change.BATCH_NORM)
             return prim.bind(
                 x,
                 scale,
