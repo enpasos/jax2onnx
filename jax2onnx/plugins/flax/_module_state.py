@@ -35,6 +35,7 @@ from jax2onnx._compat.jax import (
     live_equations,
 )
 from jax2onnx.converter.faithfulness import UnfaithfulExportError
+from jax2onnx.converter.pytree_io import keep_order
 from jax2onnx.converter.source_names import SourceNames, active_source_names
 from jax2onnx.plugins._module_state import CallState as CallStateProtocol
 from jax2onnx.plugins._module_state import name_in_errors
@@ -486,7 +487,7 @@ class CallState(CallStateProtocol):
                 self._old.append(old if treedef.num_leaves == 1 else None)
                 self._names.append(name)
                 self._counter.append(counter)
-            return jax.tree.unflatten(treedef, places)
+            return keep_order(new, jax.tree.unflatten(treedef, places))
 
         changes = self._changes
         for index, (saved, names) in enumerate(changes._variables):
@@ -583,7 +584,7 @@ class CallState(CallStateProtocol):
                     return leaf.variable
                 return leaf
 
-            return jax.tree.map(fill, content, is_leaf=_is_object)
+            return keep_order(content, jax.tree.map(fill, content, is_leaf=_is_object))
 
         for content in self._contents:
             target = content.target

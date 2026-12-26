@@ -24,6 +24,7 @@ import onnx_ir as ir
 from jax2onnx._compat.jax import Tracer, Var
 from jax2onnx.plugins._module_state import watch_callable
 
+from .pytree_io import keep_order
 from .source_names import active_source_names
 
 RESERVED_METADATA_PREFIX: Final[str] = "pkg.jax2onnx."
@@ -147,6 +148,7 @@ class StateInputs:
                     "already declares."
                 )
 
+        self._fn = fn
         leaves, self._treedef = jax.tree_util.tree_flatten(fn)
         self._leaves: tuple[Any, ...] = tuple(leaves)
         self._positions: tuple[tuple[int, ...], ...] = tuple(
@@ -184,8 +186,8 @@ class StateInputs:
         ]
 
     def arrays(self, inputs: Sequence[Var]) -> Iterator[tuple[Var, jax.Array]]:
-        """Those of the ``inputs`` of the traced callable that are state."""
-        state = inputs[self._data_input_count :]
+        """The ``inputs`` of the traced program that are state, which come last."""
+        state = inputs[len(inputs) - len(self._entries) :]
         return zip(state, (entry.array for entry in self._entries))
 
     def traced(self, *args: Any, **kwargs: Any) -> Any:
@@ -194,7 +196,7 @@ class StateInputs:
         for index, positions in enumerate(self._positions):
             for position in positions:
                 leaves[position] = args[self._data_input_count + index]
-        fn = jax.tree_util.tree_unflatten(self._treedef, leaves)
+        fn = keep_order(self._fn, jax.tree_util.tree_unflatten(self._treedef, leaves))
         watch_callable(fn)
         names = active_source_names()
         with nullcontext() if names is None else names.including(fn):
