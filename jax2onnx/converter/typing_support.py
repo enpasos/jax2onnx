@@ -25,6 +25,7 @@ from jax2onnx._compat.jax import JaxprEqn
 if TYPE_CHECKING:
     from jax2onnx.utils.debug import RecordedPrimitiveCallLog
     from .function_scope import FunctionRegistry
+    from .index_calculations import Steps
     from .ir_context import IRContext
     from .ir_constants import ConstantFolder
 
@@ -288,6 +289,8 @@ class ConverterContext(NativeLoweringContext, Protocol):
     def note_index_calculation(self, eqn: JaxprEqn) -> None: ...
 
     def known_integers(self, var: object) -> tuple[Any, ...] | None: ...
+
+    def known_steps(self, var: object) -> tuple[Steps, ...] | None: ...
 
     @property
     def _const_folder(self) -> ConstantFolder: ...

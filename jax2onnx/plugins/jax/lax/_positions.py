@@ -10,16 +10,18 @@ that may lie outside are therefore moved into the array.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Container, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import reduce
 from typing import Any, Final, NamedTuple
 
 import jax.numpy as jnp
+from jax.lax import GatherScatterMode
 import numpy as np
 import onnx_ir as ir
 
+from jax2onnx._compat.jax import JaxprEqn, fresh_var_like
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins.jax.lax._index_utils import (
     _builder_op,
@@ -132,6 +134,15 @@ def _calculated(value: ir.Value, nodes: Iterator[int]) -> _Numbers | None:
         return reduce(choose, parts) if parts else None
     if node.op_type == "Clip" and len(parts := of(operands)) == 3:
         return _smaller(_larger(parts[0], parts[1]), parts[2])
+    if node.op_type in ("Div", "Mod") and len(parts := of(operands)) == 2:
+        number, divisor = parts
+        if divisor.low <= 0 or node.attributes.get_int("fmod", 0) != 0:
+            return None
+        if node.op_type == "Mod":
+            return _Numbers(0, divisor.high - 1)
+        if number.low < 0:
+            return None
+        return _Numbers(number.low // divisor.high, number.high // divisor.low)
     if node.op_type == "Range" and value.shape is not None:
         start, _, step = map(_constant, operands)
         if start is not None and step is not None and start == 0 and step == 1:
@@ -141,6 +152,12 @@ def _calculated(value: ir.Value, nodes: Iterator[int]) -> _Numbers | None:
     if axis is None or counted is None or value is not node.outputs[-1]:
         return None
     return _positions_on(counted[node.attributes.get_int("axis", axis)])
+
+
+def is_never_negative(value: ir.Value) -> bool:
+    """Whether the graph shows that ``value`` holds only integers from zero on."""
+    numbers = _numbers(value, iter(range(_MAX_NODES)))
+    return numbers is not None and numbers.low >= 0
 
 
 def _are_between(value: ir.Value, lowest: Any, size: Any) -> bool:
@@ -274,8 +291,12 @@ def _repeated(
 ) -> ir.Value:
     """The result of ``node`` for other inputs of the same shapes."""
     (before,) = node.outputs
+    first = inputs[0]
+    assert first is not None
     result = ir.Value(
-        name=ctx.fresh_name("positions"), type=before.type, shape=before.shape
+        name=ctx.fresh_name("positions"),
+        type=before.type if node.op_type == "Cast" else first.type,
+        shape=before.shape,
     )
     return ctx.builder.op(node.op_type, inputs, dict(node.attributes), output=result)
 
@@ -328,29 +349,65 @@ def _emit(
     return ctx.builder.op(op_type, inputs, output=nearest)
 
 
+def _moved(ctx: LoweringContextProtocol, column: _Column, size: Any) -> ir.Value:
+    """The nearest positions in the array, or ``column.numbers`` if all exist."""
+    numbers, wraps, added, _ = column
+    if _are_between(numbers, -size if wraps else 0, size):
+        return numbers
+    if added is None or isinstance(size, int):
+        limits = [
+            _limits(ctx, [number], numbers)
+            for number in (-size if wraps else 0, size - 1)
+        ]
+    else:
+        scalar = ir.Shape(())
+        one = _limits(ctx, [1], numbers)
+        limits = [
+            _emit(ctx, "Neg", [added], scalar),
+            _emit(ctx, "Sub", [added, one], scalar),
+        ]
+    return _emit(ctx, "Clip", [numbers, *limits], numbers.shape)
+
+
+def _arranged(
+    ctx: LoweringContextProtocol, column: _Column, value: ir.Value
+) -> ir.Value:
+    """Arrange ``value``, which has an entry for each of ``column.numbers``."""
+    for node in column.arrangement:
+        if node.op_type != "Cast" or value.dtype != ir.DataType.BOOL:
+            value = _repeated(ctx, node, [value, *node.inputs[1:]])
+    return value
+
+
 def _on_axis(ctx: LoweringContextProtocol, positions: ir.Value, size: Any) -> ir.Value:
     """``positions`` on one axis, moved into the array."""
-    numbers, wraps, added, arrangement = _column(ctx, positions, size)
-    nearest = numbers
-    if not _are_between(numbers, -size if wraps else 0, size):
-        if added is None or isinstance(size, int):
-            limits = [
-                _limits(ctx, [number], numbers)
-                for number in (-size if wraps else 0, size - 1)
-            ]
-        else:
-            scalar = ir.Shape(())
-            one = _limits(ctx, [1], numbers)
-            limits = [
-                _emit(ctx, "Neg", [added], scalar),
-                _emit(ctx, "Sub", [added, one], scalar),
-            ]
-        nearest = _emit(ctx, "Clip", [numbers, *limits], numbers.shape)
-    elif not wraps:
+    column = _column(ctx, positions, size)
+    nearest = _moved(ctx, column, size)
+    if nearest is column.numbers and not column.wraps:
         return positions
-    for node in arrangement:
-        nearest = _repeated(ctx, node, [nearest, *node.inputs[1:]])
-    return nearest
+    return _arranged(ctx, column, nearest)
+
+
+def marked_positions(
+    ctx: LoweringContextProtocol, positions: ir.Value, size: Any
+) -> tuple[ir.Value, ir.Value | None]:
+    """Move INT32 or INT64 positions on one axis into the array.
+
+    The second result marks the positions that exist, or is None if all of them do.
+    """
+    column = _column(ctx, positions, size)
+    nearest = _moved(ctx, column, size)
+    if nearest is column.numbers:
+        return _on_axis(ctx, positions, size), None
+    exists = _builder_op(
+        ctx,
+        "Equal",
+        [column.numbers, nearest],
+        name_hint="position_exists",
+        dtype=ir.DataType.BOOL,
+    )
+    exists.shape = nearest.shape
+    return _arranged(ctx, column, nearest), _arranged(ctx, column, exists)
 
 
 def nearest_positions(
@@ -378,6 +435,114 @@ def nearest_positions(
         limit = _limits(ctx, limits, positions)
         positions = _emit(ctx, op_type, [positions, limit], positions.shape)
     return positions
+
+
+def _joined(ctx: LoweringContextProtocol, columns: Sequence[ir.Value]) -> ir.Value:
+    if len(columns) == 1:
+        return columns[0]
+    shape = columns[0].shape
+    assert shape is not None
+    rows = _builder_op(
+        ctx,
+        "Concat",
+        columns,
+        name_hint="window_starts",
+        dtype=columns[0].dtype,
+        attributes={"axis": len(shape) - 1},
+    )
+    rows.shape = ir.Shape([*shape[:-1], len(columns)])
+    return rows
+
+
+def common_starts(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> dict[int, Any]:
+    """The axes on which all windows that ``eqn`` reads start at the same position."""
+    named = tuple(eqn.params["dimension_numbers"].start_index_map)
+    steps = ctx.known_steps(eqn.invars[1])
+    if steps is None:
+        columns = _columns(ctx.require_value_for_var(eqn.invars[1]), len(named))
+        found = [ctx.known_steps(column) for column in columns or ()]
+        steps_of_axes = [
+            None if entry is None or len(entry) != 1 else entry[0] for entry in found
+        ]
+    else:
+        steps_of_axes = list(steps)
+    if len(steps_of_axes) != len(named):
+        return {}
+    return {
+        axis: entry.first
+        for axis, entry in zip(named, steps_of_axes, strict=True)
+        if entry is not None and entry.step == 0
+    }
+
+
+def without_axes(
+    ctx: LoweringContextProtocol, eqn: JaxprEqn, axes: Container[int]
+) -> JaxprEqn | None:
+    """``eqn``, which reads windows, with starts for the other axes only.
+
+    The windows then have to cover ``axes`` completely. The result is None if the graph
+    does not show the starts on each axis.
+    """
+    operand, indices = eqn.invars
+    numbers = eqn.params["dimension_numbers"]
+    named = tuple(numbers.start_index_map)
+    places = [place for place, axis in enumerate(named) if axis not in axes]
+    known = ctx.try_evaluate_const(indices)
+    if known is None:
+        columns = _columns(ctx.require_value_for_var(indices), len(named))
+    if known is None and columns is None:
+        return None
+    starts = fresh_var_like(indices, shape=(*indices.aval.shape[:-1], len(places)))
+    if known is not None:
+        ctx.bind_const_for_var(starts, known[..., places])
+    elif columns is not None:
+        ctx.bind_value_for_var(starts, _joined(ctx, [columns[p] for p in places]))
+    named = tuple(named[place] for place in places)
+    params = {
+        **eqn.params,
+        "dimension_numbers": numbers._replace(start_index_map=named),
+    }
+    return eqn.replace(invars=[operand, starts], params=params)
+
+
+def with_nearest_windows(
+    ctx: LoweringContextProtocol, eqn: JaxprEqn, axes: str, sizes: Sequence[Any]
+) -> JaxprEqn | None:
+    """``eqn``, which reads or updates windows, with all windows inside of the array.
+
+    ``axes`` is the dimension number that names the axes on which the positions lie,
+    and ``sizes`` are the sizes of a window. The result is None if the graph does not
+    show the positions on each of the axes, or if their type cannot hold every size.
+    """
+    operand, indices, *updates = eqn.invars
+    if indices.aval.dtype not in (np.int32, np.int64):
+        return None
+    numbers, shape = eqn.params["dimension_numbers"], operand.aval.shape
+    named = tuple(getattr(numbers, axes))
+    columns = _columns(ctx.require_value_for_var(indices), len(named))
+    # A window that covers an axis completely always starts at zero there.
+    used = tuple(axis for axis in named if sizes[axis] != shape[axis])
+    if columns is None or not used:
+        return None
+    moved = []
+    for axis, column in zip(named, columns, strict=True):
+        last = shape[axis] - sizes[axis]
+        if axis not in used:
+            continue
+        if sizes[axis] == 1:
+            column = _on_axis(ctx, column, shape[axis])
+        elif not _are_between(column, 0, last + 1):
+            limits = [_limits(ctx, [limit], column) for limit in (0, last)]
+            column = _emit(ctx, "Clip", [column, *limits], column.shape)
+        moved.append(column)
+    starts = fresh_var_like(indices, shape=(*indices.aval.shape[:-1], len(used)))
+    ctx.bind_value_for_var(starts, _joined(ctx, moved))
+    params = {
+        **eqn.params,
+        "dimension_numbers": numbers._replace(**{axes: used}),
+        "mode": GatherScatterMode.PROMISE_IN_BOUNDS,
+    }
+    return eqn.replace(invars=[operand, starts, *updates], params=params)
 
 
 # Whether a lowering moved the positions of its own reads and updates before.

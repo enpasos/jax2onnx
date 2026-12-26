@@ -139,7 +139,7 @@ def _cache_axis(ctx: LoweringContextProtocol, eqn: Any) -> int | None:
             "expected_output_shapes": [(5, 10, 10, 1)],
             # The update covers the last axis, so its start does not matter.
             "post_check_onnx_graph": EG(
-                ["Max:3 -> Min:3 -> Reshape -> Add -> ScatterND:5x10x10x1"]
+                ["Clip:1 -> Concat:3 -> Reshape -> Add -> ScatterND:5x10x10x1"]
             ),
         },
         {

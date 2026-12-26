@@ -23,9 +23,17 @@ from jax2onnx.plugins.plugin_system import (
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.lax.gather.html",
     onnx=[
         {
+            "component": "Gather",
+            "doc": "https://onnx.ai/onnx/operators/onnx__Gather.html",
+        },
+        {
+            "component": "GatherElements",
+            "doc": "https://onnx.ai/onnx/operators/onnx__GatherElements.html",
+        },
+        {
             "component": "GatherND",
             "doc": "https://onnx.ai/onnx/operators/onnx__GatherND.html",
-        }
+        },
     ],
     since="0.2.0",
     context="primitives.lax",
@@ -175,6 +183,18 @@ from jax2onnx.plugins.plugin_system import (
             ),
         },
         {
+            "testcase": "gather_along_axis",
+            "callable": lambda x, i: jnp.take_along_axis(x, i, axis=1),
+            "input_values": [
+                np.arange(12, dtype=np.float32).reshape(3, 4),
+                np.array([[0, 3], [-1, 1], [4, -5]], dtype=np.int32),
+            ],
+            "post_check_onnx_graph": EG(
+                ["Clip:3x2 -> GatherElements:3x2 -> Where:3x2"],
+                no_unused_inputs=True,
+            ),
+        },
+        {
             "testcase": "gather_dynamic_batch_simple_index",
             "callable": lambda x: x[:, 0, :],
             "input_shapes": [("B", 50, 256)],
@@ -192,7 +212,7 @@ from jax2onnx.plugins.plugin_system import (
     ],
 )
 class GatherPlugin(PrimitiveLeafPlugin):
-    """Lower ``lax.gather`` to ``Gather`` or ``GatherND``."""
+    """Lower ``lax.gather`` to ``Gather``, ``GatherElements`` or ``GatherND``."""
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
         lower_gather(ctx, eqn)

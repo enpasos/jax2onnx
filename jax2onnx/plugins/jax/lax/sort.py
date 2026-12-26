@@ -45,7 +45,7 @@ from jax2onnx.plugins.plugin_system import (
                 [
                     (
                         "IsNaN:3 -> Where:3 -> TopK:3 -> GatherElements:3 -> Cast:3"
-                        " -> TopK:3 -> GatherElements:3 -> GatherElements:3 -> Identity:3",
+                        " -> TopK:3 -> GatherElements:3 -> GatherElements:3",
                         {"counts": {"TopK": 2, "GatherElements": 3}},
                     )
                 ],
@@ -61,7 +61,7 @@ from jax2onnx.plugins.plugin_system import (
                     (
                         "IsNaN:3x4 -> Where:3x4 -> TopK:3x4 -> GatherElements:3x4"
                         " -> Cast:3x4 -> TopK:3x4 -> GatherElements:3x4"
-                        " -> GatherElements:3x4 -> Identity:3x4",
+                        " -> GatherElements:3x4",
                         {"counts": {"TopK": 2, "GatherElements": 3}},
                     )
                 ],

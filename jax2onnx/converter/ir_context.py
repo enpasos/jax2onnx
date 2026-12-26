@@ -30,9 +30,12 @@ from jax2onnx.ir_utils import (
 from .ir_builder import IRBuilder
 from .index_calculations import (
     MAX_INDEX_ENTRIES,
+    Steps,
     calculate,
     calculate_sizes,
+    calculate_steps,
     is_index_calculation,
+    steps_of_constant,
 )
 from .ir_constants import ConstantFolder
 from .lower_dimexpr import LowerDimExpr
@@ -260,6 +263,7 @@ class IRContext:
         self._constants: dict[ir.Value, np.ndarray] = {}
         # Integers that are calculated from the sizes of symbolic axes.
         self._sizes: dict[ir.Value, tuple[Any, ...]] = {}
+        self._steps: dict[ir.Value, tuple[Steps, ...]] = {}
         self._current_eqn: JaxprEqn | None = None
         self._primitive_call_records: list[RecordedPrimitiveCallLog] = []
         self._lowering_record_depth: int = 0
@@ -325,16 +329,46 @@ class IRContext:
         if constant is None:
             value = self.lookup_value_for_var(var)
             return None if value is None else self._sizes.get(value)
-        if constant.dtype.kind not in "iu" or constant.size > MAX_INDEX_ENTRIES:
+        if constant.dtype.kind not in "biu" or constant.size > MAX_INDEX_ENTRIES:
             return None
         return tuple(constant.reshape(-1).tolist())
+
+    def known_steps(self, var: Any) -> tuple[Steps, ...] | None:
+        """How the entries of ``var`` grow, if they do so evenly along an axis.
+
+        The result has one entry for the whole array, or one for each entry of its last
+        axis. ``var`` can also be a value of the graph.
+        """
+        if isinstance(var, _LITERAL_TYPES):
+            return None
+        value = var if isinstance(var, ir.Value) else self.lookup_value_for_var(var)
+        if value is None:
+            return None
+        constant = self._constants.get(value)
+        return (
+            self._steps.get(value) if constant is None else steps_of_constant(constant)
+        )
 
     def _note_size_calculation(self, eqn: JaxprEqn) -> None:
         """Remember a result that depends only on the sizes of symbolic axes."""
         sizes = calculate_sizes(eqn, self.known_integers)
-        value = None if sizes is None else self.lookup_value_for_var(eqn.outvars[0])
-        if sizes is not None and value is not None:
+        steps = (
+            calculate_steps(eqn, self.known_steps, self.known_integers)
+            if sizes is None
+            else None
+        )
+        if sizes is None and steps is None:
+            return
+        value, result = self.lookup_value_for_var(eqn.outvars[0]), eqn.outvars[0].aval
+        if value is None:
+            return
+        if sizes is not None and all(isinstance(size, int) for size in sizes):
+            array = np.asarray(sizes, np.int64).astype(result.dtype)
+            self._constants[value] = array.reshape(result.shape)
+        elif sizes is not None:
             self._sizes[value] = sizes
+        elif steps is not None:
+            self._steps[value] = steps
 
     @property
     def opset(self) -> int:
