@@ -76,6 +76,8 @@ section lists what else changes.
   Dropout in attention layers was left out before. A
   [flag of the model](../user_guide/faithful_inference.md#a-flag-that-selects-the-mode-at-run-time)
   now decides about it, too.
+- **`jax.checkpoint` works with more programs:** with a loop or branch that uses a random
+  key, and under `jax.grad` with JAX versions before 0.12.
 - **Every export uses its own `prng_mode`.** If a function with `jax.jit` was exported
   again with another mode, the new model still used the first one.
 - **Flax transformations keep their variables.** Models can use `nnx.jit`, `nnx.remat`,
