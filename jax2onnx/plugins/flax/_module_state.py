@@ -39,7 +39,7 @@ from jax2onnx.converter.source_names import SourceNames, active_source_names
 from jax2onnx.plugins._module_state import CallState as CallStateProtocol
 from jax2onnx.plugins._module_state import name_in_errors
 from jax2onnx.plugins.jax.random._prng_mode import (
-    NATIVE_RANDOM_CHOICE,
+    random_choices,
     threefry_enabled,
 )
 
@@ -333,7 +333,7 @@ def _lost_variable(
             operation,
             "it draws new random numbers from the model's own stream on every call. "
             "The exported model would use the same random numbers each time.",
-            [_INFERENCE_CHOICE, _FUNCTIONAL_CHOICE, NATIVE_RANDOM_CHOICE],
+            random_choices(_INFERENCE_CHOICE, _FUNCTIONAL_CHOICE),
         )
     if isinstance(variable, nnx.BatchStat):
         return UnfaithfulExportError(

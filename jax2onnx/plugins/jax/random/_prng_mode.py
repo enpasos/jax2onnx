@@ -16,7 +16,7 @@ from typing import Final, Iterator, Literal, cast
 
 PrngMode = Literal["onnx", "threefry"]
 DEFAULT_PRNG_MODE: Final[PrngMode] = "onnx"
-NATIVE_RANDOM_CHOICE: Final[str] = (
+_NATIVE_RANDOM_CHOICE: Final[str] = (
     'pass prng_mode="onnx" to sample with ONNX random operators, which ignore the key'
 )
 VALID_PRNG_MODES: Final[frozenset[str]] = frozenset({"onnx", "threefry"})
@@ -42,6 +42,11 @@ def current_prng_mode() -> PrngMode:
 
 def threefry_enabled() -> bool:
     return _PRNG_MODE.get() == "threefry"
+
+
+def random_choices(*choices: str) -> list[str]:
+    """Ways to proceed after an error: ``choices``, and the other ``prng_mode``."""
+    return [*choices, _NATIVE_RANDOM_CHOICE] if threefry_enabled() else [*choices]
 
 
 @contextmanager

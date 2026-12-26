@@ -13,7 +13,7 @@ import onnx
 import pytest
 from onnx.reference import ReferenceEvaluator
 
-from jax2onnx.user_interface import to_onnx
+from jax2onnx import UnfaithfulExportError, to_onnx
 
 ort = pytest.importorskip("onnxruntime")
 
@@ -353,6 +353,18 @@ def test_default_prng_mode_keeps_onnx_random_lowering() -> None:
     model = to_onnx(lambda k: jax.random.normal(_W(k), (3,)), [_KEY_SPEC], opset=21)
     ops = {node.op_type for node in model.graph.node}
     assert "RandomNormal" in ops
+
+
+@pytest.mark.parametrize("prng_mode", ["onnx", "threefry"])
+def test_an_error_recommends_only_the_other_mode(prng_mode: Any) -> None:
+    def split(words: jax.Array) -> jax.Array:
+        return jax.random.key_data(jax.random.split(_W(words)))
+
+    with pytest.raises(UnfaithfulExportError) as caught:
+        to_onnx(split, [_KEY_SPEC], opset=17, prng_mode=prng_mode)
+    first, *others = caught.value.choices
+    assert "opset=18" in first
+    assert len(others) == (prng_mode == "threefry")
 
 
 def test_unknown_prng_mode_is_rejected() -> None:
