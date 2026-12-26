@@ -101,8 +101,9 @@ happens. It computes what JAX computes at that moment.
   between two calls, both calls used the same values, without an error.
 - **Every reference works.** A function that was imported by name, stored in a table or
   wrapped in `functools.partial` lost its ONNX function. So did a class that a notebook
-  defines again. A decorated lambda, local function or method made every later export in
-  the process fail.
+  defines again, or that was transformed before the export, as in
+  `RematBlock = nn.remat(Block)`. A decorated lambda, local function or method made every
+  later export in the process fail.
 - **Exported models are released.** A model with decorated modules stayed in memory until
   the process ended.
 - **Arguments and results can be any pytree.** Functions can return several arrays, a new

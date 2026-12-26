@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from functools import partial
 from typing import Any
 
 import equinox as eqx
@@ -116,6 +117,13 @@ class _LinenBlock(linen.Module):
 _LinenFunction = onnx_function(type("_LinenFunction", (_LinenBlock,), {}))
 
 
+@onnx_function
+class _LinenClass(linen.Module):
+    @linen.compact
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return jnp.tanh(linen.Dense(4, name="first")(x)) + x
+
+
 class _LinenNet(linen.Module):
     transform: Callable[[Any], Any]
     block: Any = _LinenBlock
@@ -142,6 +150,93 @@ def test_flax_linen(transform: Callable[[Any], Any], block: Any) -> None:
         transformed = _names(to_onnx(program, [_SHAPE]))
         assert transformed[0] == names[0] and transformed[1] >= names[1]
         assert transformed[2] == names[2]
+
+
+class _Stage(linen.Module):
+    """Its parts have the same names as the stages of a model."""
+
+    block: Any
+
+    def setup(self) -> None:
+        self.layers = [self.block() for _ in range(2)]
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        for layer in self.layers:
+            x = layer(x)
+        return jnp.sin(x)
+
+
+def _equal_layers(transform: Callable[[Any], Any]) -> Iterator[linen.Module]:
+    """Models with several layers of one class, which ``transform`` returned."""
+
+    class Methods(linen.Module):
+        def setup(self) -> None:
+            self.first, self.second = linen.Dense(4), linen.Dense(4)
+
+        @transform
+        def encode(self, x: jax.Array) -> jax.Array:
+            return jnp.tanh(self.first(x))
+
+        @transform
+        def __call__(self, x: jax.Array) -> jax.Array:
+            return self.second(self.encode(x))
+
+    class Model(linen.Module):
+        layer: Callable[[], Any]
+
+        def setup(self) -> None:
+            self.layers = [self.layer() for _ in range(2)]
+            self.last = self.layer()
+
+        def __call__(self, x: jax.Array) -> jax.Array:
+            for layer in (*self.layers, self.last):
+                x = layer(x)
+            return jnp.tan(x)
+
+    block, function = transform(_LinenBlock), transform(_LinenClass)
+    stage = transform(_Stage)
+    for layer in (
+        block,
+        function,
+        Methods,
+        lambda: stage(block),
+        lambda: stage(function),
+    ):
+        yield Model(layer)
+        yield layer()
+
+
+@pytest.mark.parametrize(
+    "transform",
+    [linen.jit, linen.remat, lambda target: linen.jit(linen.remat(target))],
+    ids=["jit", "remat", "jit and remat"],
+)
+def test_equal_linen_layers_share_a_class(transform: Callable[[Any], Any]) -> None:
+    models = zip(_equal_layers(lambda target: target), _equal_layers(transform))
+    for plain, model in models:
+        variables = plain.init(jax.random.key(0), _X)
+        for keys in ({}, {"rngs": {"dropout": jax.random.key(0)}}):
+            names, transformed = (
+                _names(to_onnx(partial(module.apply, variables, **keys), [_SHAPE]))
+                for module in (plain, model)
+            )
+            assert transformed[0] == names[0] and transformed[1] >= names[1]
+            # Flax compiles equal layers once, and JAX keeps the result.
+            assert all(function in names[2] for function in transformed[2])
+
+
+def test_parts_with_the_name_of_their_module() -> None:
+    model = _Stage(lambda: _Stage(_LinenBlock))
+    variables = model.init(jax.random.key(0), _X)
+    nodes = _names(to_onnx(model.bind(variables), [_SHAPE]))[0]
+    for name in (
+        "layers_0/layers_0/attention/first/Gemm_0",
+        "layers_0/layers_0/Add_0",
+        "layers_0/Sin_0",
+        "layers_1/layers_0/Add_0",
+        "Sin_0",
+    ):
+        assert name in nodes
 
 
 class _EqxBlock(eqx.Module):
