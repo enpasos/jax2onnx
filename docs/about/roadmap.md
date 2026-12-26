@@ -78,6 +78,9 @@ happens. It computes what JAX computes at that moment.
   the process fail.
 - **Arguments and results can be any pytree.** Functions can take dictionaries, `None` and
   strings, and return several arrays, a new Flax variable or a changed Equinox module.
+- **A Python number stays a number,** so a function can use it in an `if`. It is no longer
+  an input of the ONNX function, and calls with different numbers have different
+  functions. Pass an array to keep one function with an input.
 - **`jax.grad` and `jax.jvp` work,** and a function under `jax.vmap` stays a function. A
   derivative is part of the calling graph.
 - **State passes through functions.** `nnx.split` and `nnx.merge` work with decorated
