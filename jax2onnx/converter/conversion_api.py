@@ -674,6 +674,7 @@ def to_onnx(
     ctx.enter_module(None, program_scope(source_names, trace.jaxpr))
     _bind_closed_jaxpr_constants(ctx, trace.jaxpr, trace.closed_jaxpr.consts)
     _bind_jaxpr_inputs(ctx, trace.jaxpr, inputs_as_nchw=trace.inputs_as_nchw)
+    ctx.locate_state(trace.jaxpr.invars)
 
     _lower_jaxpr_equations(ctx, trace.jaxpr)
     _bind_jaxpr_outputs(ctx, trace.jaxpr, outputs_as_nchw=trace.outputs_as_nchw)

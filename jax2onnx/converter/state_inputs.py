@@ -11,7 +11,7 @@ finished, each array becomes the default initializer of its input.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 import re
@@ -21,7 +21,7 @@ import jax
 import numpy as np
 import onnx_ir as ir
 
-from jax2onnx._compat.jax import Tracer
+from jax2onnx._compat.jax import Tracer, Var
 from jax2onnx.plugins._module_state import watch_callable
 
 from .source_names import active_source_names
@@ -182,6 +182,11 @@ class StateInputs:
             )
             for entry in self._entries
         ]
+
+    def arrays(self, inputs: Sequence[Var]) -> Iterator[tuple[Var, jax.Array]]:
+        """Those of the ``inputs`` of the traced callable that are state."""
+        state = inputs[self._data_input_count :]
+        return zip(state, (entry.array for entry in self._entries))
 
     def traced(self, *args: Any, **kwargs: Any) -> Any:
         """Call the exported callable with its declared leaves replaced."""

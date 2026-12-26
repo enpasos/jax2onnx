@@ -44,7 +44,7 @@ from .name_scopes import NameScope, captured_arrays
 from .source_names import SourceNames
 from .state_inputs import StateInputs
 from .typing_support import ConverterContext, SymbolicDimOrigin
-from jax2onnx._compat.jax import Jaxpr, JaxprEqn
+from jax2onnx._compat.jax import Jaxpr, JaxprEqn, Var
 from jax2onnx.utils.debug import RecordedPrimitiveCallLog
 from jax.extend import core as jcore_ext
 from numpy.typing import NDArray
@@ -246,6 +246,7 @@ class IRContext:
         # The scope that this module enters itself. Only Flax Linen modules do that.
         self._own_scope: str = ""
         self._captured_values: dict[str, list[ir.Value]] = {}
+        # Paths of the arrays that the exported callable holds.
         self._captured_paths: dict[ir.Value, str] = {}
         self._named_values: set[ir.Value] = set()
         self._function_mode: bool = False
@@ -689,6 +690,16 @@ class IRContext:
             )
             stored.append(value)
             self._captured_paths[value] = path
+
+    def locate_state(self, inputs: Sequence[Var]) -> None:
+        """Keep the paths of the arrays that are declared state among ``inputs``."""
+        if self._state_inputs is None:
+            return
+        for var, array in self._state_inputs.arrays(inputs):
+            value = self.lookup_value_for_var(var)
+            path = self._source_path(array)
+            if value is not None and path is not None:
+                self._captured_paths[value] = path
 
     def _holds(self, value: ir.Value, payload: np.ndarray) -> bool:
         array = self._constants.get(value)
