@@ -10,24 +10,28 @@ Runtime may differ.
 
 ## Passes
 
-The passes run in this order. Each one finishes on the main graph and on all ONNX
-Functions before the next one starts. The list is `_OPTIMIZER_PASSES` in `converter/ir_optimizations.py`.
+The passes run in this order. Each one finishes on the main graph, on all ONNX
+Functions and on the bodies of loops and branches before the next one starts. The list
+is `_OPTIMIZER_PASSES` in `converter/ir_optimizations.py`.
 
 | Pass | Effect |
 | --- | --- |
 | `name_fix` ¹ | Gives every value a unique name |
+| `remove_identities` ¹ | Removes `Identity` nodes. One stays if a graph or a body returns an input, a constant or a value from outside. |
+| `store_known_shapes` ¹ | Replaces a calculated shape of `Reshape` or `Expand` by a constant such as `[0, 196, 768]`, and a `Reshape` that only adds or removes axes of size 1 by `Unsqueeze` or `Squeeze`. Runs early, because the passes below do not change the layout of a value while a `Shape` node reads it. |
+| `store_empty_results` ¹ | Writes the result of `Add`, `Sub`, `Mul` and `Div` as a constant if it has no elements |
 | `remove_redundant_casts` | Removes a `Cast` to the same dtype, and a pair of casts that returns to the first dtype without loss |
 | `remove_redundant_transpose_reduce` | Removes inverse `Transpose` nodes around `ReduceMean` |
 | `remove_redundant_transpose_add_forests` | Removes inverse `Transpose` nodes around a group of additions |
 | `remove_redundant_transpose_pairs` | Removes inverse `Transpose` nodes around elementwise operators |
 | `remove_redundant_reshape_pairs` | Does the same for `Reshape`, if at most one size is unknown |
+| `merge_layout_changes` ¹ | Lets one `Reshape` do the work of several `Reshape`, `Squeeze` and `Unsqueeze` nodes in a row |
+| `read_single_positions` ¹ | Reads one position of an axis, as in `x[:, 0]`, with a `Gather` instead of a `Slice` and a `Squeeze` |
 | `remove_identity_reshapes` | Removes `Reshape`, `Squeeze` and `Unsqueeze` nodes that lead back to an earlier shape |
 | `dequantize_in_loop_bodies` | Moves dequantization into loops; see [quantized models](#quantized-models) |
 | `move_dequantize_below_layout_ops` | Moves `DequantizeLinear` behind operators such as `Transpose` |
 | `dequantize_unfusable_operands_apart` | Protects products that ONNX Runtime would compute incorrectly |
 | `carry_sub_byte_loop_state_as_bytes` | Passes 2-bit and 4-bit integers through loops as 8-bit integers |
-| `store_known_shapes` ¹ | Replaces a calculated shape of `Reshape` or `Expand` by a constant such as `[0, 196, 768]` |
-| `store_empty_results` ¹ | Writes the result of `Add`, `Sub`, `Mul` and `Div` as a constant if it has no elements |
 | `common_subexpression_elimination` ¹ | Computes equal expressions only once |
 | `lift_constants_to_initializers` ¹ | Turns `Constant` nodes into initializers |
 | `fold_conv_transpose_constant_bias` | Turns the addition after a `ConvTranspose` into its bias input |
@@ -43,7 +47,11 @@ Functions before the next one starts. The list is `_OPTIMIZER_PASSES` in `conver
 | `separate_nested_value_names` | Renames values in a body if a value outside has the [same name](../../about/dependencies.md#names-shared-between-a-body-and-its-enclosing-graph) |
 
 ¹ Runs once for the whole model.
-² Does not run on functions, because their inputs must not change.
+² Runs only on the main graph, because the inputs of functions and bodies must not
+change.
+
+An error in a pass stops the export, and the message names the pass. The passes change
+the model in place, so after an error it could compute something else.
 
 ## Quantized models
 
@@ -121,6 +129,9 @@ result. If there is no other reader, `remove_dead_nodes` removes it.
   only nodes of the given graph. `value.consumers()` also returns readers in the
   bodies of loops and branches.
 - **Iterate over a copy**, `list(graph)`, while you add or remove nodes.
+- **Include loops and branches.** With `_graph_pass(..., nested_graphs=True)`, the
+  optimizer also runs the pass on every body. Leave the option out if the pass visits
+  the bodies itself.
 - **Keep the outputs.** If you replace a node, its new output needs the name, dtype,
   shape and metadata of the old one. Redirect the readers with
   `ir.convenience.replace_all_uses_with(old, new, replace_graph_outputs=True)`.
@@ -144,4 +155,3 @@ Set these variables before you start Python:
 | `JAX2ONNX_TRN_DEBUG=1`, `JAX2ONNX_RSH_DEBUG=1` | Prints more about `Transpose` and `Reshape` pairs |
 | `JAX2ONNX_TM_DEBUG=1` | Prints more about `Dropout` |
 | `JAX2ONNX_DCE_DEBUG=1` | Together with `JAX2ONNX_IROPT_DEBUG=1`: prints removed `Transpose` nodes |
-| `JAX2ONNX_STRICT_OPTIMIZER_FAILURES=1` | Raises an error in the optimizer. By default, it is only logged. |

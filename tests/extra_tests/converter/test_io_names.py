@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections import Counter, OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
-import logging
 from typing import Any, NamedTuple
 
 import equinox as eqx
@@ -19,7 +18,7 @@ import onnxruntime as ort
 import pytest
 
 from jax2onnx import StateInput, onnx_function
-from jax2onnx.converter import conversion_api
+from jax2onnx.converter import ir_optimizations
 from jax2onnx.user_interface import to_onnx
 from tests.extra_tests.helpers.runtime import assert_matches_jax, model_nodes
 
@@ -436,25 +435,16 @@ def test_invalid_outputs_as_nchw_index_raises():
         to_onnx(_identity, inputs=[(1, 8, 8, 3)], outputs_as_nchw=[1])
 
 
-def test_nonfatal_optimize_graph_failure_is_logged(monkeypatch, caplog):
-    def _boom(_model):
+def test_failed_optimization_stops_the_export(monkeypatch):
+    # The optimizer changes the model in place, so it is not usable afterwards.
+    def _boom(_graph):
         raise RuntimeError("optimizer boom")
 
-    monkeypatch.setattr(conversion_api, "optimize_graph", _boom)
+    failing = ir_optimizations._graph_pass("failing_pass", _boom)
+    monkeypatch.setattr(ir_optimizations, "_OPTIMIZER_PASSES", (failing,))
 
-    with caplog.at_level(logging.WARNING, logger=conversion_api.__name__):
-        model = to_onnx(_identity, inputs=[(2,)], return_mode="ir")
-
-    assert model is not None
-    assert "optimize_graph skipped after RuntimeError: optimizer boom" in caplog.text
-
-
-def test_strict_optimize_graph_failure_env_reraises(monkeypatch):
-    def _boom(_model):
-        raise RuntimeError("optimizer boom")
-
-    monkeypatch.setattr(conversion_api, "optimize_graph", _boom)
-    monkeypatch.setenv("JAX2ONNX_STRICT_OPTIMIZER_FAILURES", "1")
-
-    with pytest.raises(RuntimeError, match="optimizer boom"):
+    with pytest.raises(RuntimeError, match="optimizer boom") as caught:
         to_onnx(_identity, inputs=[(2,)], return_mode="ir")
+
+    (note,) = caught.value.__notes__
+    assert "'failing_pass'" in note and "/issues" in note

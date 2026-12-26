@@ -113,6 +113,23 @@ def test_typed_attributes_use_public_ir_attr_constructors() -> None:
     assert node.attributes["perm"].as_ints() == (1, 0)
 
 
+@pytest.mark.parametrize("call", ["typed", "short", "node"])
+def test_attributes_can_be_numpy_numbers(call: str) -> None:
+    builder = IRBuilder(opset=18)
+    x = ir.val("x", dtype=ir.DataType.FLOAT, shape=[2, 3])
+    permutation = (np.int64(1), 0)
+    if call == "typed":
+        result = builder.op("Transpose", [x], {"perm": permutation})
+    elif call == "short":
+        result = builder.Transpose(x, perm=permutation)
+    else:
+        result = ir.val("y", dtype=ir.DataType.FLOAT, shape=[3, 2])
+        builder.add_node("Transpose", [x], [result], {"perm": np.asarray(permutation)})
+    node = result.producer()
+    assert node is not None
+    assert list(node.attributes["perm"].as_ints()) == [1, 0]
+
+
 def test_neg_pilot_preserves_allocated_output() -> None:
     eqn = jax.make_jaxpr(lambda x: -x)(jnp.ones((3,), dtype=jnp.float32)).jaxpr.eqns[0]
     ctx = IRContext(opset=18)

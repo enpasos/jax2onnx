@@ -276,7 +276,7 @@ def _apply_rotary_process_heads_lowering(
             ctx,
             cache_val,
             target_shape,
-            name_hint=f"{prefix}_{tag}_reshape_inline",
+            kind=f"{prefix}_{tag}",
         )
         if cache_val is original:
             reshape_shape = _const_i64(

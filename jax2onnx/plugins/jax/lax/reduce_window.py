@@ -60,7 +60,7 @@ from jax2onnx.plugins.plugin_system import (
             ),
             "input_shapes": [(3, 3)],
             "post_check_onnx_graph": EG(
-                ["Unsqueeze -> Unsqueeze -> Conv -> Squeeze"],
+                ["Unsqueeze -> Conv -> Squeeze"],
                 no_unused_inputs=True,
             ),
             "run_only_f32_variant": True,
@@ -82,7 +82,7 @@ from jax2onnx.plugins.plugin_system import (
                 )
             ],
             "post_check_onnx_graph": EG(
-                ["Unsqueeze -> Unsqueeze -> MaxPool -> Squeeze"],
+                ["Unsqueeze -> MaxPool -> Squeeze"],
                 no_unused_inputs=True,
             ),
             "run_only_f32_variant": True,
@@ -104,7 +104,7 @@ from jax2onnx.plugins.plugin_system import (
                 )
             ],
             "post_check_onnx_graph": EG(
-                ["Unsqueeze -> Unsqueeze -> Neg -> MaxPool -> Neg -> Squeeze"],
+                ["Unsqueeze -> Neg -> MaxPool -> Neg -> Squeeze"],
                 no_unused_inputs=True,
             ),
             "run_only_f32_variant": True,

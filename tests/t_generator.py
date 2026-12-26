@@ -26,6 +26,7 @@ from jax2onnx.plugins.plugin_system import (
     import_all_plugins as import_all_plugins,
 )
 from jax2onnx.plugins._complex_utils import _base_dtype_for_complex
+from jax2onnx.plugins.jax.random._prng_mode import DEFAULT_PRNG_MODE
 from jax2onnx.user_interface import to_onnx
 
 try:
@@ -482,7 +483,7 @@ def to_onnx_options_for_test_param(tp: dict[str, Any]) -> dict[str, Any]:
         output_names=tp.get("output_names"),
         export_mode=_generated_export_mode(),
         normalization_mode=tp.get("normalization_mode", "auto"),
-        prng_mode=tp.get("prng_mode", "onnx"),
+        prng_mode=tp.get("prng_mode", DEFAULT_PRNG_MODE),
     )
 
 
@@ -694,6 +695,8 @@ def make_test_function(tp: dict[str, Any]):
                 )
                 model_path = written_model_path
             onnx_model = onnx.load_model(model_path)
+            # Also checks the declared types and shapes against the operators.
+            onnx.checker.check_model(onnx_model, full_check=True)
             if _cast_output_types_need_fix(onnx_model):
                 raise AssertionError(
                     f"to_onnx returned an ONNX model for '{testcase_name}' with "

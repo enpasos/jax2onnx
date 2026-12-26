@@ -103,24 +103,20 @@ def test_child_context_shares_conversion_state_and_owns_its_graph(
     assert parent_origin is not None and parent_origin.value is parent_value
 
 
-def test_subgraph_names_preserve_context_and_builder_suffixes() -> None:
+def test_names_are_unique_in_a_graph_and_carry_its_scope_once() -> None:
     parent = IRContext(opset=21)
     first = make_subgraph_context(parent, prefix="loop")
     second = make_subgraph_context(parent, prefix="loop")
 
     assert first.fresh_name("value") == "loop_0/value_0"
-    assert first.fresh_name("value") == "loop_0/value_1"
-    assert first.builder.fresh_name("value") == "loop_0/value_0"
+    assert first.builder.fresh_name("value") == "loop_0/value_1"
     assert first.fresh_name("trailing_") == "loop_0/trailing_0"
-    assert first.builder.fresh_name("trailing_") == "loop_0/trailing__0"
-    assert first.fresh_name("path/") == "loop_0/path/0"
-    assert first.builder.fresh_name("path/") == "loop_0/path/_0"
+    assert first.fresh_name("loop_0/value_0_cast") == "loop_0/value_0_cast_0"
     assert second.fresh_name("value") == "loop_1/value_0"
-    assert second.builder.fresh_name("value") == "loop_1/value_0"
 
     nested = make_subgraph_context(first, prefix="branch")
     assert nested.fresh_name("value") == "loop_0/branch_0/value_0"
-    assert nested.builder.fresh_name("value") == "loop_0/branch_0/value_0"
+    assert nested.fresh_name("loop_0/value_0_cast") == "loop_0/branch_0/value_0_cast_0"
     assert parent.fresh_name("value") == "value_0"
 
 
@@ -265,7 +261,7 @@ def _conditional_function_call(
     )
 
 
-def test_function_in_cond_keeps_definition_and_graph_local_inputs() -> None:
+def test_function_in_cond_keeps_definition_and_inputs() -> None:
     model = to_onnx(
         _conditional_function_call,
         [
@@ -284,7 +280,11 @@ def test_function_in_cond_keeps_definition_and_graph_local_inputs() -> None:
 
     assert call.domain == function.domain
     assert len(call.inputs) == len(function.inputs) == 2
-    assert all(value is not None and value.graph is branch for value in call.inputs)
+    # A branch reads the values of the surrounding graph directly.
+    assert all(
+        value is not None and value.graph in (branch, if_node.graph)
+        for value in call.inputs
+    )
     assert all(value.graph is function.graph for value in function.inputs)
     for node in function.graph:
         assert all(
@@ -369,7 +369,11 @@ def test_function_in_cond_captures_external_bool_parameter(
     assert not branch.inputs
     call = next(node for node in branch if node.op_type == function.name)
     assert len(call.inputs) == 2
-    assert all(value is not None and value.graph is branch for value in call.inputs)
+    # A branch reads the values of the surrounding graph directly.
+    assert all(
+        value is not None and value.graph in (branch, if_node.graph)
+        for value in call.inputs
+    )
     for node in function.graph:
         assert all(
             value is None or value.graph is function.graph for value in node.inputs

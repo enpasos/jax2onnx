@@ -35,14 +35,15 @@ from jax2onnx.plugins.jax.lax._known_positions import (
 from jax2onnx.plugins.jax.lax._positions import (
     are_valid,
     have_valid_positions,
+    with_nearest_windows,
     with_valid_positions,
 )
 from jax2onnx.plugins.jax.lax._reducers import identity
 from jax2onnx.plugins.jax.lax.gather_utils import (
     offsets_in_window,
     positions_on_axis,
-    signed_positions,
     sizes_as_array,
+    signed_positions,
 )
 
 # Constant positions up to this number need no operator that repeats them.
@@ -404,6 +405,13 @@ def lower_scatter(
     if windows is not None and not windows.inside.any():
         ctx.bind_value_for_var(eqn.outvars[0], ctx.require_value_for_var(eqn.invars[0]))
         return
+    if mode == lax.GatherScatterMode.CLIP and windows is one_window is None:
+        axes, sizes = "scatter_dims_to_operand_dims", window_sizes(eqn)
+        moved = with_nearest_windows(ctx, eqn, axes, sizes)
+        if moved is not None:
+            with with_valid_positions():
+                lower_scatter(ctx, moved, reduction=reduction)
+            return
     is_leading_position = (
         windows is not None
         and windows.points == 1

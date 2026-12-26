@@ -52,6 +52,7 @@ _RANDOM_NORMAL_PRIM.multiple_results = False
     testcases=[
         {
             "testcase": "random_normal_f32_2x3",
+            "prng_mode": "onnx",
             "callable": lambda: jax.random.normal(
                 jax.random.PRNGKey(0), (2, 3), dtype=jnp.float32
             ),

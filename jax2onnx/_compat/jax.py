@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Callable, ContextManager, cast
 import jax
 from jax import core as jax_core
 from jax import export as jax_export
+import numpy as np
 
 try:  # JAX 0.10+ exposes this through jax.errors.
     from jax.errors import InconclusiveDimensionOperation
@@ -22,7 +23,7 @@ except ImportError:  # pragma: no cover - compatibility with older JAX versions
 from jax.extend import core as jax_core_ext
 from jax.extend.core import ClosedJaxpr, Jaxpr, JaxprEqn, Primitive, jaxpr_as_fun
 from jax.extend.core import primitives as jax_primitives
-from jax.interpreters import ad, batching
+from jax.interpreters import ad, batching, partial_eval
 
 try:
     from jax.dtypes import TypePromotionError
@@ -43,8 +44,15 @@ except AttributeError:  # pragma: no cover - compatibility with older JAX versio
 SymbolicSize: type[Any] = type(jax_export.symbolic_shape("N")[0])
 
 
-def fresh_var_like(var: Any) -> Any:
+def fresh_var_like(
+    var: Any,
+    *,
+    dtype: np.dtype[Any] | None = None,
+    shape: tuple[Any, ...] | None = None,
+) -> Any:
     """Return a fresh ``Var`` while preserving supported quantization metadata.
+
+    With ``dtype`` or ``shape``, the new variable holds an array of another kind.
 
     JAX 0.11 reduced ``Var`` construction to the abstract value alone. Older
     supported releases expose optional quantization metadata on both the value
@@ -56,7 +64,10 @@ def fresh_var_like(var: Any) -> Any:
         for name in ("initial_qdd", "final_qdd")
         if hasattr(var, name)
     }
-    return Var(var.aval, **metadata)
+    aval = var.aval if dtype is None else var.aval.update(dtype=dtype, weak_type=False)
+    if shape is not None:
+        aval = aval.update(shape=shape)
+    return Var(aval, **metadata)
 
 
 def trace_decomposition(
@@ -204,6 +215,91 @@ def scan_arity(params: Any, total_invars: int) -> tuple[int, int, int]:
             "Inconsistent Scan arity: expected consts/carry/scan to match jaxpr invars"
         )
     return num_consts, num_carry, num_xs
+
+
+def _position(atoms: Sequence[Any], atom: Any) -> int | None:
+    # Atoms are compared by identity, because a Literal may not be hashable.
+    return next((i for i, other in enumerate(atoms) if other is atom), None)
+
+
+def _unchanged_operand(eqn: JaxprEqn, index: int) -> Any | None:
+    """The operand that ``eqn`` returns unchanged as its result ``index``."""
+    name, params = eqn.primitive.name, eqn.params
+    if name in ("copy", "copy_p", "device_put", "name", "optimization_barrier"):
+        return eqn.invars[index]
+    if name == "cond":
+        bodies, offset = list(params["branches"]), 1
+    elif name == "while":
+        bodies, offset = [params["body_jaxpr"]], int(params["cond_nconsts"])
+    else:
+        body = params.get("jaxpr", params.get("call_jaxpr"))
+        bodies, offset = [body], 0
+    sources: set[int | None] = set()
+    for body in bodies:
+        inner = getattr(body, "jaxpr", body)
+        if not isinstance(inner, Jaxpr) or index >= len(inner.outvars):
+            return None
+        source = forwarded_atom(inner, inner.outvars[index])
+        sources.add(_position(inner.invars, source))
+    operand = sources.pop()
+    if operand is None or sources:
+        return None
+    if name == "while" and operand != int(params["body_nconsts"]) + index:
+        return None  # The loop rotates its state.
+    if name == "scan":
+        constants, carried, _ = scan_arity(params, len(eqn.invars))
+        is_carry = index < carried
+        if operand != constants + index if is_carry else operand < constants + carried:
+            return None  # A rotated state, or one value repeated for every step.
+    return eqn.invars[offset + operand]
+
+
+def forwarded_atom(jaxpr: Jaxpr, atom: Any) -> Any:
+    """Follow ``atom`` through the equations of ``jaxpr`` that only pass it on.
+
+    Return the first input, constant, literal or computed variable that has its
+    value. Calls such as ``jit`` and ``checkpoint`` return state that they do
+    not change.
+    """
+    producers = {
+        id(var): (eqn, index)
+        for eqn in jaxpr.eqns
+        for index, var in enumerate(eqn.outvars)
+    }
+    while (producer := producers.get(id(atom))) is not None:
+        operand = _unchanged_operand(*producer)
+        if operand is None:
+            break
+        atom = operand
+    return atom
+
+
+def live_equations(jaxpr: Jaxpr, results: int) -> list[JaxprEqn]:
+    """Return the equations that the first ``results`` results depend on."""
+    used = [position < results for position in range(len(jaxpr.outvars))]
+    live, _ = partial_eval.dce_jaxpr(jaxpr, used)
+    return cast(list[JaxprEqn], live.eqns)
+
+
+def constant_atom(closed: ClosedJaxpr, atom: Any) -> tuple[bool, Any]:
+    """Whether ``atom`` is a constant of ``closed``, and its value."""
+    if isinstance(atom, Literal):
+        return True, np.asarray(atom.val, dtype=atom.aval.dtype)
+    position = _position(closed.jaxpr.constvars, atom)
+    return (False, None) if position is None else (True, closed.consts[position])
+
+
+def computed_constant(closed: ClosedJaxpr, atom: Any) -> tuple[bool, Any]:
+    """Whether ``atom`` depends on no input of ``closed``, and its value."""
+    jaxpr = closed.jaxpr.replace(outvars=[atom])
+    equations = live_equations(jaxpr, 1)
+    used = {id(variable) for eqn in equations for variable in eqn.invars}
+    if any(id(variable) in used for variable in jaxpr.invars):
+        return False, None
+    constant = ClosedJaxpr(jaxpr.replace(eqns=equations, invars=[]), closed.consts)
+    with jax.ensure_compile_time_eval():
+        (value,) = jaxpr_as_fun(constant)()
+    return True, value
 
 
 def lax_special_function(name: str) -> Callable[..., jax.Array] | None:
@@ -360,6 +456,34 @@ def bind_eqn_primitive(eqn: JaxprEqn, args: Sequence[Any], params: Any) -> Any:
     return eqn.primitive.bind(*args, **bind_params)
 
 
+def named_scopes(eqn: JaxprEqn) -> tuple[str, ...]:
+    """Names of the ``jax.named_scope`` contexts that ``eqn`` was traced in.
+
+    The stack also holds transformations such as ``vmap``, which are left out.
+    """
+    return tuple(
+        entry.name
+        for entry in eqn.source_info.name_stack.stack
+        if type(entry).__name__ == "Scope"
+    )
+
+
+def outside_named_scopes() -> ContextManager[Any]:
+    """Trace a function on its own, without the names of the surrounding scopes."""
+    from jax._src import source_info_util
+
+    return cast(ContextManager[Any], source_info_util.reset_name_stack())
+
+
+def called_function(eqn: JaxprEqn) -> tuple[str, ...]:
+    """Name of the function that a call such as ``jit`` runs, if it has one."""
+    name = eqn.params.get("name")
+    if not isinstance(name, str) or not {"jaxpr", "call_jaxpr"} & eqn.params.keys():
+        return ()
+    name = name.strip("_")
+    return (name,) if name.isidentifier() else ()
+
+
 def prng_impl(dtype: Any) -> Any:
     """Generator implementation behind a typed PRNG key dtype, or ``None``.
 
@@ -425,6 +549,7 @@ def resize_implementation() -> Callable[..., jax.Array] | None:
 
 
 __all__ = [
+    "as_weakly_typed",
     "AbstractToken",
     "AbstractValue",
     "ClosedJaxpr",
@@ -441,25 +566,31 @@ __all__ = [
     "TypePromotionError",
     "Var",
     "ad",
-    "as_weakly_typed",
     "batching",
     "batching_rule",
     "bind_eqn_primitive",
     "call_hi_primitive_jaxpr",
+    "called_function",
     "canonicalize_precision",
+    "computed_constant",
     "concrete_or_error",
+    "constant_atom",
     "current_trace",
     "definitely_equal_shape",
     "dim_constant",
     "ensure_batching_not_mapped_attr",
     "explicit_x64_dtypes",
+    "forwarded_atom",
     "fresh_var_like",
     "jax_core",
     "jax_core_ext",
     "jaxpr_as_fun",
     "lax_special_function",
+    "live_equations",
     "named_axis_size",
+    "named_scopes",
     "new_jaxpr_eqn",
+    "outside_named_scopes",
     "own_implementation",
     "polynomial_decomposition",
     "preserve_precision_globals",

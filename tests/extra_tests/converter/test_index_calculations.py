@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from flax import nnx
 import jax
 from jax import lax
 import jax.numpy as jnp
@@ -76,7 +77,7 @@ def test_calculations_match_jax(name: str, dtype: Any) -> None:
         (lambda x: x[jnp.array([1, 0]), jnp.array([2, 0])], ["GatherND"]),
         (lambda x: jnp.take(x, jnp.array([2, 0]), axis=1), ["Gather"]),
         (lambda x: x[:, (jnp.arange(4) + 1) % 3], ["Gather"]),
-        (lambda x: x[0][jnp.tril_indices(3)], ["Slice", "Squeeze", "GatherND"]),
+        (lambda x: x[0][jnp.tril_indices(3)], ["Gather", "GatherND"]),
         (lambda x: x[jnp.unravel_index(jnp.array([1, 5]), (2, 3))], ["GatherND"]),
         (lambda x: x[:, jnp.nonzero(jnp.array([3, 0, 1]), size=2)[0]], ["Gather"]),
         (lambda x: x[:, jnp.argsort(jnp.array([2, 0, 1]))], ["Gather"]),
@@ -103,6 +104,22 @@ def test_large_and_symbolic_results_stay_operations() -> None:
     assert len(model.SerializeToString()) < 5_000
     x = np.arange(12, dtype=np.float32).reshape(4, 3)
     assert_matches_jax(lambda x: x[jnp.arange(x.shape[0]) // 2], x, specs=[("B", 3)])
+
+
+class _Permuted(nnx.Module):
+    def __init__(self) -> None:
+        self.order = nnx.Variable(jnp.array([2, 0, 1]))
+        self.reverse = nnx.Variable(jnp.array([-1, -2, -3]))
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return x[self.order.value][self.reverse.value]
+
+
+def test_index_arrays_of_a_model_keep_their_names() -> None:
+    model = assert_matches_jax(_Permuted(), np.arange(3, dtype=np.float32))
+    names = [initializer.name for initializer in model.graph.initializer]
+    assert "order" in names  # Its entries needed no normalization.
+    assert [node.op_type for node in model.graph.node] == ["Gather", "Gather"]
 
 
 _POSITIONS: dict[str, Callable[..., Any]] = {

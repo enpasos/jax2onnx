@@ -16,6 +16,7 @@ import jax
 import jax.numpy as jnp
 
 from jax2onnx._compat.jax import JaxprEqn, named_axis_size
+from jax2onnx.converter.faithfulness import UnfaithfulExportError
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
@@ -59,10 +60,10 @@ def _lower_collective(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
     axes = tuple(eqn.params["axes"])
     named = [axis for axis in axes if not isinstance(axis, int)]
     if named:
-        raise NotImplementedError(
-            f"jax.lax.{name} over the mesh axis {', '.join(map(repr, named))} combines "
-            "values of several devices, and an ONNX model runs on one. Export the "
-            "function that computes the whole batch on one device."
+        raise UnfaithfulExportError(
+            f"jax.lax.{name} over the mesh axis {', '.join(map(repr, named))}",
+            "it combines values of several devices, and an ONNX model runs on one.",
+            ["export the function that computes the whole batch on one device"],
         )
     if eqn.params.get("axis_index_groups") is not None:
         raise NotImplementedError(f"jax.lax.{name} with axis_index_groups")

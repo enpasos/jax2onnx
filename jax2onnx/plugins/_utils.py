@@ -82,7 +82,7 @@ def inline_reshape_initializer(
     ctx: LoweringContextProtocol,
     val: ir.Value,
     new_shape: tuple[int, ...],
-    name_hint: str,
+    kind: str,
 ) -> ir.Value:
     """
     Return a graph-local constant view, reusing the same source/shape pair.
@@ -113,7 +113,7 @@ def inline_reshape_initializer(
         np_arr = np_arr.astype(target_np_dtype, copy=False)
 
     initializer: ir.Value = ctx.builder.add_initializer_from_array(
-        name=ctx.fresh_name(name_hint), array=np_arr
+        name=ctx.derived_name(val, kind, f"{len(new_shape)}d"), array=np_arr
     )
     tensor = initializer.const_value
     if tensor is not None and val.const_value is not None:

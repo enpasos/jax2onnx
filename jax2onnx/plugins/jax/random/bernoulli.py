@@ -53,6 +53,7 @@ _BERNOULLI_PRIM.multiple_results = False
     testcases=[
         {
             "testcase": "bernoulli_scalar_prob_shape",
+            "prng_mode": "onnx",
             "callable": lambda p: jax.random.bernoulli(
                 jax.random.PRNGKey(0), p, shape=(2, 3)
             ),
@@ -67,6 +68,7 @@ _BERNOULLI_PRIM.multiple_results = False
         },
         {
             "testcase": "bernoulli_tensor_prob",
+            "prng_mode": "onnx",
             "callable": lambda p: jax.random.bernoulli(jax.random.PRNGKey(0), p),
             "input_values": [
                 np.asarray(

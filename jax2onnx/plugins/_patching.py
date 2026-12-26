@@ -5,7 +5,7 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from importlib import import_module
@@ -15,6 +15,7 @@ import jax
 import numpy as np
 
 from jax2onnx._compat.jax import InconclusiveDimensionOperation, as_weakly_typed
+from jax2onnx.converter.faithfulness import UnfaithfulExportError
 from jax2onnx.plugins._compile_time import is_outside_export, original_results
 from jax2onnx.plugins._optional_libraries import is_usable
 
@@ -181,6 +182,19 @@ class _CallTranslator:
         return tuple(positional), values
 
 
+def _linen_scope(module: Any) -> Any:
+    """The scope that Flax Linen gives to the operations of ``module``."""
+    return jax.named_scope(module.name or type(module).__name__)
+
+
+def _is_linen_module(target: Any) -> bool:
+    if not inspect.isclass(target) or not is_usable("flax"):
+        return False
+    from flax import linen
+
+    return issubclass(target, linen.Module)
+
+
 def _is_complex(value: Any) -> bool:
     """Whether an argument is a complex number, array or data type."""
     if isinstance(value, complex) or value is complex:
@@ -242,11 +256,13 @@ def _with_original_dtypes(
 def _wrap_patch(
     original: Callable[..., Any],
     patched: Callable[..., Any],
+    scope: Callable[[Any], Any] | None = None,
     check_dtypes: bool = True,
 ) -> Callable[..., Any]:
     """Give ``patched`` the calling convention and attributes of ``original``.
 
     ``patched`` may raise one of the errors in ``_DECLINES``.
+    ``scope`` returns the name scope of a call for its first argument.
     ``check_dtypes`` compares results that may be weakly typed with ``original``,
     which must then have no side effects.
     """
@@ -266,10 +282,13 @@ def _wrap_patch(
         ):
             token = inside_a_patch.set(True)
             try:
-                result = patched(*translated[0], **translated[1])
+                with nullcontext() if scope is None else scope(args[0]):
+                    result = patched(*translated[0], **translated[1])
                 if check_dtypes and _needs_a_dtype_check((args, kwargs)):
                     result = _with_original_dtypes(original, args, kwargs, result)
                 return result
+            except UnfaithfulExportError:
+                raise
             except _DECLINES as refusal:
                 declined = refusal
             finally:
@@ -326,8 +345,12 @@ def apply_patches(specs: list[PatchSpec]) -> Iterator[None]:
                     and callable(orig)
                     and inspect.isroutine(new_val)
                 ):
+                    is_call = s.attr == "__call__" and _is_linen_module(tgt)
                     new_val = _wrap_patch(
-                        orig, new_val, check_dtypes=not inspect.isclass(tgt)
+                        orig,
+                        new_val,
+                        _linen_scope if is_call else None,
+                        check_dtypes=not inspect.isclass(tgt),
                     )
                 setattr(tgt, s.attr, new_val)
             applied.append((tgt, s.attr, stored))

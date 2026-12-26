@@ -1,7 +1,7 @@
 # Roadmap
 
-This page describes the goals for version 1.0.0 and the changes in the current
-version.
+This page describes the goals for version 1.0.0, what is already done for it, and the
+changes in the current version.
 
 <a id="towards-jax2onnx-100"></a>
 
@@ -45,6 +45,109 @@ without surprises.
   type of `to_onnx` from its arguments. The converter uses
   [precise types](../developer_guide/advanced_topics/onnx_ir_typing_how_to.md) and
   explains where `Any` is necessary.
+
+## Version 1.0.0 (in development)
+
+Version 1.0.0 contains all corrections of [version 0.22.0](#current-version-0220). This
+section lists what else changes.
+
+### Before you upgrade
+
+[Migrating to 1.0](migration.md) shows what to change in your code.
+
+- **Training mode is no longer exported as inference.** BatchNorm and Dropout layers in
+  training mode compute what they compute in JAX. If a Flax NNX model would lose a state
+  update or a random draw, `to_onnx` raises `UnfaithfulExportError`. Call `model.eval()`
+  first, or [pass the state](../user_guide/faithful_inference.md#state-that-changes)
+  through the model.
+- **Random numbers follow the key by default.** `prng_mode` is now `"threefry"`. Use
+  `prng_mode="onnx"` for the ONNX random operators, which ignore the key.
+- **Weights and nodes have new names.** They carry the names of the model, such as
+  `encoder.kernel` instead of `const_0`.
+- **ONNX functions appear where they were lost.** A model can contain more
+  [functions](#onnx-functions) than before.
+
+### Faithful inference
+
+- **An export stops if it would change the behavior of the program.**
+  `UnfaithfulExportError` names the operation, explains the difference and lists the ways
+  to proceed.
+- **Dropout masks match JAX.** With `prng_mode="onnx"`, a layer draws a mask of its own.
+  Dropout in attention layers was left out before.
+- **Flax transformations keep their variables.** Models can use `nnx.jit`, `nnx.remat`,
+  `nnx.scan`, `nnx.vmap` and `nnx.cond` inside, and also `nnx.RNN`, `sow` and `perturb`.
+- **Invalid models are refused.** Every node is compared with the operators of the target
+  opset. The error explains what is missing.
+- **An internal error stops the export.** If a graph optimization failed, the model was
+  returned half changed, with a warning in the log.
+
+### ONNX functions
+
+A call of an [`@onnx_function`](../user_guide/onnx_functions.md) is now recorded when it
+happens. It computes what JAX computes at that moment.
+
+- **Changed weights take effect.** If a program changed weights, attributes or globals
+  between two calls, both calls used the same values, without an error.
+- **Every reference works.** A function that was imported by name, stored in a table or
+  wrapped in `functools.partial` lost its ONNX function. So did a class that a notebook
+  defines again. A decorated lambda, local function or method made every later export in
+  the process fail.
+- **Exported models are released.** A model with decorated modules stayed in memory until
+  the process ended.
+- **Arguments and results can be any pytree.** Functions can return several arrays, a new
+  Flax variable or a changed Equinox module, take dictionaries, `None` and strings, and
+  have no result at all.
+- **`jax.vmap`, `jax.grad`, `jax.jvp` and `jax.checkpoint` work.** A mapped function stays
+  a function. A derivative is part of the calling graph.
+- **State passes through functions.** `nnx.split` and `nnx.merge` work with decorated
+  modules that contain BatchNorm, Dropout or a cache. A decorated module can read
+  [declared state](../user_guide/state_inputs.md) from itself.
+
+### Readable models
+
+- **[Names come from the model](../user_guide/readable_models.md).** Weights, nodes,
+  functions and their results are named after modules, attributes, dictionary keys,
+  `jax.named_scope` and `checkpoint_name`. A name occurs only once in each graph.
+- **Inputs and outputs can be pytrees.** Every array gets a name such as
+  `state.norm.mean`.
+- **Exports are repeatable.** Exporting a model twice gives the same graph.
+- **Models have fewer nodes, also in loops.** `x[:, 0]` takes one node instead of two, and
+  `x[i]` with one position `i` two instead of ten, also under `jax.vmap`. The last token of
+  every sequence takes five instead of 13, `i % 4` one instead of twelve, and
+  `jnp.take_along_axis` four instead of twelve. One `Reshape` replaces several that follow
+  each other. The graph optimizations now also work in the bodies of `lax.scan`,
+  `lax.while_loop` and `lax.cond`. A loop that generates 200 tokens became 20 % faster.
+- **Axes of unknown size need fewer calculations.** `x[:, ::2]` takes one node instead of
+  13, and `x[:, 3]` two instead of nine. A calculated size of an output has its formula as
+  name: an image of unknown size that becomes a sequence has `H*W` entries, not
+  `dynamic_0`.
+- **Errors name the source line** of the operation that cannot be exported.
+
+### Predictable upgrades
+
+- **[Compatibility](compatibility.md)** states what stays the same in all 1.x releases:
+  the Python interface, and the inputs and outputs of an exported model.
+
+### Type information
+
+- **Editors and type checkers know the public interface.** The package contains its type
+  information. The return type of `to_onnx` follows from `return_mode`, and
+  `@onnx_function` keeps the type of a function or class.
+- **`output_path` without `return_mode="file"` gives a warning,** because no file is
+  written.
+
+### Comparison with JAX
+
+- **`python -m jax2onnx.validation`** checks an installation without a checkout. The
+  documentation contains the [results of each release](validation_results.md).
+- **The examples in the docstrings of JAX** are exported every night. With JAX 0.12.1,
+  1,573 of 1,601 examples give the results of JAX. The others need, for example, a Python
+  callback or the Schur form of a matrix.
+- **More browsers.** `allclose(..., runtime=...)` runs a model in Node.js, Chromium,
+  Firefox or WebKit. Before, this needed a checkout and supported Node.js and Chromium.
+- **`allclose(..., optimize=True)`** turns on the graph optimizations of the runtime.
+- **`allclose` compares the dtypes.** Before, a model that returned integers instead of
+  floats could pass.
 
 <a id="upcoming-version-0220"></a>
 

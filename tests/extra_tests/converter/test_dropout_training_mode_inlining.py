@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Literal
 
 import equinox as eqx
 import jax
@@ -59,9 +60,13 @@ def _dropout_nodes(model: onnx.ModelProto) -> list[onnx.NodeProto]:
 
 
 def _export_and_run(
-    fn: Callable[[jax.Array], jax.Array], x: np.ndarray
+    fn: Callable[[jax.Array], jax.Array],
+    x: np.ndarray,
+    *,
+    prng_mode: Literal["onnx", "threefry"] = "threefry",
 ) -> tuple[onnx.ModelProto, np.ndarray]:
-    model = to_onnx(fn, [jax.ShapeDtypeStruct(x.shape, jnp.float32)])
+    spec = jax.ShapeDtypeStruct(x.shape, jnp.float32)
+    model = to_onnx(fn, [spec], prng_mode=prng_mode)
     assert _unresolved_inputs(model) == []
     onnx.checker.check_model(model, full_check=True)
     session = ort.InferenceSession(
@@ -190,7 +195,7 @@ def test_call_time_training_dropout_keeps_training_mode(scope: str) -> None:
 
     x = np.linspace(1.0, 2.0, 64, dtype=np.float32)
 
-    model, actual = _export_and_run(fn, x)
+    model, actual = _export_and_run(fn, x, prng_mode="onnx")
 
     (dropout_node,) = _dropout_nodes(model)
     assert len(dropout_node.input) == 3 and dropout_node.input[2]

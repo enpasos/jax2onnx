@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 from typing import Any, Callable, ClassVar, Final, cast
-import logging
 import numpy as np
 import jax.numpy as jnp
 from flax import nnx
@@ -470,14 +469,20 @@ class BatchNormPlugin(PrimitiveLeafPlugin):
             *,
             mask: Any | None = None,
         ) -> Any:
+            requested = (
+                self.use_running_average
+                if use_running_average is None
+                else use_running_average
+            )
             if (
-                # ONNX normalizes the second axis, where the lowering expects
-                # the last axis of the input.
-                not is_last_axis(self.axis, x.ndim)
-                or self.promote_dtype is not nnx_dtypes.promote_dtype
-            ):
+                # Training mode normalizes with the statistics of the batch and
+                # updates the running statistics; only Flax's own code does both.
+                not requested
+                or not is_last_axis(self.axis, x.ndim)
                 # Promotion hooks can also change values. Let the framework
                 # execute a custom hook once, with its original operands.
+                or self.promote_dtype is not nnx_dtypes.promote_dtype
+            ):
                 return orig_fn(
                     self, x, use_running_average=use_running_average, mask=mask
                 )
@@ -497,12 +502,7 @@ class BatchNormPlugin(PrimitiveLeafPlugin):
             x, mean, var, scale, bias = self.promote_dtype(
                 (x, mean, var, scale, bias), dtype=self.dtype
             )
-            del use_running_average, mask
-            # Force inference behavior; warn if training mode was requested
-            if not self.use_running_average:
-                logging.warning(
-                    "BatchNorm exported with use_running_average=False; converting to inference mode."
-                )
+            del mask  # selects the batch statistics, which are not used here
 
             # IMPORTANT: build defaults with NumPy so they become initializers
             # (no traced ops like Concat/Expand).

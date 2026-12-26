@@ -16,15 +16,7 @@ _Metadata = Dict[str, object]
 # testcase is inherently stochastic (e.g., dropout) or when ORT cannot execute
 # the graph yet (document the reason beside the metadata entry).
 _ALLOWED_SKIP_CASES: set[tuple[str, str, str]] = {
-    ("primitives.lax", "reduce_max", "reduce_max_axes_input"),
     ("primitives.eqx", "dropout", "eqx_dropout_training_mode"),
-    ("examples.eqx", "MlpExample", "mlp_training_mode"),
-    ("examples.eqx", "MlpExample", "mlp_batched_training_mode"),
-    (
-        "examples.nnx",
-        "TransformerDecoderWithSequential",
-        "tiny_decoder_with_sequential_and_full_dynamic_shapes",
-    ),
     # The random operators of ONNX do not follow the JAX key.
     ("primitives.nn", "truncated_normal", "random_truncated_normal_onnx"),
     (
@@ -67,11 +59,6 @@ _ALLOWED_SKIP_CASES: set[tuple[str, str, str]] = {
         "random_categorical",
         "random_categorical_logits_symbolic_batch_opset23",
     ),
-    (
-        "primitives.lax",
-        "dynamic_update_slice",
-        "dus_tensorscatter_axis1_opset24",
-    ),
     # ONNX RandomUniform is intentionally stochastic and this lowering does not
     # reproduce JAX key-based RNG bit-for-bit yet.
     ("primitives.lax", "rng_uniform", "rng_uniform_f32"),
@@ -110,6 +97,7 @@ def test_plugins_skip_numeric_validation_is_constrained():
     metas.extend(EXAMPLE_REGISTRY.values())
 
     unexpected: list[str] = []
+    skipped: set[tuple[str, str, str]] = set()
 
     for meta in metas:
         context = meta.get("context", "<unknown>")
@@ -125,6 +113,7 @@ def test_plugins_skip_numeric_validation_is_constrained():
             if case.get("skip_numeric_validation"):
                 testcase = case.get("testcase", "<unnamed>")
                 key = (str(context), str(component), str(testcase))
+                skipped.add(key)
                 if str(context) in _ALLOWED_SKIP_CONTEXTS:
                     continue
                 if key not in _ALLOWED_SKIP_CASES:
@@ -137,3 +126,6 @@ def test_plugins_skip_numeric_validation_is_constrained():
             "Either drop the flag or update _ALLOWED_SKIP_CASES with a justification.\n"
             f"Offending entries:\n{formatted}"
         )
+
+    stale = sorted("::".join(key) for key in _ALLOWED_SKIP_CASES - skipped)
+    assert not stale, f"Remove these cases from _ALLOWED_SKIP_CASES: {stale}"

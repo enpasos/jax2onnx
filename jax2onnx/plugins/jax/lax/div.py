@@ -306,7 +306,7 @@ class DivPlugin(PrimitiveLeafPlugin):
                 out_is_f64 = False
 
         if jnp.issubdtype(out_var.aval.dtype, np.integer):
-            quotient, _ = truncated_quotient(
+            quotient = truncated_quotient(
                 ctx,
                 lhs_val,
                 rhs_val,

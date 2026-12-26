@@ -7,7 +7,7 @@ from typing import Any, Callable, ClassVar
 from flax import linen as nn
 
 from jax2onnx._compat.jax import Primitive
-from jax2onnx.plugins._dropout import register_dropout_primitive
+from jax2onnx.plugins._dropout import register_dropout_primitive, uses_onnx_dropout
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins.flax.nnx import dropout as nnx_dropout
 from jax2onnx.plugins.flax.test_utils import linen_to_nnx
@@ -102,11 +102,16 @@ class DropoutPlugin(nnx_dropout.DropoutPlugin):
                 if orig_fn is None:
                     raise RuntimeError("flax.linen.Dropout.__call__ is not available.")
                 return orig_fn(self, x, deterministic=deterministic, rng=rng)
+            call_time = deterministic is not None
+            if orig_fn is not None and not uses_onnx_dropout(
+                "deterministic", det, call_time=call_time
+            ):
+                return orig_fn(self, x, deterministic=deterministic, rng=rng)
             return prim.bind(
                 x,
                 det,
                 rate=float(self.rate),
-                call_time=deterministic is not None,
+                call_time=call_time,
                 broadcast_dims=tuple(self.broadcast_dims),
             )
 

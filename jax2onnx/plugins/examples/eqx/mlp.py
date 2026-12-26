@@ -107,7 +107,7 @@ def _inference_ctor(
     return ctor
 
 
-def _single_check(training: bool, gelu: str) -> Callable[[Any], bool]:
+def _inference_check(gelu: str) -> Callable[[Any], bool]:
     return expect_graph(
         [
             (
@@ -117,24 +117,12 @@ def _single_check(training: bool, gelu: str) -> Callable[[Any], bool]:
             ),
             (
                 "Dropout:20",
-                {"inputs": {1: {"const": 0.2}, 2: {"const_bool": training}}},
-            ),
-        ],
-        no_unused_inputs=True,
-    )
-
-
-def _batched_check(gelu: str) -> Callable[[Any], bool]:
-    return expect_graph(
-        [
-            (
-                "Gemm:8x20 -> LayerNormalization:8x20 -> Dropout:8x20 -> "
-                f"{gelu} -> Gemm:8x10",
-                {"counts": {"Reshape": 0}},
-            ),
-            (
-                "Dropout:8x20",
-                {"inputs": {1: {"const": 0.2}, 2: {"const_bool": True}}},
+                {
+                    "inputs": {
+                        1: {"const": 0.2},
+                        2: {"const_bool": False},
+                    }
+                },
             ),
         ],
         no_unused_inputs=True,
@@ -159,11 +147,12 @@ register_example(
                 dropout_key=with_prng_key(2),
             ),
             "input_shapes": [(30,)],
-            "post_check_onnx_graph": expect_by_precision(
-                _single_check(True, "Gelu:20"),
-                _single_check(True, float64_gelu("20")),
+            # The mask follows the dropout key, as in JAX.
+            "post_check_onnx_graph": expect_graph(
+                ["BitwiseXor", "LayerNormalization:20"],
+                must_absent=["Dropout", "RandomUniformLike"],
+                no_unused_inputs=True,
             ),
-            "skip_numeric_validation": True,
         },
         {
             "testcase": "mlp_inference_mode",
@@ -175,8 +164,7 @@ register_example(
             ),
             "input_shapes": [(30,)],
             "post_check_onnx_graph": expect_by_precision(
-                _single_check(False, "Gelu:20"),
-                _single_check(False, float64_gelu("20")),
+                _inference_check("Gelu:20"), _inference_check(float64_gelu("20"))
             ),
         },
         {
@@ -189,10 +177,12 @@ register_example(
                 dropout_key=with_prng_key(7),
             ),
             "input_shapes": [(8, 30)],
-            "post_check_onnx_graph": expect_by_precision(
-                _batched_check("Gelu:8x20"), _batched_check(float64_gelu("8x20"))
+            # The mask follows the dropout key, as in JAX.
+            "post_check_onnx_graph": expect_graph(
+                ["BitwiseXor", "LayerNormalization:8x20"],
+                must_absent=["Dropout", "RandomUniformLike"],
+                no_unused_inputs=True,
             ),
-            "skip_numeric_validation": True,
         },
     ],
 )

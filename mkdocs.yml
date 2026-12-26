@@ -79,7 +79,9 @@ nav:
   - Home: index.md
   - User Guide:
       - Getting Started: user_guide/getting_started.md
+      - Faithful Inference: user_guide/faithful_inference.md
       - Validation: user_guide/validation.md
+      - Readable Models: user_guide/readable_models.md
       - ONNX Functions: user_guide/onnx_functions.md
       - Model State as Inputs: user_guide/state_inputs.md
       - State Inputs Walkthrough: user_guide/state_inputs_walkthrough.md
@@ -122,11 +124,15 @@ nav:
       - Maintainer Notes:
           - Coverage Generation: developer_guide/maintainer/coverage_generation.md
           - Normalization Accuracy: developer_guide/maintainer/normalization_accuracy.md
+          - Validation Results: developer_guide/maintainer/validation_results.md
           - SotA Example Maintenance: developer_guide/maintainer/sota_example_maintenance.md
           - Artifact Publishing: developer_guide/maintainer/artifact_publishing.md
   - About:
       - Roadmap: about/roadmap.md
       - Past Versions: about/past_versions.md
+      - Migrating to 1.0: about/migration.md
+      - Compatibility: about/compatibility.md
+      - Validation Results: about/validation_results.md
       - Contributing: about/contributing.md
       - Acknowledgements: about/acknowledgements.md
       - License: about/license.md

@@ -688,7 +688,7 @@ class LinearGeneralPlugin(PrimitiveLeafPlugin):
 
         # Try to inline the kernel reshape if it's a constant initializer
         k2d: ir.Value = inline_reshape_initializer(
-            ctx, k_val, desired_k_shape, "kernel2d"
+            ctx, k_val, desired_k_shape, "kernel"
         )
 
         if k2d is k_val:
@@ -744,7 +744,7 @@ class LinearGeneralPlugin(PrimitiveLeafPlugin):
             b_aval_shape = tuple(getattr(getattr(b_var, "aval", None), "shape", ()))
             if len(b_aval_shape) != 1 or int(b_aval_shape[0]) != int(Cout):
                 b_inline = inline_reshape_initializer(
-                    ctx, b_val, desired_b_shape, "bias_vec"
+                    ctx, b_val, desired_b_shape, "bias"
                 )
                 if b_inline is b_val:
                     bshape_c = builder.add_initializer_from_array(

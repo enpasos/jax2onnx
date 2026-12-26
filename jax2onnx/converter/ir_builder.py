@@ -3,12 +3,9 @@
 
 from __future__ import annotations
 
-import importlib.metadata
 import os
-import tomllib
 import traceback
-from collections.abc import Mapping, MutableSequence, Sequence
-from pathlib import Path
+from collections.abc import Callable, Mapping, MutableSequence, Sequence
 from typing import (
     Any,
     Final,
@@ -25,10 +22,12 @@ import numpy.typing as npt
 import onnx_ir as ir
 from onnx_ir.tape import Tape
 
+from jax2onnx._version import package_version
 from jax2onnx.ir_utils import (
     const_value_to_numpy,
     ir_shape_from_dims,
     numpy_dtype_to_ir,
+    same_payload,
     tensor_attr,
 )
 
@@ -38,39 +37,7 @@ STACKTRACE_METADATA_KEY: Final[str] = "pkg.jax2onnx.stacktrace"
 JAX_TRACE_METADATA_KEY: Final[str] = "pkg.jax2onnx.jax_traceback"
 JAX_CALLSITE_METADATA_KEY: Final[str] = "pkg.jax2onnx.callsite"
 PLUGIN_METADATA_KEY: Final[str] = "pkg.jax2onnx.plugin"
-_SOURCE_TREE_PYPROJECT: Final[Path] = (
-    Path(__file__).resolve().parents[2] / "pyproject.toml"
-)
-
-
-def _source_tree_producer_version() -> str | None:
-    """Return the static project version when imported from a source tree."""
-    try:
-        with _SOURCE_TREE_PYPROJECT.open("rb") as pyproject_file:
-            pyproject = tomllib.load(pyproject_file)
-    except (OSError, tomllib.TOMLDecodeError):
-        return None
-
-    project = pyproject.get("project")
-    if not isinstance(project, dict) or project.get("name") != "jax2onnx":
-        return None
-    version = project.get("version")
-    return version if isinstance(version, str) and version else None
-
-
-def _resolve_producer_version() -> str | None:
-    """Resolve model producer metadata without trusting an unrelated install."""
-    source_version = _source_tree_producer_version()
-    if source_version is not None:
-        return source_version
-
-    try:
-        return importlib.metadata.version("jax2onnx")
-    except importlib.metadata.PackageNotFoundError:
-        return None
-
-
-_PRODUCER_VERSION: Final[str | None] = _resolve_producer_version()
+_PRODUCER_VERSION: Final[str | None] = package_version()
 _STACKTRACE_IGNORE_PATTERNS: Final[tuple[str, ...]] = (
     "jax2onnx/converter/ir_builder.py",
     "onnx_ir/_tape.py",
@@ -92,8 +59,16 @@ def _python_attributes(attributes: Mapping[str, Any] | None) -> dict[str, Any]:
     return {name: _python_value(value) for name, value in (attributes or {}).items()}
 
 
+def _output_name(op_type: str) -> str:
+    return f"{op_type.lower()}_out"
+
+
 class _DynamicTapeBuilder(Tape):
     """Preserve ``builder.Op(...)`` syntax on top of the public Tape API."""
+
+    def __init__(self, graph: ir.Graph, fresh_name: Callable[[str], str]) -> None:
+        super().__init__(graph)
+        self._fresh_name = fresh_name
 
     def __getattr__(self, op_type: str) -> Any:
         return lambda *args, **kwargs: self._make_node(op_type, args, kwargs)
@@ -107,32 +82,17 @@ class _DynamicTapeBuilder(Tape):
         domain = kwargs.pop("_domain", "")
         version = kwargs.pop("_version", None)
         outputs = kwargs.pop("_outputs", 1)
-        output_names: Sequence[str] | None = None
+        names: Sequence[str]
         if isinstance(outputs, int):
-            num_outputs = outputs
-        elif isinstance(outputs, Sequence) and not isinstance(
-            outputs, (str, bytes, bytearray)
+            names = [self._fresh_name(_output_name(op_type)) for _ in range(outputs)]
+        elif (
+            isinstance(outputs, Sequence)
+            and not isinstance(outputs, (str, bytes, bytearray))
+            and all(isinstance(name, str) for name in outputs)
         ):
-            if not all(isinstance(name, str) for name in outputs):
-                raise TypeError(
-                    "_outputs must be an int or a non-text sequence of strings"
-                )
-            output_names = outputs
-            num_outputs = len(output_names)
+            names = outputs
         else:
             raise TypeError("_outputs must be an int or a non-text sequence of strings")
-
-        if num_outputs == 1:
-            value = super().op(
-                op_type,
-                inputs=inputs,
-                attributes=_python_attributes(kwargs),
-                domain=domain,
-                version=version,
-            )
-            if output_names is not None:
-                value.name = output_names[0]
-            return value
 
         values = super().op_multi_out(
             op_type,
@@ -140,12 +100,10 @@ class _DynamicTapeBuilder(Tape):
             attributes=_python_attributes(kwargs),
             domain=domain,
             version=version,
-            num_outputs=num_outputs,
+            outputs=[ir.Value(name=name) for name in names],
+            name=self._fresh_name(op_type),
         )
-        if output_names is not None:
-            for value, name in zip(values, output_names):
-                value.name = name
-        return values
+        return values[0] if len(values) == 1 else values
 
 
 class _InitializerList(MutableSequence[ir.Value]):
@@ -263,12 +221,7 @@ class _InitializerList(MutableSequence[ir.Value]):
             arr_new = const_value_to_numpy(value)
             arr_old = const_value_to_numpy(existing)
             if arr_new is not None and arr_old is not None:
-                same = (
-                    arr_new.shape == arr_old.shape
-                    and arr_new.dtype == arr_old.dtype
-                    and arr_new.tobytes() == arr_old.tobytes()
-                )
-                if same:
+                if same_payload(arr_new, arr_old):
                     # Keep using the existing initializer to preserve
                     # value connections; do not re-add.
                     return
@@ -316,7 +269,7 @@ class IRBuilder:
         self._outputs: MutableSequence[ir.Value] = graph.outputs
         self._nodes: ir.Graph = graph
         self._initializers = _InitializerList(graph)
-        self._tape_builder = _DynamicTapeBuilder(graph)
+        self._tape_builder = _DynamicTapeBuilder(graph, self.fresh_name)
         self.used_opsets: set[tuple[str, int | None]] = self._tape_builder.used_opsets
 
         # Intermediate ValueInfo entries (propagated to ir.Graph)
@@ -326,7 +279,8 @@ class IRBuilder:
             tuple[ir.Value, tuple[int, ...]], ir.Value
         ] = {}
         self._counters: dict[str, int] = {}
-        self._name_prefix: str = ""
+        self._names: set[str] = set()
+        self._name_scope: str = ""
         # optional: symbolic dim origins used by some plugins
         self._sym_origin: dict[str, SymbolicDimOrigin] = {}
         self._stacktrace_metadata_enabled: bool = enable_stacktrace_metadata
@@ -426,12 +380,37 @@ class IRBuilder:
         self._stacktrace_detail = mode
 
     # ---------- naming ----------
+    def set_name_scope(self, scope: str) -> None:
+        """Put ``scope``, such as ``layers.0``, in front of every new name."""
+        self._name_scope = scope
+
     def fresh_name(self, base: str) -> str:
-        if self._name_prefix:
-            base = f"{self._name_prefix}/{base}"
-        i = self._counters.get(base, 0)
-        self._counters[base] = i + 1
-        return f"{base}_{i}"
+        """Return an unused name: the scope, ``base`` and a counter."""
+        if self._name_scope:
+            # A base that contains the name of a value brings the scope of that value.
+            base = f"{self._name_scope}/{base.rstrip('/').rsplit('/', 1)[-1]}"
+        separator = "" if base.endswith(("_", "/")) else "_"
+        count = self._counters.get(base, 0)
+        while (name := f"{base}{separator}{count}") in self._names:
+            count += 1
+        self._counters[base] = count + 1
+        self._names.add(name)
+        return name
+
+    def scoped_name(self, name: str) -> str:
+        """Return ``name`` in the current scope, with a counter only if needed."""
+        return self.reserve_name(
+            f"{self._name_scope}/{name}" if self._name_scope else name
+        )
+
+    def reserve_name(self, name: str) -> str:
+        """Return ``name`` itself, or with a counter if this graph already uses it."""
+        unused, count = name, 0
+        while unused in self._names:
+            count += 1
+            unused = f"{name}_{count}"
+        self._names.add(unused)
+        return unused
 
     # ---------- values ----------
     def _make_value(
@@ -453,11 +432,7 @@ class IRBuilder:
             arr_existing = const_value_to_numpy(existing)
             arr_new = np.asarray(value)
             if arr_existing is not None:
-                if (
-                    arr_existing.shape == arr_new.shape
-                    and arr_existing.dtype == arr_new.dtype
-                    and arr_existing.tobytes() == arr_new.tobytes()
-                ):
+                if same_payload(arr_existing, arr_new):
                     return existing
                 raise ValueError(
                     f"Initializer '{name}' already exists with different data"
@@ -485,8 +460,7 @@ class IRBuilder:
                 name=self.fresh_name("Constant"),
                 attributes=attributes,
             )
-            self.nodes.append(node)
-            self._maybe_attach_stacktrace_to_nodes([node])
+            self.add_node_obj(node)
             return v
         v = self._tape_builder.initializer(tensor, name=name)
         return v
@@ -708,15 +682,16 @@ class IRBuilder:
                 if jax_trace and JAX_TRACE_METADATA_KEY not in metadata:
                     metadata[JAX_TRACE_METADATA_KEY] = jax_trace
 
-    def _maybe_attach_stacktrace_from_result(
-        self, result: ir.Value | Sequence[ir.Value]
-    ) -> None:
-        if not self._stacktrace_metadata_enabled:
-            return
-        nodes = self._collect_nodes_from_result(result)
-        self._maybe_attach_stacktrace_to_nodes(nodes)
-
     # ---------- nodes ----------
+    def _name_outputs(self, op_type: str, outputs: Sequence[ir.Value]) -> None:
+        """Name the outputs without a name. A graph would call them ``val_0``."""
+        for value in outputs:
+            if value.name is None:
+                value.name = self.fresh_name(_output_name(op_type))
+
+    def _record_origin(self, result: ir.Value | Sequence[ir.Value]) -> None:
+        self._maybe_attach_stacktrace_to_nodes(self._collect_nodes_from_result(result))
+
     def op(
         self,
         op_type: str,
@@ -733,6 +708,8 @@ class IRBuilder:
         output: ir.Value | None = None,
     ) -> ir.Value:
         """Emit one typed output using the public Tape contract."""
+        output = ir.Value() if output is None else output
+        self._name_outputs(op_type, [output])
         result = self._tape_builder.op(
             op_type,
             inputs,
@@ -741,12 +718,12 @@ class IRBuilder:
             overload=overload,
             version=version,
             graph=graph,
-            name=name,
+            name=name or self.fresh_name(op_type),
             doc_string=doc_string,
             metadata_props=metadata_props,
             output=output,
         )
-        self._maybe_attach_stacktrace_from_result(result)
+        self._record_origin(result)
         return result
 
     def op_multi_out(
@@ -766,6 +743,10 @@ class IRBuilder:
         metadata_props: dict[str, str] | None = None,
     ) -> Sequence[ir.Value]:
         """Emit typed outputs, specifying either their values or their count."""
+        if outputs is None and num_outputs is not None:
+            outputs, num_outputs = [ir.Value() for _ in range(num_outputs)], None
+        if num_outputs is None:
+            self._name_outputs(op_type, outputs or ())
         result = self._tape_builder.op_multi_out(
             op_type,
             inputs,
@@ -776,14 +757,15 @@ class IRBuilder:
             overload=overload,
             version=version,
             graph=graph,
-            name=name,
+            name=name or self.fresh_name(op_type),
             doc_string=doc_string,
             metadata_props=metadata_props,
         )
-        self._maybe_attach_stacktrace_from_result(result)
+        self._record_origin(result)
         return result
 
     def add_node_obj(self, node: ir.Node) -> None:
+        self._name_outputs(node.op_type, node.outputs)
         self.nodes.append(node)
         self._maybe_attach_stacktrace_to_nodes([node])
 
@@ -809,8 +791,7 @@ class IRBuilder:
             name=name or self.fresh_name(op_type),
             attributes=attrs,
         )
-        self.nodes.append(n)
-        self._maybe_attach_stacktrace_to_nodes([n])
+        self.add_node_obj(n)
         return n
 
     def __getattr__(self, name: str) -> Any:
@@ -837,7 +818,7 @@ class IRBuilder:
 
             def _wrapped(*args: Any, **kwargs: Any) -> Any:
                 result = attr(*args, **kwargs)
-                self._maybe_attach_stacktrace_from_result(result)
+                self._record_origin(result)
                 return result
 
             return _wrapped

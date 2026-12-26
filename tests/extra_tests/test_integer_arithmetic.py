@@ -150,6 +150,119 @@ def test_division_by_a_number_in_the_program(
     assert not [name for name in names if "divisor" in name]
 
 
+OPERATORS: dict[str, Callable[..., Any]] = {
+    "remainder": lambda x, y: x % y,
+    "quotient": lambda x, y: x // y,
+}
+
+
+def _node_types(model: onnx.ModelProto) -> list[str]:
+    return [node.op_type for node in model.graph.node]
+
+
+@pytest.mark.parametrize("dtype", ["int8", "uint8"])
+@pytest.mark.parametrize("name", OPERATORS)
+def test_operators_for_every_known_divisor(name: str, dtype: str) -> None:
+    limits = np.iinfo(dtype)
+    x = np.arange(limits.min, limits.max + 1).astype(dtype)[:, None]
+    for divisors in (range(limits.min, -1), range(1, limits.max + 1)):
+        if divisors:
+            known = np.asarray(divisors, dtype)
+
+            def divide(x: jax.Array, known: np.ndarray = known) -> Any:
+                return OPERATORS[name](x, jnp.asarray(known))
+
+            model = _export(divide, x)
+            _assert_same_as_jax(divide, model, x)
+            assert len(model.graph.node) == (1 if name == "remainder" else 5) or (
+                dtype == "uint8" and _node_types(model) == ["Div"]
+            )
+
+
+@pytest.mark.parametrize("dtype", ["int16", "int32", "int64", "uint32", "uint64"])
+@pytest.mark.parametrize("divisor", [1, 3, 4, 1000, -2, -3, -1000])
+@pytest.mark.parametrize("name", OPERATORS)
+def test_operators_for_large_numbers(name: str, divisor: int, dtype: str) -> None:
+    if divisor < 0 and dtype in UNSIGNED:
+        pytest.skip("JAX refuses the divisor")
+    limits = np.iinfo(dtype)
+    near = np.arange(1200, dtype=dtype)
+    x = np.concatenate(
+        [limits.min + near, near, limits.max - near, _edge_values(dtype)]
+    )
+    if dtype in SIGNED:
+        x = np.concatenate([x, -near])
+    model = _export(lambda x: OPERATORS[name](x, divisor), x)
+    _assert_same_as_jax(lambda x: OPERATORS[name](x, divisor), model, x)
+    if name == "remainder":
+        assert _node_types(model) == ["Mod"]
+
+
+def test_operators_for_symbolic_sizes() -> None:
+    def divide(x: jax.Array, i: jax.Array) -> Any:
+        return i % x.shape[0], i // x.shape[0], divmod(i, 2 * x.shape[0] + 1)
+
+    i = np.arange(-20, 20, dtype=np.int32)
+    specs = [jax.ShapeDtypeStruct(("B", 2), np.float32), i]
+    model = to_onnx(divide, specs)
+    assert not {"Where", "Sign"} & set(_node_types(model))
+    for size in (1, 3, 7):
+        _assert_same_as_jax(divide, model, np.zeros((size, 2), np.float32), i)
+
+
+def test_quotients_of_positions_need_no_correction() -> None:
+    def divide(x: jax.Array) -> Any:
+        row, column = divmod(jnp.argmax(x), 5)
+        return row, column, jnp.ravel(x)[(jnp.argmin(x) % 4) // 2]
+
+    x = np.asarray(np.random.default_rng(0).normal(size=(4, 5)), np.float32)
+    model = _export(divide, x)
+    _assert_same_as_jax(divide, model, x)
+    assert not {"Sub", "Where", "Clip"} & set(_node_types(model))
+
+
+def test_known_quotients_become_constant_indices() -> None:
+    def read(x: jax.Array) -> jax.Array:
+        return x[jnp.arange(6) % 4] + x[jnp.arange(6) // 2]
+
+    x = np.arange(12, dtype=np.float32).reshape(4, 3)
+    model = _export(read, x)
+    _assert_same_as_jax(read, model, x)
+    assert _node_types(model) == ["Gather", "Gather", "Add"]
+
+
+@pytest.mark.parametrize("name", ["remainder", "floor_divide"])
+def test_a_function_can_have_the_name_of_an_operator(name: str) -> None:
+    def add(x: jax.Array, y: jax.Array) -> jax.Array:
+        return x + y
+
+    add.__name__ = name
+    x = np.arange(4, dtype=np.int32)
+    model = _export(lambda x: jax.jit(add)(x, 3), x)
+    _assert_same_as_jax(lambda x: jax.jit(add)(x, 3), model, x)
+
+
+@pytest.mark.parametrize("dtype", ["float16", "float32", "float64"])
+@pytest.mark.parametrize("divisor", [1.0, 0.1, 6.2831855, 1e30, np.inf, -0.7, 0.0])
+def test_remainders_of_floats(divisor: float, dtype: str) -> None:
+    if dtype == "float16" and divisor == 1e30:
+        pytest.skip("The number is too large")
+    special = [0.0, -0.0, 1.0, -1.0, 0.3, -0.3, 1e4, -1e4, np.inf, -np.inf, np.nan]
+    random = np.random.default_rng(0).uniform(-20, 20, 500)
+    x = np.asarray([*special, *random], dtype)
+    model = _export(lambda x: x % divisor, x)
+    expected = np.asarray(jnp.asarray(x) % divisor)
+    (actual,) = _run(model, x)
+    assert actual.dtype == expected.dtype
+    np.testing.assert_array_equal(actual, expected)
+    known = ~np.isnan(expected)
+    np.testing.assert_array_equal(
+        np.signbit(actual)[known], np.signbit(expected)[known]
+    )
+    if dtype != "float16" and divisor > 0:
+        assert _node_types(model) == ["Mod", "Less", "Add", "Where"]
+
+
 @pytest.mark.parametrize("divisor", [0, -1])
 @pytest.mark.parametrize("name", DIVISIONS)
 def test_division_by_an_unsafe_constant(name: str, divisor: int) -> None:
@@ -296,3 +409,21 @@ def test_shifts_by_the_bit_width_or_more(shift: Any, name: str) -> None:
         _assert_same_as_jax(function, model, amounts)
     # A constant amount below the bit width needs no further nodes.
     assert "Less" not in {node.op_type for node in models[-1].graph.node}
+
+
+@pytest.mark.parametrize("shape", [(3, 4), ("B", 4), (0, 4)])
+@pytest.mark.parametrize("axis", [None, 0, 1, (0, 1)])
+@pytest.mark.parametrize("dtype", ["bool", "uint8", "int8", "int16"])
+def test_a_sum_that_cannot_overflow_is_one_operator(
+    dtype: str, axis: Any, shape: tuple[Any, ...]
+) -> None:
+    x = np.zeros((3 if shape[0] == "B" else shape[0], 4), dtype)
+    x[1:] = True if dtype == "bool" else np.iinfo(dtype).max
+    for keepdims in (False, True):
+        function = lambda x: jnp.sum(x, axis=axis, keepdims=keepdims)  # noqa: E731
+        model = _export(function, jax.ShapeDtypeStruct(shape, dtype))
+        _assert_same_as_jax(function, model, x)
+        operators = {node.op_type for node in model.graph.node}
+        bounded = dtype == "bool" or isinstance(shape[0], int) or axis == 1
+        assert ("ReduceSum" in operators) == bounded
+        assert ("CumSum" in operators) != bounded

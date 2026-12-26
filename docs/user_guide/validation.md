@@ -59,17 +59,23 @@ for batch in (1, 3, 8):
 `allclose` runs the file with ONNX Runtime on the CPU, with one thread and
 without graph optimizations. For each output it checks that
 
-- the shapes are equal,
+- the shapes and the dtypes are equal,
 - floating-point values satisfy `|jax - onnx| <= atol + rtol * |onnx|`, where
   NaN matches NaN,
 - integers and booleans are equal.
 
-It does not compare dtypes. The defaults are `rtol=1e-3` and `atol=1e-5`.
+The defaults are `rtol=1e-3` and `atol=1e-5`.
 
-The result does not cover other session settings. Before a deployment, repeat
-the comparison with the execution provider and the optimization level you use,
-because runtimes replace operators during optimization. `bfloat16` inputs and
-outputs need [another way to pass arrays](known_limitations.md#bfloat16).
+Two options select what your application uses:
+
+| Option | Effect |
+| --- | --- |
+| `optimize=True` | ONNX Runtime optimizes the graph, as it does by default. It then replaces operators. |
+| `runtime="node"`, `"chromium"`, `"firefox"` or `"webkit"` | [ONNX Runtime Web](browser_wasm.md#compare-with-jax) runs the file in Node.js or in a browser. |
+
+The result does not cover other execution providers, such as CUDA. Repeat the
+comparison with the provider you use. `bfloat16` inputs and outputs need
+[another way to pass arrays](known_limitations.md#bfloat16).
 
 ## Choose inputs and tolerances
 
@@ -85,12 +91,33 @@ outputs need [another way to pass arrays](known_limitations.md#bfloat16).
 [Numerical Accuracy](numerical_accuracy.md) lists the functions for which
 larger differences are known.
 
-## Other targets
+## Check an installation
 
-- [Browser/WASM Deployment](browser_wasm.md#validate-the-export) compares ONNX
-  Runtime Web with ONNX Runtime.
-- [RL Policy Deployment](rl_policy_deployment.md) adds checks for the action of a
-  policy.
+This command exports 17 small JAX, Flax and Equinox models, runs them with several
+input sizes and compares the results with JAX. It needs no checkout of the
+repository:
+
+```bash
+python -m jax2onnx.validation
+```
+
+The models cover attention with a cache, recurrent layers, training steps, control
+flow and random numbers. On the CPU, the command runs them with and without graph
+optimizations. Options add other opsets and runtimes, and write a report:
+
+```bash
+python -m jax2onnx.validation --opset 18 --opset 23 \
+  --target cpu --target node --target chromium \
+  --markdown report.md --json report.json
+```
+
+[Validation Results](../about/validation_results.md) contains the reports of the
+releases.
+
+## Policies
+
+[RL Policy Deployment](rl_policy_deployment.md) adds checks for the action of a
+policy.
 
 ## Report a problem
 

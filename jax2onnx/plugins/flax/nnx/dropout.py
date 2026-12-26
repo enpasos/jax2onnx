@@ -1,7 +1,7 @@
 # jax2onnx/plugins/flax/nnx/dropout.py
 
 from __future__ import annotations
-from typing import Any, Callable, ClassVar, Final
+from typing import Any, Callable, ClassVar, Final, Sequence
 import numpy as np
 import numpy.typing as npt
 import logging
@@ -19,7 +19,11 @@ from jax2onnx.plugins.plugin_system import (
     with_rng_seed,
 )
 
-from jax2onnx.plugins._dropout import lower_dropout, register_dropout_primitive
+from jax2onnx.plugins._dropout import (
+    lower_dropout,
+    register_dropout_primitive,
+    uses_onnx_dropout,
+)
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
@@ -244,18 +248,50 @@ class DropoutPlugin(PrimitiveLeafPlugin):
         lower_dropout(ctx, eqn, flag_name="deterministic", **eqn.params)
 
     @staticmethod
-    def _make_patch(orig_fn: Callable[..., Any] | None) -> Callable[..., Any]:
-        del orig_fn
+    def _dropout(
+        x: Any,
+        deterministic: Any,
+        *,
+        rate: float,
+        call_time: bool,
+        broadcast_dims: Sequence[int] = (),
+    ) -> Any:
+        return DropoutPlugin._PRIM.bind(
+            x,
+            deterministic,
+            rate=rate,
+            call_time=call_time,
+            broadcast_dims=tuple(broadcast_dims),
+        )
 
-        def patched(self: nnx.Dropout, x: Any, deterministic: Any | None = None) -> Any:
-            # A call with ``rngs`` makes the caller trace Flax's own implementation.
-            call_time = deterministic is not None
-            return DropoutPlugin._PRIM.bind(
+    @staticmethod
+    def _make_patch(orig_fn: Callable[..., Any] | None) -> Callable[..., Any]:
+        def patched(
+            self: nnx.Dropout,
+            inputs: Any,
+            *,
+            deterministic: Any | None = None,
+            rngs: Any | None = None,
+        ) -> Any:
+            x = inputs
+            if deterministic is None:
+                # init-params path
+                det = self.deterministic
+                call_time = False
+            else:
+                # call-params path → force dynamic lowering (build Not)
+                det = deterministic
+                call_time = True
+            if orig_fn is not None and not uses_onnx_dropout(
+                "deterministic", det, call_time=call_time
+            ):
+                return orig_fn(self, x, deterministic=deterministic, rngs=rngs)
+            return DropoutPlugin._dropout(
                 x,
-                deterministic if call_time else self.deterministic,
+                det,
                 rate=float(self.rate),
                 call_time=call_time,
-                broadcast_dims=tuple(self.broadcast_dims),
+                broadcast_dims=self.broadcast_dims,
             )
 
         return patched

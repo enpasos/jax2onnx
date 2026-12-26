@@ -4,7 +4,6 @@ from __future__ import annotations
 from typing import (
     Any,
     Sequence,
-    Dict,
     Tuple,
     Optional,
     TYPE_CHECKING,
@@ -18,27 +17,34 @@ from typing import (
 )
 from typing import overload
 from collections.abc import Mapping, MutableSequence
+from contextlib import contextmanager
 import os
+import jax
 import numpy as np
 import onnx_ir as ir
 from jax2onnx.ir_utils import (
     ir_shape_from_dims,
     maybe_numpy_dtype,
     numpy_dtype_to_ir,
+    same_payload,
     tensor_attr,
 )
 from .ir_builder import IRBuilder
 from .index_calculations import (
     MAX_INDEX_ENTRIES,
+    Steps,
     calculate,
     calculate_sizes,
+    calculate_steps,
     is_index_calculation,
+    steps_of_constant,
 )
-from .ir_constants import ConstantFolder
 from .lower_dimexpr import LowerDimExpr
+from .name_scopes import NameScope, without_collection
+from .source_names import SourceNames
 from .state_inputs import StateInputs
 from .typing_support import ConverterContext, SymbolicDimOrigin
-from jax2onnx._compat.jax import JaxprEqn
+from jax2onnx._compat.jax import JaxprEqn, called_function, named_scopes
 from jax2onnx.utils.debug import RecordedPrimitiveCallLog
 from jax.extend import core as jcore_ext
 from numpy.typing import NDArray
@@ -233,19 +239,24 @@ class IRContext:
         # Track where each symbolic dim came from (object if hashable, and always string)
         self._sym_origin: dict[object, SymbolicDimOrigin] = {}
         self._sym_origin_str: dict[str, SymbolicDimOrigin] = {}
-        # Name counters for fresh_name(); keep a typed attribute so mypy is happy.
-        # Using dict[str, int] since we only ever index by the base string.
-        self._name_counters: dict[str, int] = {}
-        self._name_prefix: str = ""
+        self._name_scope: NameScope = NameScope()
+        self._source_names: SourceNames | None = None
+        # Path of the module that a function body belongs to; names are relative.
+        self._module_path: str = ""
+        # The scope that this module enters itself. Only Flax Linen modules do that.
+        self._own_scope: str | None = None
+        self._captured_values: dict[str, list[ir.Value]] = {}
+        self._captured_paths: dict[ir.Value, str] = {}
+        self._named_values: set[ir.Value] = set()
         self._function_mode: bool = False
         self._function_registry: Optional["FunctionRegistry"] = None
         self._ir_functions: list[ir.Function] = []
         # name -> {attr_name: python_value or TensorProto}
-        self._attr_overrides: Dict[str, Dict[str, Any]] = {}
         # Set by FunctionScope while emitting FunctionProto
         self._inside_function_scope: bool = False
         # Function plugin bookkeeping mirrors (always initialised for typed access)
         self._func_name_counters: dict[tuple[str, str, str], int] = {}
+        self._dim_counters: dict[str, int] = {}
         self._call_input_param_names: set[str] = set()
         self._call_input_param_literals: dict[str, object] = {}
         self._call_param_value_by_name: dict[str, ir.Value] = {}
@@ -255,42 +266,21 @@ class IRContext:
         self._implicit_capture_parent: IRContext | None = None
         self._external_flag_resolver: Callable[[str], ir.Value] | None = None
         self._state_inputs: StateInputs | None = None
-        self._const_folder = ConstantFolder()
-        # Constants, and the results of index calculations that need no input.
         self._constants: dict[ir.Value, np.ndarray] = {}
         # Integers that are calculated from the sizes of symbolic axes.
         self._sizes: dict[ir.Value, tuple[Any, ...]] = {}
+        self._steps: dict[ir.Value, tuple[Steps, ...]] = {}
         self._current_eqn: JaxprEqn | None = None
         self._primitive_call_records: list[RecordedPrimitiveCallLog] = []
         self._lowering_record_depth: int = 0
         self._lowering_record_owner: ConverterContext = self
 
-    def register_constant_evaluator(
-        self, primitive: Any, handler: Callable[..., Any] | None = None
-    ) -> None:
-        if isinstance(primitive, str):
-            prim_name: str = primitive
-        else:
-            prim_name_obj = getattr(primitive, "name", None)
-            if not isinstance(prim_name_obj, str):
-                raise TypeError(
-                    "register_constant_evaluator expects a primitive or primitive name"
-                )
-            prim_name = prim_name_obj
-        if handler is None:
-            bind = getattr(primitive, "bind", None)
-            if not callable(bind):
-                raise TypeError(
-                    "register_constant_evaluator requires a handler when primitive has no 'bind'"
-                )
-            handler = cast(Callable[..., Any], bind)
-        self._const_folder.register_handler(prim_name, handler)
-
     def try_evaluate_const(self, var: Any) -> Optional[NDArray[np.generic]]:
-        known = self._const_folder.try_evaluate(var)
-        if known is None and (value := self.lookup_value_for_var(var)) is not None:
-            known = self._constants.get(value)
-        return known
+        """The array that ``var`` holds, if it depends on no input of the model."""
+        if isinstance(var, _LITERAL_TYPES):
+            return cast(NDArray[np.generic], np.asarray(var.val, dtype=var.aval.dtype))
+        value = self.lookup_value_for_var(var)
+        return None if value is None else self._constants.get(value)
 
     def note_index_calculation(self, eqn: JaxprEqn) -> None:
         """Remember the results of ``eqn`` if they depend on no input of the model.
@@ -325,16 +315,46 @@ class IRContext:
         if constant is None:
             value = self.lookup_value_for_var(var)
             return None if value is None else self._sizes.get(value)
-        if constant.dtype.kind not in "iu" or constant.size > MAX_INDEX_ENTRIES:
+        if constant.dtype.kind not in "biu" or constant.size > MAX_INDEX_ENTRIES:
             return None
         return tuple(constant.reshape(-1).tolist())
+
+    def known_steps(self, var: Any) -> tuple[Steps, ...] | None:
+        """How the entries of ``var`` grow, if they do so evenly along an axis.
+
+        The result has one entry for the whole array, or one for each entry of its last
+        axis. ``var`` can also be a value of the graph.
+        """
+        if isinstance(var, _LITERAL_TYPES):
+            return None
+        value = var if isinstance(var, ir.Value) else self.lookup_value_for_var(var)
+        if value is None:
+            return None
+        constant = self._constants.get(value)
+        return (
+            self._steps.get(value) if constant is None else steps_of_constant(constant)
+        )
 
     def _note_size_calculation(self, eqn: JaxprEqn) -> None:
         """Remember a result that depends only on the sizes of symbolic axes."""
         sizes = calculate_sizes(eqn, self.known_integers)
-        value = None if sizes is None else self.lookup_value_for_var(eqn.outvars[0])
-        if sizes is not None and value is not None:
+        steps = (
+            calculate_steps(eqn, self.known_steps, self.known_integers)
+            if sizes is None
+            else None
+        )
+        if sizes is None and steps is None:
+            return
+        value, result = self.lookup_value_for_var(eqn.outvars[0]), eqn.outvars[0].aval
+        if value is None:
+            return
+        if sizes is not None and all(isinstance(size, int) for size in sizes):
+            array = np.asarray(sizes, np.int64).astype(result.dtype)
+            self._constants[value] = array.reshape(result.shape)
+        elif sizes is not None:
             self._sizes[value] = sizes
+        elif steps is not None:
+            self._steps[value] = steps
 
     @property
     def opset(self) -> int:
@@ -385,7 +405,9 @@ class IRContext:
         child.builder._function_mode = True
         child._function_registry = self._function_registry
         child._func_name_counters = self._func_name_counters
+        child._dim_counters = self._dim_counters
         child._state_inputs = self._state_inputs
+        child._source_names = self._source_names
         child._call_input_param_names = set(self._call_input_param_names)
         child._call_input_param_literals = dict(self._call_input_param_literals)
         child._promote_call_input_params = (
@@ -393,6 +415,8 @@ class IRContext:
         )
 
         if scope == "control_flow":
+            child._module_path = self._module_path
+            child._own_scope = self._own_scope
             # Local function definitions still belong to the enclosing model.
             child._ir_functions = self._ir_functions
             child._sym_origin = dict(self._sym_origin)
@@ -401,9 +425,8 @@ class IRContext:
                 child._implicit_capture_parent = self
 
         if prefix is not None:
-            prefix_base = self.fresh_name(prefix)
-            child._name_prefix = prefix_base
-            child.builder._name_prefix = prefix_base
+            # The scope of the enclosing graph is part of this name already.
+            child._set_name_scope(NameScope((self.fresh_name(prefix),)))
         return child
 
     # ------------------------------- IR functions bucket ------------------------
@@ -412,49 +435,41 @@ class IRContext:
     def ir_functions(self) -> list[ir.Function]:
         return self._ir_functions
 
-    # ------------------------------- Attr overrides -----------------------------
+    @contextmanager
+    def equation_name_scope(self, eqn: JaxprEqn) -> Iterator[None]:
+        """Name what a lowering creates after the place of ``eqn`` in the program."""
+        paths = [
+            path
+            for var in eqn.invars
+            if (value := self.lookup_value_for_var(var)) is not None
+            and (path := self._captured_paths.get(value)) is not None
+        ]
+        previous = self._name_scope
+        scopes = (*named_scopes(eqn), *called_function(eqn))
+        if scopes and scopes[0] == self._own_scope:
+            scopes = scopes[1:]
+        self._set_name_scope(previous.enter(scopes, paths))
+        try:
+            yield
+        finally:
+            self._set_name_scope(previous)
 
-    @property
-    def attr_overrides(self) -> Dict[str, Dict[str, Any]]:
-        return self._attr_overrides
+    def _set_name_scope(self, scope: NameScope) -> None:
+        self._name_scope = scope
+        self.builder.set_name_scope(scope.prefix)
 
     def fresh_name(self, base: str) -> str:
-        if self._name_prefix:
-            base = f"{self._name_prefix}/{base}"
-        # Counter dict is initialized in __init__; no lazy setup needed.
-        i = self._name_counters.get(base, 0)
-        self._name_counters[base] = i + 1
-        # Use underscore-separated numeric suffixes: in_0, out_0, Reshape_0, ...
-        sep = "" if base.endswith(("_", "/")) else "_"
-        return f"{base}{sep}{i}"
+        """Return an unused name such as ``layers.0/Relu_0`` for the current scope."""
+        return self.builder.fresh_name(base)
 
-    # Record an attribute override to be applied on the final ModelProto
-    def add_node_attr_override(self, node_name: str, attrs: dict[str, object]) -> None:
-        if not node_name:
-            return
-        current = self._attr_overrides.get(node_name)
-        if current is None:
-            self._attr_overrides[node_name] = dict(attrs or {})
-        else:
-            current.update(attrs or {})
+    def fresh_dim_name(self, base: str) -> str:
+        """Return a dimension name that no graph of the model uses.
 
-    # ------------------------------------------------------------------
-    # Helper: set attributes in a way that works for both:
-    #   - function bodies (need onnx_ir Attr objects)
-    #   - top-level graphs (stash raw values, applied later in to_onnx)
-    # ------------------------------------------------------------------
-    def set_node_attrs(self, node: ir.Node, attrs: Dict[str, Any]) -> None:
-        node_name = node.name
-        if not node_name:
-            prefix = node.op_type or "node"
-            node_name = self.builder.fresh_name(prefix)
-            node.name = node_name
-        merged = dict(self._attr_overrides.get(node_name, {}))
-        merged.update(attrs)
-        self._attr_overrides[node_name] = merged
-
-    def get_node_attrs(self, node: ir.Node) -> Dict[str, Any]:
-        return self._attr_overrides.get(node.name or "", {})
+        Runtimes may assume that dimensions with one name have one size.
+        """
+        count = self._dim_counters.get(base, 0)
+        self._dim_counters[base] = count + 1
+        return f"{base}_{count}"
 
     # ---------- Scope-agnostic external flag as graph input (top) or local value (function)
     def set_external_flag_resolver(
@@ -505,46 +520,6 @@ class IRContext:
             name=self.fresh_name(name_hint), type=value.type, shape=value.shape
         )
         return self.builder.op("Identity", [value], output=captured)
-
-    def ensure_training_mode(self, flag_name: str, var: Any) -> ir.Value:
-        """
-        Return a BOOL[] Value for `training_mode`.
-        - Inside a function: if `var` is a JAX literal (has a `.val`), fold to a constant
-          training_mode = not(var.val) and feed Dropout directly (NO Not).
-        - Otherwise: route the flag through a Not: flag → Not → training_mode.
-          (Top-level uses a single graph input named `flag_name`; function uses the local wire.)
-        """
-        # If we're inside a function body and the flag is a literal, fold now.
-        if self._inside_function_scope:
-            lit_obj = _maybe_literal_value(var)
-            # accept native bool, np.bool_, scalar array etc.
-            if lit_obj is not None:
-                lit = bool(np.asarray(lit_obj).item())
-                return ir.Value(
-                    name=self.builder.fresh_name("training_mode"),
-                    type=ir.TensorType(ir.DataType.BOOL),
-                    shape=ir.Shape(()),
-                    const_value=ir.tensor(np.array(not lit, dtype=np.bool_)),
-                )
-            det_val = self.get_value_for_var(var, name_hint=flag_name)
-        else:
-            det_val = self.ensure_external_flag(flag_name, var)
-
-        # Dynamic path: build Not(det_val) → training_mode
-        tm = ir.Value(
-            name=self.builder.fresh_name("training_mode"),
-            type=ir.TensorType(ir.DataType.BOOL),
-            shape=ir.Shape(()),
-        )
-        node = ir.Node(
-            op_type="Not",
-            domain="",
-            inputs=[det_val],
-            outputs=[tm],
-            name=self.builder.fresh_name("Not"),
-        )
-        self.add_node(node)
-        return tm
 
     def add_node(
         self,
@@ -613,7 +588,10 @@ class IRContext:
         )
         return out
 
-    def bind_const_for_var(self, var: Any, np_array: np.ndarray) -> ir.Value:
+    def bind_const_for_var(
+        self, var: Any, np_array: np.ndarray, *, name: str | None = None
+    ) -> ir.Value:
+        """Bind ``var`` to a constant; ``name`` is its exact name in the model."""
         array = (
             np.asarray(np_array) if not isinstance(np_array, np.ndarray) else np_array
         )
@@ -627,8 +605,6 @@ class IRContext:
             aval_dtype = traced_dtype
         if array.dtype != aval_dtype:
             array = array.astype(aval_dtype)
-        self._const_folder.register_const(var, array)
-
         payload = array
         payload_dtype = numpy_dtype_to_ir(array.dtype)
         if payload_dtype in (ir.DataType.COMPLEX64, ir.DataType.COMPLEX128):
@@ -643,9 +619,8 @@ class IRContext:
             )
             payload_dtype = numpy_dtype_to_ir(payload.dtype)
         tensor = ir.tensor(payload)
-        value_name = "const_val" if self._function_mode else "const"
         value = ir.Value(
-            name=self.fresh_name(value_name),
+            name=name or self.fresh_name("const"),
             type=ir.TensorType(payload_dtype),
             shape=_to_ir_shape(payload.shape),
             const_value=tensor,
@@ -679,11 +654,120 @@ class IRContext:
 
         Every scope binds its captures here, so an array declared through
         ``to_onnx(state=...)`` cannot enter the graph as a constant unnoticed.
+        An array of the exported callable keeps its path there as its name. It
+        is stored once, even if several JAXPRs in this scope captured it.
         """
         for var, array in zip(variables, arrays):
             if self._state_inputs is not None:
                 self._state_inputs.reject_captured(array)
-            self.bind_const_for_var(var, np.asarray(array))
+            payload = np.asarray(array)
+            # JAX 0.8 captures a NumPy array in an object of its own.
+            path = self._source_path(array if isinstance(array, jax.Array) else payload)
+            if path is None:
+                self.bind_const_for_var(var, payload)
+                continue
+            # Different arrays can have the same path, for example global variables
+            # of two files.
+            stored = self._captured_values.setdefault(path, [])
+            known = [value for value in stored if self._holds(value, payload)]
+            if known:
+                self.bind_value_for_var(var, known[0])
+                continue
+            value = self.bind_const_for_var(
+                var, payload, name=self.builder.reserve_name(path)
+            )
+            stored.append(value)
+            self._captured_paths[value] = path
+
+    def _holds(self, value: ir.Value, payload: np.ndarray) -> bool:
+        array = self._constants.get(value)
+        return array is not None and same_payload(array, payload)
+
+    def captured_indices(
+        self, indices: np.ndarray, types: tuple[type[np.integer[Any]], ...]
+    ) -> ir.Value | None:
+        """The named array of the exported callable that holds ``indices``, if any.
+
+        ``types`` are the types that the operator accepts.
+        """
+        for value in self._captured_paths:
+            array = self._constants.get(value)
+            if (
+                array is not None
+                and array.dtype in types
+                and array.shape == indices.shape
+                and np.array_equal(array, indices)
+            ):
+                return value
+        return None
+
+    def name_value(self, value: ir.Value, name: str) -> ir.Value:
+        """Give ``value`` a name that the JAX program chose, in the current scope.
+
+        An input, a constant and a value that was named before keep their names;
+        the result is then a new value.
+        """
+        name = self.builder.scoped_name(name)
+        if (
+            value.producer() is None
+            or value.const_value is not None
+            or value in self._named_values
+        ):
+            value = self.builder.op(
+                "Identity",
+                [value],
+                output=ir.Value(name=name, type=value.type, shape=value.shape),
+            )
+        else:
+            value.name = name
+        self._named_values.add(value)
+        return value
+
+    def derived_name(self, source: ir.Value, kind: str, change: str) -> str:
+        """Name a constant that a lowering computes from the constant ``source``.
+
+        An array of the exported callable passes on its name, for example to
+        ``dense.kernel_2d``. For other constants, ``kind`` takes its place.
+        """
+        if source in self._captured_paths:
+            return self.builder.reserve_name(f"{source.name}_{change}")
+        return self.fresh_name(f"{kind}_{change}")
+
+    def name_capture(
+        self, value: ir.Value, outer: ir.Value, parent: ConverterContext
+    ) -> None:
+        """Name ``value`` after the value of the enclosing graph that it repeats."""
+        value.name = self.builder.scoped_name(
+            (outer.name or "capture").rpartition("/")[2]
+        )
+        path = parent._captured_paths.get(outer)
+        if path is not None:
+            self._captured_paths[value] = path
+
+    def enter_module(self, path: str | None, own_scope: str | None) -> None:
+        """Name the parts of this function body relative to the module at ``path``.
+
+        A Flax Linen module enters its ``own_scope``, which adds nothing here.
+        """
+        self._module_path = path or self._module_path
+        self._own_scope = own_scope
+
+    def call_name(self, path: str | None, function: str) -> str:
+        """Unique name for a call of the module or function at ``path``."""
+        if path is None:
+            return self.fresh_name(function)
+        scope = self._name_scope.call(self._relative_path(path))
+        return self.builder.reserve_name(scope.prefix)
+
+    def _source_path(self, value: object) -> str | None:
+        """Path of an array, relative to the module of this function."""
+        path = None if self._source_names is None else self._source_names.path(value)
+        return None if path is None else self._relative_path(path)
+
+    def _relative_path(self, path: str) -> str:
+        if self._own_scope is not None:
+            path = without_collection(path)
+        return path.removeprefix(f"{self._module_path}.") if self._module_path else path
 
     # Bind an existing IR Value to a JAX var (no new Value created).
     # Used by FunctionPlugin to tie function-scope inputs to inner jaxpr invars.
@@ -817,6 +901,7 @@ class IRContext:
         if self._implicit_capture_parent is not None:
             parent_value = self._implicit_capture_parent.require_value_for_var(var)
             captured = self._capture_parent_value(parent_value, name_hint="capture")
+            self.name_capture(captured, parent_value, self._implicit_capture_parent)
             self.bind_value_for_var(var, captured)
             return captured
         raise KeyError(f"No IR value is bound for JAX var {var!r}")
@@ -843,7 +928,7 @@ class IRContext:
                 and value.const_value is None
             ):
                 return value
-            output_name = name_hint or self.fresh_name("v")
+            output_name = name_hint or self.fresh_name("out")
             if output_name == value.name:
                 output_name = self.fresh_name(output_name)
             output = ir.Value(name=output_name, type=value.type, shape=value.shape)
@@ -860,7 +945,7 @@ class IRContext:
         if shape_tuple is None:
             raise TypeError("Aval missing shape")
         v = ir.Value(
-            name=name_hint or self.fresh_name("v"),
+            name=name_hint or self.fresh_name("out"),
             **_tensor_form(aval_dtype, shape_tuple),
         )
         self.builder._var2val[var] = v

@@ -12,7 +12,11 @@ from jax.extend.core import Primitive
 from jax.core import ShapedArray
 
 from jax2onnx.converter.typing_support import LoweringContextProtocol
-from jax2onnx.plugins._dropout import lower_dropout, register_dropout_primitive
+from jax2onnx.plugins._dropout import (
+    lower_dropout,
+    register_dropout_primitive,
+    uses_onnx_dropout,
+)
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph
 from jax2onnx.plugins.plugin_system import (
@@ -59,6 +63,7 @@ from jax2onnx.plugins.plugin_system import (
         },
         {
             "testcase": "eqx_dropout_training_mode",
+            "prng_mode": "onnx",
             "callable": lambda x, model=eqx.nn.Dropout(p=0.5, inference=False): model(
                 x, key=jax.random.PRNGKey(0)
             ),
@@ -139,14 +144,20 @@ class DropoutPlugin(PrimitiveLeafPlugin):
         x: jax_core.AbstractValue,
         inference: jax_core.AbstractValue,
         *,
-        rate: float,
+        p: float,
         call_time: bool = False,
     ) -> ShapedArray:
-        del inference, rate, call_time
+        del inference, p, call_time
         return ShapedArray(x.shape, x.dtype)
 
     def lower(self, ctx: LoweringContextProtocol, eqn: jax_core.JaxprEqn) -> None:
-        lower_dropout(ctx, eqn, flag_name="inference", **eqn.params)
+        lower_dropout(
+            ctx,
+            eqn,
+            flag_name="inference",
+            rate=eqn.params["p"],
+            call_time=eqn.params["call_time"],
+        )
 
     @classmethod
     def binding_specs(cls) -> list[AssignSpec | MonkeyPatchSpec]:
@@ -164,8 +175,6 @@ class DropoutPlugin(PrimitiveLeafPlugin):
     def _patch_call(
         orig: Callable[..., jax.Array] | None,
     ) -> Callable[..., jax.Array]:
-        del orig
-
         def wrapped(
             self: eqx.nn.Dropout,
             x: jax.Array,
@@ -174,7 +183,6 @@ class DropoutPlugin(PrimitiveLeafPlugin):
             inference: bool | np.bool_ | jax.Array | None = None,
             deterministic: bool | None = None,
         ) -> jax.Array:
-            del key
             call_time = deterministic is not None or inference is not None
             inference_arg: bool | np.bool_ | jax.Array | None
             if deterministic is not None:
@@ -186,8 +194,13 @@ class DropoutPlugin(PrimitiveLeafPlugin):
             if isinstance(self.p, (int, float)) and self.p == 0:
                 inference_arg = True
                 call_time = False
+            if orig is not None and not uses_onnx_dropout(
+                "inference", inference_arg, call_time=call_time
+            ):
+                # Equinox deprecated `deterministic` in favor of `inference`.
+                return orig(self, x, key=key, inference=inference_arg)
             return DropoutPlugin._PRIM.bind(
-                x, inference_arg, rate=float(self.p), call_time=call_time
+                x, inference_arg, p=float(self.p), call_time=call_time
             )
 
         return wrapped
@@ -195,7 +208,11 @@ class DropoutPlugin(PrimitiveLeafPlugin):
     @classmethod
     def ensure_abstract_eval_bound(cls) -> None:
         if not cls._ABSTRACT_EVAL_BOUND:
-            cls._PRIM.def_abstract_eval(cls.abstract_eval)
+            cls._PRIM.def_abstract_eval(
+                lambda x, inference, *, p, call_time=False: cls.abstract_eval(
+                    x, inference, p=p, call_time=call_time
+                )
+            )
             cls._ABSTRACT_EVAL_BOUND = True
 
 

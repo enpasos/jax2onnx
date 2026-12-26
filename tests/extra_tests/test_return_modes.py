@@ -57,6 +57,13 @@ def test_return_mode_ir():
     assert getattr(ir_model, "graph", None) is not None
 
 
+def test_an_unused_output_path_is_reported(tmp_path: Path) -> None:
+    path = tmp_path / "model.onnx"
+    with pytest.warns(UserWarning, match="return_mode='file'"):
+        to_onnx(_simple, inputs=[(2,)], output_path=path)
+    assert not path.exists()
+
+
 def test_return_mode_file(tmp_path: Path):
     output = tmp_path / "model.onnx"
     result = to_onnx(
@@ -576,3 +583,38 @@ def test_flip_sequences_web_export_declares_the_index_grid(tmp_path: Path):
         atol=1e-6,
     )
     assert passed_web, web_msg
+
+
+def test_allclose_compares_the_types(tmp_path: Path):
+    path = tmp_path / "model.onnx"
+    inputs = [np.ones(3, np.float32)]
+    to_onnx(
+        lambda x: (x * 2).astype(jnp.int32),
+        inputs,
+        return_mode="file",
+        output_path=path,
+    )
+    matches, message = allclose(lambda x: x * 2, path, inputs)
+    assert not matches
+    assert "type mismatch (expected float32, got int32)" in message
+
+
+@pytest.mark.parametrize("x64", [False, True])
+def test_allclose_gives_results_of_python_and_numpy_the_types_of_jax(
+    tmp_path: Path, x64: bool
+):
+    def program(x):
+        return x, x.shape[0], 0.5, True, np.arange(3), np.float64(2), jnp.int8(4)
+
+    path = tmp_path / "model.onnx"
+    inputs = [np.ones(3, np.float32)]
+    with jax.enable_x64(x64):
+        to_onnx(program, [("B",)], return_mode="file", output_path=path)
+        matches, message = allclose(program, path, inputs)
+    assert matches, message
+
+
+def test_allclose_explains_a_model_instead_of_a_path():
+    model = to_onnx(_simple, [(3,)])
+    with pytest.raises(TypeError, match="needs the path"):
+        allclose(_simple, model, [(3,)])

@@ -349,10 +349,47 @@ def test_threefry_low_precision_uniform_below_opset_26(dtype: Any) -> None:
         )
 
 
-def test_default_prng_mode_keeps_onnx_random_lowering() -> None:
-    model = to_onnx(lambda k: jax.random.normal(_W(k), (3,)), [_KEY_SPEC], opset=21)
-    ops = {node.op_type for node in model.graph.node}
-    assert "RandomNormal" in ops
+_ONNX_RANDOM_OPS = {
+    "Bernoulli",
+    "Multinomial",
+    "RandomNormal",
+    "RandomNormalLike",
+    "RandomUniform",
+    "RandomUniformLike",
+}
+
+
+def test_random_numbers_follow_the_key_by_default() -> None:
+    def sample(words: jax.Array) -> tuple[jax.Array, ...]:
+        first, second, third = jax.random.split(_W(words), 3)
+        return (
+            jax.random.normal(first, (3,)),
+            jax.random.bernoulli(second, 0.25, (64,)),
+            jax.random.categorical(third, jnp.zeros((5, 4))),
+        )
+
+    model = to_onnx(sample, [_KEY_SPEC])
+
+    assert not _ONNX_RANDOM_OPS & {node.op_type for node in model.graph.node}
+    session = ort.InferenceSession(
+        model.SerializeToString(), providers=["CPUExecutionProvider"]
+    )
+    for seed in (0, 1):
+        words = np.asarray(jax.random.PRNGKey(seed))
+        for got, want in zip(
+            session.run(None, {session.get_inputs()[0].name: words}), sample(words)
+        ):
+            np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-6)
+
+
+def test_onnx_random_operators_are_an_explicit_choice() -> None:
+    model = to_onnx(
+        lambda k: jax.random.normal(_W(k), (3,)),
+        [_KEY_SPEC],
+        opset=21,
+        prng_mode="onnx",
+    )
+    assert "RandomNormal" in {node.op_type for node in model.graph.node}
 
 
 def test_unknown_prng_mode_is_rejected() -> None:

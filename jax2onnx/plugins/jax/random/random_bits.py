@@ -105,6 +105,7 @@ def _lower_threefry_bits(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
     testcases=[
         {
             "testcase": "random_bits_uint32",
+            "prng_mode": "onnx",
             "callable": lambda: jax.random.bits(
                 jax.random.PRNGKey(0), (4,), dtype=jax.numpy.uint32
             ),

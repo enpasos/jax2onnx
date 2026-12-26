@@ -122,37 +122,29 @@ def test_layers_in_control_flow(record: Callable[..., Any]) -> None:
 
 
 def test_gradients_of_the_parameters() -> None:
-    graph, parameters = nnx.split(_linear())
+    layer = nnx.Linear(3, 2, rngs=nnx.Rngs(0))
 
     def gradients(x: jax.Array) -> list[jax.Array]:
-        def loss(values: nnx.State) -> jax.Array:
-            return jnp.sum(nnx.merge(graph, values)(x) ** 2)
-
-        return jax.tree.leaves(jax.grad(loss)(parameters))
+        state = nnx.grad(lambda module: jnp.sum(module(x) ** 2))(layer)
+        return jax.tree.leaves(state)
 
     _agrees(gradients, _X)
 
 
+@pytest.mark.parametrize("inactive", [True, False])
 @pytest.mark.parametrize("library", ["nnx", "linen", "equinox"])
-def test_dropout(library: str) -> None:
-    """The mask is drawn by the exported model, so JAX cannot differentiate it."""
+def test_dropout(library: str, inactive: bool) -> None:
     key = jax.random.key(0)
-
-    def layer(inactive: bool) -> Callable[..., Any]:
-        if library == "nnx":
-            return nnx.Dropout(0.5, deterministic=inactive, rngs=nnx.Rngs(0))
-        if library == "linen":
-            module = linen.Dropout(0.5, deterministic=inactive)
-            return lambda x: module.apply({}, x, rngs={"dropout": key})
-        return partial(eqx.nn.Dropout(0.5, inference=inactive), key=key)
-
-    def gradient(inactive: bool) -> Callable[..., Any]:
-        dropout = jax.jit(layer(inactive))
-        return lambda x: jax.grad(lambda v: jnp.sum(dropout(v) ** 2))(x)
-
-    _agrees(gradient(True), _X)
-    with pytest.raises(NotImplementedError, match="Dropout mask"):
-        to_onnx(gradient(False), [_X.shape])
+    if library == "nnx":
+        layer = nnx.Dropout(0.5, deterministic=inactive)
+        dropout: Callable[..., Any] = partial(layer, rngs=key)
+    elif library == "linen":
+        module = linen.Dropout(0.5, deterministic=inactive)
+        dropout = partial(module.apply, {}, rngs={"dropout": key})
+    else:
+        dropout = partial(eqx.nn.Dropout(0.5, inference=inactive), key=key)
+    recorded = jax.jit(lambda x: dropout(x))
+    _agrees(lambda x: jax.grad(lambda v: jnp.sum(recorded(v) ** 2))(x), _X)
 
 
 def test_batches_of_sequences() -> None:

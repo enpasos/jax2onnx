@@ -8,17 +8,18 @@ implement every operator for every dtype.
 | --- | --- |
 | A function or an argument without support | [Use a replacement or write a plugin](#unsupported-functions-and-arguments) |
 | Python code, for example `jax.pure_callback` | [Remove the call](#calls-of-python-code) |
+| State that changes, or layers in training mode | [Choose the behavior before the export](faithful_inference.md) |
 | Variable dimensions | [Fix the sizes that some operations need](#variable-dimensions) |
 | `jnp.linalg` | [Check signs and supported sizes](#linear-algebra) |
-| Random numbers | [Export with `opset=21`, or use `prng_mode="threefry"`](#random-numbers) |
+| Random numbers | [Use opset 18 or newer, and the default generator of JAX](#random-numbers) |
 | Complex numbers | [Avoid the listed operations](#complex-numbers) |
 | Token or array positions that can be invalid | [Check or limit them](#positions-outside-of-an-array) |
 | `bfloat16` | [Use `float32` on the CPU](#bfloat16) |
 | `float16` weights with `state=` | [Use ONNX Runtime 1.30 or newer](#float16-state-inputs) |
 | Quantized layers | [Check the target CPU and the opset](quantization_qdq.md#limits) |
 
-This page describes version 0.22.0. Earlier versions have more limits; the
-[Roadmap](../about/roadmap.md#current-version-0220) lists the changes.
+This page describes version 1.0.0, which is in development. Earlier versions have more
+limits; the [Roadmap](../about/roadmap.md) lists the changes.
 
 Statements about ONNX Runtime refer to the CPU and to version 1.32.0, unless
 another version is named.
@@ -46,7 +47,9 @@ An ONNX model cannot call Python code:
 
 - `jax.debug.print` and `jax.debug.callback` are left out, with a warning. The results
   do not depend on them.
-- `jax.pure_callback` and `jax.experimental.io_callback` raise `NotImplementedError`.
+- `jax.pure_callback` and `jax.experimental.io_callback` raise `UnfaithfulExportError`.
+  Compute the result with JAX operations, or export the parts before and after the call
+  as separate models.
 - `eqx.error_if` uses such a call to raise its error. To export the model without
   these checks, set the environment variable `EQX_ON_ERROR=off` before you import
   Equinox.
@@ -55,8 +58,8 @@ An ONNX model cannot call Python code:
 
 jax2onnx exports functions, not training loops. A gradient that the function
 itself computes, for example with `jax.grad`, is exported like any other
-computation. A gradient through a function decorated with `@onnx_function` is not
-supported.
+computation. [Faithful Inference](faithful_inference.md) describes layers in training
+mode.
 
 <!-- Published release notes link to these anchors and to those further below. -->
 <a id="functions-that-need-a-newer-opset"></a>
@@ -71,7 +74,7 @@ least the following opset:
 
 | Function | Minimum opset |
 | --- | ---: |
-| `jax.random` with `prng_mode="threefry"`, and `split`, `fold_in` and `key` in both modes | 18 |
+| `jax.random` with the default `prng_mode`, and `split`, `fold_in` and `key` in both modes | 18 |
 | `lax.bitcast_convert_type` between integers and floating-point types, `jnp.signbit` | 18 |
 | `jnp.fft` | 17 |
 | `bfloat16` values in `lax.cond`, `lax.scan` and `lax.while_loop` | 16 |
@@ -188,16 +191,17 @@ variable size.
 
 [`prng_mode`](api.md#random-numbers) selects one of two implementations:
 
-| | `"onnx"` (default) | `"threefry"` |
+| | `"threefry"` (default) | `"onnx"` |
 | --- | --- | --- |
-| Samples | Have the distribution of JAX, but ignore the key and can differ in each run | Use the same random bits as JAX for the same key |
-| Opset | At most 21, because ONNX Runtime 1.32.0 has no kernels for the newer random operators | At least 18 |
-| Nodes for one `normal` | A few | About 200 |
+| Samples | Use the same random bits as JAX for the same key | Have the distribution of JAX, but ignore the key and can differ in each run |
+| Opset | At least 18 | At most 21, because ONNX Runtime 1.32.0 has no kernels for the newer random operators |
+| Nodes for one `normal` | About 200 | A few |
 
 `split`, `fold_in` and `key` use Threefry in both modes.
 
 Threefry needs JAX's default settings: keys of the `threefry2x32` generator and
-`jax_threefry_partitionable=True`.
+`jax_threefry_partitionable=True`. With other settings, the export raises
+`UnfaithfulExportError`.
 
 `multivariate_normal(method="eigh")` can return other samples than JAX, because the
 [sign of an eigenvector](#linear-algebra) is arbitrary. The default method does not
@@ -229,14 +233,16 @@ Other operations raise `NotImplementedError` and name the JAX operation. Example
 
 ### Accuracy settings
 
-- Functions such as `lax.exp` accept an `accuracy` argument. Only the default
-  can be exported.
+- Functions such as `lax.exp` accept an `accuracy` argument. An `AccuracyMode` selects
+  one of the implementations of JAX. ONNX has only one operator for each function, so
+  every mode exports the same model. A `Tolerance` raises `NotImplementedError`,
+  because no runtime guarantees it.
 - The `precision` argument of matrix products can be `None`, a level such as
   `"highest"`, or one of the algorithms `F16_F16_F16`, `F16_F16_F32`,
   `BF16_BF16_F32`, `F32_F32_F32` and `F64_F64_F64`. With `BF16_BF16_F32`, the model
   rounds `float32` operands to `bfloat16`. JAX does not do this on the CPU.
 
-Other values raise `NotImplementedError`.
+Other precisions raise `NotImplementedError`.
 
 ## Limits of ONNX Runtime
 

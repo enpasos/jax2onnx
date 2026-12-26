@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import (
+    ContextManager,
     Any,
     TYPE_CHECKING,
     Callable,
@@ -25,8 +26,8 @@ from jax2onnx._compat.jax import JaxprEqn
 if TYPE_CHECKING:
     from jax2onnx.utils.debug import RecordedPrimitiveCallLog
     from .function_scope import FunctionRegistry
+    from .index_calculations import Steps
     from .ir_context import IRContext
-    from .ir_constants import ConstantFolder
 
 ResolverFn = Callable[[object], object | None]
 
@@ -221,6 +222,8 @@ class NativeLoweringContext(SymbolicDimTracker, Protocol):
 
     def fresh_name(self, base: str) -> str: ...
 
+    def derived_name(self, source: ir.Value, kind: str, change: str) -> str: ...
+
     def add_node(
         self,
         node: ir.Node,
@@ -248,6 +251,8 @@ class NativeLoweringContext(SymbolicDimTracker, Protocol):
         self,
         var: object,
         np_array: np.ndarray[Any, np.dtype[Any]],
+        *,
+        name: str | None = None,
     ) -> ir.Value: ...
 
     def bind_captured_arrays(
@@ -279,6 +284,7 @@ class ConverterContext(NativeLoweringContext, Protocol):
     _lowering_record_depth: int
     _lowering_record_owner: ConverterContext
     _func_name_counters: dict[tuple[str, str, str], int]
+    _captured_paths: dict[ir.Value, str]
     _call_input_param_literals: dict[str, object]
     _call_param_value_by_name: dict[str, ir.Value]
 
@@ -289,8 +295,13 @@ class ConverterContext(NativeLoweringContext, Protocol):
 
     def known_integers(self, var: object) -> tuple[Any, ...] | None: ...
 
-    @property
-    def _const_folder(self) -> ConstantFolder: ...
+    def known_steps(self, var: object) -> tuple[Steps, ...] | None: ...
+
+    def captured_indices(
+        self,
+        indices: np.ndarray[Any, np.dtype[Any]],
+        types: tuple[type[np.integer[Any]], ...],
+    ) -> ir.Value | None: ...
 
     @property
     def _var2val(self) -> dict[Any, ir.Value]: ...
@@ -315,6 +326,20 @@ class ConverterContext(NativeLoweringContext, Protocol):
 
     @property
     def ir_functions(self) -> list[ir.Function]: ...
+
+    def equation_name_scope(self, eqn: JaxprEqn) -> ContextManager[None]: ...
+
+    def fresh_dim_name(self, base: str) -> str: ...
+
+    def name_value(self, value: ir.Value, name: str) -> ir.Value: ...
+
+    def name_capture(
+        self, value: ir.Value, outer: ir.Value, parent: ConverterContext
+    ) -> None: ...
+
+    def enter_module(self, path: str | None, own_scope: str | None) -> None: ...
+
+    def call_name(self, path: str | None, function: str) -> str: ...
 
     def get_function_registry(self) -> FunctionRegistry | None: ...
 

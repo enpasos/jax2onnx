@@ -8,6 +8,7 @@ import onnx_ir as ir
 import pytest
 from onnx_ir.tape import Tape
 
+from jax2onnx import _version
 from jax2onnx.converter import ir_builder as ir_builder_module
 from jax2onnx.converter.ir_builder import (
     IRBuilder,
@@ -252,43 +253,39 @@ def test_ir_builder_model_roundtrip_preserves_initializer_connections() -> None:
     assert node.inputs[1] is w2
 
 
-def test_resolve_producer_version_prefers_source_tree(
+def test_package_version_prefers_source_tree(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     pyproject_path = tmp_path / "pyproject.toml"
     pyproject_path.write_text(
         '[project]\nname = "jax2onnx"\nversion = "9.8.7"\n', encoding="utf-8"
     )
-    monkeypatch.setattr(ir_builder_module, "_SOURCE_TREE_PYPROJECT", pyproject_path)
+    monkeypatch.setattr(_version, "_SOURCE_TREE_PYPROJECT", pyproject_path)
     monkeypatch.setattr(importlib.metadata, "version", lambda _name: "0.5.2")
 
-    assert ir_builder_module._resolve_producer_version() == "9.8.7"
+    assert _version.package_version() == "9.8.7"
 
 
-def test_resolve_producer_version_uses_installed_distribution(
+def test_package_version_uses_installed_distribution(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(
-        ir_builder_module, "_SOURCE_TREE_PYPROJECT", tmp_path / "missing.toml"
-    )
+    monkeypatch.setattr(_version, "_SOURCE_TREE_PYPROJECT", tmp_path / "missing.toml")
     monkeypatch.setattr(importlib.metadata, "version", lambda _name: "1.2.3")
 
-    assert ir_builder_module._resolve_producer_version() == "1.2.3"
+    assert _version.package_version() == "1.2.3"
 
 
-def test_resolve_producer_version_without_package_metadata(
+def test_package_version_without_package_metadata(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(
-        ir_builder_module, "_SOURCE_TREE_PYPROJECT", tmp_path / "missing.toml"
-    )
+    monkeypatch.setattr(_version, "_SOURCE_TREE_PYPROJECT", tmp_path / "missing.toml")
 
     def _missing_distribution(_name: str) -> str:
         raise importlib.metadata.PackageNotFoundError
 
     monkeypatch.setattr(importlib.metadata, "version", _missing_distribution)
 
-    assert ir_builder_module._resolve_producer_version() is None
+    assert _version.package_version() is None
 
 
 def test_ir_builder_serializes_producer_version(

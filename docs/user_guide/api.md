@@ -1,6 +1,6 @@
 # API Reference
 
-The package exports six names:
+The package exports seven names:
 
 | Name | Purpose |
 | --- | --- |
@@ -10,6 +10,7 @@ The package exports six names:
 | [`allclose_onnxruntime_web`](#jax2onnx.user_interface.allclose_onnxruntime_web) | Compare ONNX Runtime Web with ONNX Runtime. |
 | [`StateInput`](state_inputs.md#reference) | Name a weight that becomes a [graph input](state_inputs.md). |
 | [`StateCaptureError`](state_inputs.md#reference) | Raised when a declared weight cannot be exported as an input. |
+| [`UnfaithfulExportError`](faithful_inference.md) | Raised when the exported model would behave differently from the JAX function. |
 
 ## Export a model
 
@@ -42,6 +43,8 @@ path = to_onnx(
 | `("B", 128)` | Shape of a `float32` input. A string names a variable dimension; the same name stands for the same size. |
 | `jax.ShapeDtypeStruct((2, 128), jnp.int32)` | Shape and dtype. |
 | A JAX or NumPy array | Its shape and dtype. The values are not stored. |
+| A key such as `jax.random.key(0)` | Its two `uint32` words; see [Random numbers](#random-numbers). |
+| A dictionary or another pytree of these entries | One graph input for each array, named after its path, for example `in_0.encoder.mean`. |
 
 `None` and `-1` are not accepted as sizes. Use a name instead. A name can also be
 part of an expression such as `"4*H"`, if a model
@@ -97,6 +100,11 @@ listed in `inputs_as_nchw`. The names of the outputs follow from the result of t
 A change inside the function does not change these names. If a name is already taken, it
 gets a counter, as in `mean_1`.
 
+`input_names` and `output_names` hold one name per argument or returned value. If this is a
+pytree, each of its arrays adds its path. With `input_names=["params", "x"]`, the arrays of
+the first argument are called `params.encoder.kernel` and so on. `output_names` can also
+hold one name per array.
+
 ## Dtypes and precision
 
 The export keeps the dtypes of the JAX computation. A shape tuple always means
@@ -151,38 +159,34 @@ JAX configuration instead of overriding it:
 
 | `prng_mode` | Samples | Key |
 | --- | --- | --- |
-| `"onnx"` (default) | ONNX random operators | Ignored; each run can give new samples |
-| `"threefry"` | JAX's own generator | Same key, same random bits as in JAX |
+| `"threefry"` (default) | JAX's own generator | Same key, same random bits as in JAX |
+| `"onnx"` | ONNX random operators | Ignored; each run can give new samples |
 
-To supply a new key with each call, pass its two `uint32` words as an input and
-rebuild the key in the function:
+To draw other numbers with each call, make the key an input of the function. In the
+model, a key consists of its two `uint32` words:
 
 ```python
 import onnxruntime as ort
 
 
-def sample(words):
-    key = jax.random.wrap_key_data(words)
+def sample(key):
     return jax.random.normal(key, (4,), dtype=jnp.float32)
 
 
-sampler = to_onnx(
-    sample,
-    [jax.ShapeDtypeStruct((2,), jnp.uint32)],
-    input_names=["key"],
-    prng_mode="threefry",
-)
+key = jax.random.key(42)
+sampler = to_onnx(sample, [key], input_names=["key"])
 session = ort.InferenceSession(
     sampler.SerializeToString(), providers=["CPUExecutionProvider"]
 )
-words = np.asarray(jax.random.key_data(jax.random.key(42)))
+words = np.asarray(jax.random.key_data(key))
 (draw,) = session.run(None, {"key": words})
-np.testing.assert_allclose(draw, sample(words), rtol=1e-6, atol=1e-6)
+np.testing.assert_allclose(draw, sample(key), rtol=1e-6, atol=1e-6)
 ```
 
 The random bits match JAX exactly. Floating-point samples can differ by
 rounding. [Random numbers](known_limitations.md#random-numbers) lists the
-requirements of both modes.
+requirements of both modes. Before version 1.0, `"onnx"` was
+[the default](../about/migration.md#random-numbers).
 
 ## Normalization representation
 

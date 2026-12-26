@@ -2,7 +2,7 @@
 
 [ONNX Runtime Web](https://onnxruntime.ai/docs/tutorials/web/) runs ONNX models
 in the browser and in Node.js. This page exports a model for it, loads the model
-in JavaScript, and checks the results.
+in JavaScript, and compares the results with JAX.
 
 ## Export for the web
 
@@ -43,51 +43,79 @@ const session = await ort.InferenceSession.create("/models/web_mlp.onnx", {
 });
 
 const x = new ort.Tensor("float32", new Float32Array(2 * 8).fill(0.5), [2, 8]);
-const results = await session.run({ [session.inputNames[0]]: x });
-const output = results[session.outputNames[0]];
+const results = await session.run({ in_0: x });
+const output = results.out_0;
 ```
 
-The model accepts any batch size, but each tensor needs a concrete shape such as
-`[2, 8]`.
+`in_0` and `out_0` are the default names. Choose others with `input_names` and
+`output_names`. The model accepts any batch size, but each tensor needs a concrete
+shape such as `[2, 8]`.
 
-## Validate the export
+## Compare with JAX
 
-`allclose_onnxruntime_web` runs the file with ONNX Runtime Web and with ONNX
-Runtime in Python, and compares the outputs. It does not run JAX. Use
-[`allclose`](validation.md) for the comparison with JAX.
+`allclose` can run the file in Node.js or in a browser. This needs Node.js 20 or newer
+and two npm packages in the working directory. Without a browser, `onnxruntime-web` is
+enough:
 
-The function needs Node.js and scripts that are not part of the pip package. Run
-it in a [checkout of the repository](../about/contributing.md), after `npm ci`:
+```bash
+npm install onnxruntime-web playwright
+npx playwright install --with-deps chromium firefox webkit
+```
 
 ```python
 import numpy as np
 
-from jax2onnx import allclose_onnxruntime_web
+from jax2onnx import allclose
 
 x = np.arange(16, dtype=np.float32).reshape(2, 8) / 8
-matches, message = allclose_onnxruntime_web(
-    "web_mlp.onnx", [x], rtol=1e-5, atol=1e-5
+matches, message = allclose(
+    model,
+    "web_mlp.onnx",
+    [x],
+    rtol=1e-5,
+    atol=1e-5,
+    runtime="node",  # or "chromium", "firefox", "webkit"
+    optimize=True,  # as in the browser example above
 )
 assert matches, message
 ```
 
-To test in a real browser, run `npx playwright install chromium` and pass
-`runner="chrome"`.
+If you have only the file, use
+[`allclose_onnxruntime_web`](api.md#jax2onnx.user_interface.allclose_onnxruntime_web).
+It compares ONNX Runtime Web with ONNX Runtime in Python.
+
+Every release is compared with JAX in Node.js, Chromium, Firefox and WebKit, the
+engine of Safari. [Validation Results](../about/validation_results.md) lists the
+models, dtypes and differences.
+
+## Limits
+
+- **Only the WebAssembly backend is tested.** Models may run with WebGPU or WebNN, but
+  check the results yourself.
+- **The model must fit into memory.** WebAssembly can use at most 4 GB, including the
+  inputs and intermediate results.
+- **Several threads** need a page that is
+  [cross-origin isolated](https://developer.mozilla.org/en-US/docs/Web/API/Window/crossOriginIsolated).
+- **Some dtypes need a special JavaScript array.** `int64` values are a `BigInt64Array`.
+  `float16` values are a `Uint16Array` or, in recent browsers, a `Float16Array`.
+- **The kernels are those of the CPU.** The
+  [kernel gaps](../about/dependencies.md#onnx-runtime-kernel-gaps) of ONNX Runtime
+  apply here, too.
 
 ## Troubleshooting
 
 | Problem | Solution |
 | --- | --- |
 | The browser cannot find a `.wasm` file | Set `ort.env.wasm.wasmPaths` to the folder that serves the files of `onnxruntime-web`. |
-| The shape or type of an input is wrong | Pass a tensor with the rank and dtype that the model declares. |
-| `Node.js command not found` | Install Node.js. |
-| `onnxruntime-web is not installed` | Run `npm ci` in the root of the repository. |
-| Chromium does not start | Run `npx playwright install chromium`. To use an installed Google Chrome, set `JAX2ONNX_ONNXRUNTIME_WEB_BROWSER=chrome`. |
+| `Got invalid dimensions` | Pass a tensor with the shape that the model declares. Only a named dimension such as `"B"` accepts any size. |
+| `Cannot find package 'onnxruntime-web'` | Run `npm install onnxruntime-web` in the working directory. |
+| `Executable doesn't exist` | Playwright has no browser yet. Run `npx playwright install --with-deps chromium`. |
 
 ## Checks for contributors
 
 A pull request runs a small Node.js check in CI. A nightly workflow runs all
-generated tests in Node.js and Chromium. To run them locally:
+generated tests in Node.js and Chromium. To run them locally, install the packages
+with `npm ci` first:
 
 | Check | Command |
 | --- | --- |
@@ -102,5 +130,4 @@ To add the comparison to selected generated tests, set a variable for pytest:
 JAX2ONNX_VALIDATE_ONNXRUNTIME_WEB=1 poetry run pytest -q tests/primitives/test_nn.py
 ```
 
-`JAX2ONNX_ONNXRUNTIME_WEB_RUNNER=chrome` switches these tests from Node.js to
-Chromium.
+`JAX2ONNX_ONNXRUNTIME_WEB_RUNNER` selects `node`, `chromium`, `firefox` or `webkit`.

@@ -14,7 +14,7 @@ class MLPBlock(nnx.Module):
     def __init__(self, dim: int, *, rngs: nnx.Rngs) -> None:
         self.linear1 = nnx.Linear(dim, dim, rngs=rngs)
         self.linear2 = nnx.Linear(dim, dim, rngs=rngs)
-        self.batchnorm = nnx.BatchNorm(dim, rngs=rngs)
+        self.batchnorm = nnx.BatchNorm(dim, use_running_average=True, rngs=rngs)
 
     def __call__(self, x: jax.Array) -> jax.Array:
         return nnx.gelu(self.linear2(self.batchnorm(nnx.gelu(self.linear1(x)))))

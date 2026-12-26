@@ -2,10 +2,11 @@
 
 """Gather operations, which read windows of an array.
 
-ONNX has two operators for them. ``Gather`` reads positions of one axis, and
-``GatherND`` reads positions of the first axes, optionally behind shared batch
-axes. A gather operation of JAX with another layout, or with windows that may lie
-outside of the array, is traced as calculations around one of these forms.
+ONNX has three operators for them. ``Gather`` reads positions of one axis, and
+``GatherElements`` reads one position of an axis for every result. ``GatherND``
+reads positions of the first axes, optionally behind shared batch axes. A gather
+operation of JAX with another layout, or with windows that may lie outside of the
+array, is traced as calculations around one of these forms.
 """
 
 from __future__ import annotations
@@ -19,18 +20,31 @@ import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
 
-from jax2onnx._compat.jax import JaxprEqn
+from jax2onnx._compat.jax import JaxprEqn, fresh_var_like
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._complex_utils import ensure_packed_real_pair
 from jax2onnx.plugins._ir_shapes import _stamp_type_and_shape
 from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
-from jax2onnx.plugins.jax.lax._index_utils import _cast_to_i64, _const_i64
-from jax2onnx.plugins.jax.lax._positions import (
-    have_valid_positions,
-    nearest_positions,
-    with_valid_positions,
+from jax2onnx.plugins.jax.lax._index_utils import (
+    _builder_op,
+    _cast_to_i64,
+    _const_i64,
 )
-from jax2onnx.plugins.jax.lax._slice_bounds import is_at_most
+from jax2onnx.plugins.jax.lax._positions import (
+    common_starts,
+    have_valid_positions,
+    marked_positions,
+    nearest_positions,
+    with_nearest_windows,
+    with_valid_positions,
+    without_axes,
+)
+from jax2onnx.plugins.jax.lax._slice_bounds import (
+    cut_at_window,
+    emit_slice,
+    end_of_steps,
+    is_at_most,
+)
 
 _Mode = lax.GatherScatterMode
 
@@ -113,32 +127,83 @@ def _shared_axes(eqn: JaxprEqn) -> int | None:
     return shared if has_layout else None
 
 
+def _element_axis(eqn: JaxprEqn) -> int | None:
+    """The axis that ``GatherElements`` reads, if ``eqn`` has its layout."""
+    numbers, operand = eqn.params["dimension_numbers"], eqn.invars[0].aval
+    if len(numbers.start_index_map) != 1 or numbers.offset_dims:
+        return None
+    (axis,) = numbers.start_index_map
+    others = tuple(index for index in range(operand.ndim) if index != axis)
+    has_layout = (
+        eqn.invars[1].aval.ndim == operand.ndim + 1
+        and tuple(numbers.collapsed_slice_dims) == (axis,)
+        and tuple(numbers.operand_batching_dims) == others
+        and tuple(numbers.start_indices_batching_dims) == others
+        # The two parts of a complex number are on an axis of their own.
+        and not jnp.issubdtype(operand.dtype, jnp.complexfloating)
+    )
+    return axis if has_layout else None
+
+
+def _counted_from_an_end(
+    ctx: LoweringContextProtocol, eqn: JaxprEqn, axis: int
+) -> np.ndarray[Any, Any] | None:
+    """The positions on ``axis`` as constants, if they only depend on its size.
+
+    ``Gather`` counts negative positions from the end, as in ``x[:, [0, -1]]``.
+    """
+    entries, size = ctx.known_integers(eqn.invars[1]), eqn.invars[0].aval.shape[axis]
+    positions = []
+    for entry in entries or ():
+        if not (is_at_most(0, entry) and is_at_most(entry, size - 1)):
+            return None
+        positions.append(entry if isinstance(entry, int) else entry - size)
+    if not positions or not all(isinstance(entry, int) for entry in positions):
+        return None
+    constants: np.ndarray[Any, Any] = np.asarray(positions)
+    return constants
+
+
 def _emit(
-    ctx: LoweringContextProtocol, eqn: JaxprEqn, *, axis: int | None, shared: int
+    ctx: LoweringContextProtocol,
+    eqn: JaxprEqn,
+    op_type: str,
+    *,
+    axis: int | None = None,
+    shared: int = 0,
+    are_valid: bool,
 ) -> None:
-    """Emit ``Gather`` along ``axis``, or else ``GatherND``."""
+    """Emit ``Gather`` or ``GatherElements`` along ``axis``, or else ``GatherND``.
+
+    Positions that are not known to be valid are moved into the array.
+    """
     operand, indices = eqn.invars
+    axes = eqn.params["dimension_numbers"].start_index_map
+    sizes = [operand.aval.shape[read] for read in axes]
     known = ctx.try_evaluate_const(indices)
+    if known is None and op_type == "Gather" and axis is not None:
+        known = _counted_from_an_end(ctx, eqn, axis)
+        are_valid = are_valid or known is not None
     shape = tuple(indices.aval.shape)
     if axis is not None:
         shape = shape[:-1]
     if known is not None:
-        known = np.asarray(known).astype(np.int64)
-        positions = _const_i64(ctx, known.reshape(shape), "indices")
+        known = np.asarray(known).astype(np.int64).reshape(shape)
+        types = (np.int64,) if axis is None else (np.int32, np.int64)
+        captured = ctx.captured_indices(known, types)
+        positions = captured or _const_i64(ctx, known, "indices")
     else:
         positions = ctx.require_value_for_var(indices)
-        if not have_valid_positions():
-            axes = eqn.params["dimension_numbers"].start_index_map
-            sizes = [operand.aval.shape[axis] for axis in axes]
-            positions = nearest_positions(ctx, positions, sizes)
-        if axis is None or indices.aval.dtype != np.int32:
-            positions = _cast_to_i64(ctx, positions, "gather_positions")
-        if axis is not None:
-            column = ir.Value(name=ctx.fresh_name("gather_index"), type=positions.type)
-            _stamp_type_and_shape(column, shape)
-            last = _const_i64(ctx, [indices.aval.ndim - 1], "gather_index_axis")
-            ctx.builder.op("Squeeze", [positions, last], output=column)
-            positions = column
+    if not are_valid:
+        positions = nearest_positions(ctx, positions, sizes)
+    if known is None and (axis is None or indices.aval.dtype != np.int32):
+        positions = _cast_to_i64(ctx, positions, "gather_positions")
+    if known is None and axis is not None:
+        column = ir.Value(name=ctx.fresh_name("gather_index"), type=positions.type)
+        _stamp_type_and_shape(column, shape)
+        last = _const_i64(ctx, [indices.aval.ndim - 1], "gather_index_axis")
+        ctx.builder.op("Squeeze", [positions, last], output=column)
+        positions = column
 
     data = ctx.require_value_for_var(operand)
     result_shape = tuple(eqn.outvars[0].aval.shape)
@@ -148,13 +213,202 @@ def _emit(
         result_shape = (*result_shape, 2)
     result = ir.Value(name=ctx.fresh_name("gather_out"), type=data.type)
     _stamp_type_and_shape(result, result_shape)
-    if axis is not None:
-        ctx.builder.op("Gather", [data, positions], {"axis": axis}, output=result)
+    attributes = {"batch_dims": shared} if axis is None else {"axis": axis}
+    ctx.builder.op(op_type, [data, positions], attributes, output=result)
+    ctx.bind_value_for_var(eqn.outvars[0], result)
+
+
+def _emit_in_known_layout(
+    ctx: LoweringContextProtocol, eqn: JaxprEqn, *, are_valid: bool
+) -> bool:
+    """Emit one operator if ``eqn`` has the layout of one."""
+    if (axis := _read_axis(eqn)) is not None:
+        _emit(ctx, eqn, "Gather", axis=axis, are_valid=are_valid)
+    elif (axis := _element_axis(eqn)) is not None:
+        _emit(ctx, eqn, "GatherElements", axis=axis, are_valid=are_valid)
+    elif (shared := _shared_axes(eqn)) is not None:
+        _emit(ctx, eqn, "GatherND", shared=shared, are_valid=are_valid)
     else:
-        ctx.builder.op(
-            "GatherND", [data, positions], {"batch_dims": shared}, output=result
+        return False
+    return True
+
+
+def _emit_slice_with_steps(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> bool:
+    """Emit ``Slice`` if the positions grow evenly, as those of ``x[1::2, 3:]`` do."""
+    operand, indices = eqn.invars
+    numbers, sizes = eqn.params["dimension_numbers"], eqn.params["slice_sizes"]
+    entries, read = ctx.known_steps(indices), tuple(numbers.start_index_map)
+    if entries is None or len(entries) != len(read):
+        return False
+    if jnp.issubdtype(operand.aval.dtype, jnp.complexfloating):
+        return False
+    steps, batch = dict(zip(read, entries, strict=True)), indices.aval.shape[:-1]
+    shape, result_shape = operand.aval.shape, eqn.outvars[0].aval.shape
+    everywhere = range(len(shape))
+    moving = [axis for axis in everywhere if axis in steps and steps[axis].step]
+    # The axes of the operand in the result. Each one has to stay in its place.
+    axes = [
+        axis
+        for axis in everywhere
+        if axis in moving or axis not in numbers.collapsed_slice_dims
+    ]
+    kept = [axis for axis in axes if axis not in moving]
+    if not (
+        [steps[axis].axis for axis in moving] == list(range(len(batch)))
+        and all(axis in numbers.collapsed_slice_dims for axis in moving)
+        and tuple(numbers.offset_dims) == tuple(axes.index(axis) for axis in kept)
+        and _is_full(eqn, [axis for axis in everywhere if axis not in steps])
+    ):
+        return False
+    starts, ends, strides = [0] * len(shape), list(shape), [1] * len(shape)
+    for axis, (place, first, step) in steps.items():
+        if step < 0:
+            return False
+        starts[axis], strides[axis] = first, step or 1
+        last = first + step * (batch[place] - 1) if step else first
+        if not (is_at_most(0, first) and is_at_most(last, shape[axis] - sizes[axis])):
+            return False
+        ends[axis] = (
+            end_of_steps(first, step, batch[place], shape[axis])
+            if step
+            else first + sizes[axis]
+        )
+    sliced = [
+        result_shape[axes.index(axis)] if axis in axes else 1 for axis in everywhere
+    ]
+    result = emit_slice(
+        ctx,
+        ctx.require_value_for_var(operand),
+        shape,
+        starts,
+        ends,
+        strides,
+        result_shape=sliced,
+    )
+    removed = [axis for axis in everywhere if axis not in axes]
+    if removed:
+        result = _builder_op(
+            ctx,
+            "Squeeze",
+            [result, _const_i64(ctx, removed, "read_axes")],
+            name_hint="gather_out",
+            dtype=result.dtype,
+            shape=result_shape,
         )
     ctx.bind_value_for_var(eqn.outvars[0], result)
+    return True
+
+
+def _lower_with_cut_operand(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> bool:
+    """Lower ``eqn`` as a read from the part of the operand that all windows share.
+
+    ``x[rows, 1:]`` reads rows of ``x[:, 1:]``.
+    """
+    operand, indices = eqn.invars
+    numbers, sizes = eqn.params["dimension_numbers"], eqn.params["slice_sizes"]
+    shape = operand.aval.shape
+    if jnp.issubdtype(operand.aval.dtype, jnp.complexfloating):
+        return False
+    # Windows that may lie outside first need a part with the nearest one at an end.
+    parts: list[tuple[Any, Any]] = [(0, size) for size in shape]
+    starts: dict[int, Any] = {}
+    for axis, start in common_starts(ctx, eqn).items():
+        cut = None
+        if not (is_at_most(0, start) and is_at_most(start, shape[axis] - sizes[axis])):
+            cut = cut_at_window(start, sizes[axis], shape[axis])
+            if cut is None:
+                continue
+            parts[axis] = cut[:2]
+        starts[axis] = start if cut is None else cut[2]
+    if all(sizes[axis] == shape[axis] for axis in starts):
+        return False
+    is_repeated = len(starts) == len(numbers.start_index_map)
+    reads_others = eqn if is_repeated else without_axes(ctx, eqn, starts)
+    if reads_others is None:
+        return False
+    windows = [
+        (
+            (starts[axis], starts[axis] + sizes[axis])
+            if axis in starts
+            else (0, end - first)
+        )
+        for axis, (first, end) in enumerate(parts)
+    ]
+    value = ctx.require_value_for_var(operand)
+    for bounds in (parts, windows):
+        firsts, ends = [first for first, _ in bounds], [end for _, end in bounds]
+        lengths = tuple(end - first for first, end in bounds)
+        value = emit_slice(ctx, value, shape, firsts, ends, result_shape=lengths)
+        shape = lengths
+    part = fresh_var_like(operand, shape=shape)
+    ctx.bind_value_for_var(part, value)
+    reads_part = reads_others.replace(invars=[part, reads_others.invars[1]])
+    if not is_repeated:
+        lower_gather(ctx, reads_part)
+        return True
+
+    def repeat(part: jax.Array, indices: jax.Array) -> jax.Array:
+        # Each window is the whole part, wherever it starts.
+        return _read_windows(
+            part,
+            indices,
+            one_start=None,
+            numbers=numbers,
+            sizes=sizes,
+            mode=_Mode.PROMISE_IN_BOUNDS,
+            fill_value=None,
+        )
+
+    with with_valid_positions():
+        lower_decomposition(ctx, reads_part, repeat)
+    return True
+
+
+def _reads_single_positions(eqn: JaxprEqn) -> bool:
+    """Whether ``eqn`` reads one position of one axis for each index."""
+    numbers, sizes = eqn.params["dimension_numbers"], eqn.params["slice_sizes"]
+    read = tuple(numbers.start_index_map)
+    return (
+        len(read) == 1
+        and read == tuple(numbers.collapsed_slice_dims)
+        and sizes[read[0]] == 1
+        and eqn.invars[1].aval.dtype in (np.int32, np.int64)
+    )
+
+
+def _read_and_fill(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
+    """Lower a read of single positions that fills the results of missing ones."""
+    operand, indices = eqn.invars
+    numbers = eqn.params["dimension_numbers"]
+    (axis,) = numbers.start_index_map
+    nearest, exists = marked_positions(
+        ctx, ctx.require_value_for_var(indices), operand.aval.shape[axis]
+    )
+    found = fresh_var_like(indices)
+    ctx.bind_value_for_var(found, nearest)
+    params = {**eqn.params, "mode": _Mode.PROMISE_IN_BOUNDS}
+    if exists is None:
+        with with_valid_positions():
+            lower_gather(ctx, eqn.replace(invars=[operand, found], params=params))
+        return
+    marks = fresh_var_like(indices, dtype=np.dtype(np.bool_))
+    ctx.bind_value_for_var(marks, exists)
+
+    def read(operand: jax.Array, indices: jax.Array, marks: jax.Array) -> jax.Array:
+        result = lax.gather(
+            operand,
+            indices,
+            numbers,
+            eqn.params["slice_sizes"],
+            mode=_Mode.PROMISE_IN_BOUNDS,
+        )
+        marks = lax.squeeze(marks, (marks.ndim - 1,))
+        marks = lax.expand_dims(marks, numbers.offset_dims)
+        fill_value = jnp.asarray(eqn.params["fill_value"], result.dtype)
+        return jnp.where(marks, result, fill_value)
+
+    with with_valid_positions():
+        lower_decomposition(ctx, eqn.replace(invars=[operand, found, marks]), read)
 
 
 def _starts_inside(
@@ -343,6 +597,38 @@ def _read_windows(
     return jnp.where(inside, result, jnp.asarray(fill_value, result.dtype))
 
 
+def _lower_nearest_window(
+    ctx: LoweringContextProtocol, eqn: JaxprEqn, starts: Sequence[Any]
+) -> bool:
+    """Lower a read of the window nearest to ``starts``, if constants describe it."""
+    numbers, sizes = eqn.params["dimension_numbers"], eqn.params["slice_sizes"]
+    axes = numbers.start_index_map
+    shape = eqn.invars[0].aval.shape
+    cuts = [
+        cut_at_window(start, sizes[axis], shape[axis])
+        for axis, start in zip(axes, starts, strict=True)
+    ]
+    known = [cut for cut in cuts if cut is not None]
+    if len(known) != len(cuts):
+        return False
+
+    def read(operand: jax.Array, indices: jax.Array) -> jax.Array:
+        for axis, (first, end, _) in zip(axes, known, strict=True):
+            operand = lax.slice_in_dim(operand, first, end, axis=axis)
+        inside = sizes_as_array([start for _, _, start in known], np.int32)
+        return lax.gather(
+            operand,
+            inside.reshape(indices.shape),
+            numbers,
+            sizes,
+            mode=_Mode.PROMISE_IN_BOUNDS,
+        )
+
+    with with_valid_positions():
+        lower_decomposition(ctx, eqn, read)
+    return True
+
+
 def lower_gather(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
     """Lower ``eqn``, which reads windows of an array."""
     mode = eqn.params["mode"]
@@ -369,7 +655,7 @@ def lower_gather(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
     elif mode == _Mode.PROMISE_IN_BOUNDS and not have_valid_positions():
         # JAX uses this mode for ``x[i]``, and XLA reads the nearest element.
         mode = _Mode.CLIP
-    if known is None and all(size == 1 for size in indices.aval.shape[:-1]):
+    if all(size == 1 for size in indices.aval.shape[:-1]):
         one_start = ctx.known_integers(indices)
         if one_start is not None and mode != _Mode.PROMISE_IN_BOUNDS:
             if all(
@@ -377,18 +663,38 @@ def lower_gather(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
                 for start, limit in zip(one_start, limits, strict=True)
             ):
                 mode = _Mode.PROMISE_IN_BOUNDS
+            elif mode == _Mode.CLIP and _lower_nearest_window(ctx, eqn, one_start):
+                return
             else:
                 one_start = None
+        if known is not None:
+            one_start = None
+    if mode == _Mode.FILL_OR_DROP and known is None and one_start is None:
+        if _reads_single_positions(eqn):
+            _read_and_fill(ctx, eqn)
+            return
     has_valid_positions = mode == _Mode.PROMISE_IN_BOUNDS
+    # With known sizes, constant positions are moved during the conversion.
     can_be_moved = (
         mode == _Mode.CLIP
-        and known is None
+        and (known is None or not all(isinstance(limit, int) for limit in limits))
         and indices.aval.dtype in (np.int32, np.int64)
     )
+    # One axis with constant positions stays a ``Gather``.
+    if one_start is None and (known is None or len(limits) > 1):
+        if _emit_slice_with_steps(ctx, eqn):
+            return
+        if mode != _Mode.FILL_OR_DROP and _lower_with_cut_operand(ctx, eqn):
+            return
     if one_start is None and (has_valid_positions or can_be_moved):
-        axis, shared = _read_axis(eqn), _shared_axes(eqn)
-        if axis is not None or shared is not None:
-            _emit(ctx, eqn, axis=axis, shared=shared or 0)
+        if _emit_in_known_layout(ctx, eqn, are_valid=has_valid_positions):
+            return
+    if one_start is None and known is None and can_be_moved:
+        sizes = eqn.params["slice_sizes"]
+        moved = with_nearest_windows(ctx, eqn, "start_index_map", sizes)
+        if moved is not None:
+            with with_valid_positions():
+                lower_gather(ctx, moved)
             return
 
     def read(operand: jax.Array, indices: jax.Array) -> jax.Array:

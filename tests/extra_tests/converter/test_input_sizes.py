@@ -39,3 +39,9 @@ def test_valid_sizes(size: Any) -> None:
     model = to_onnx(lambda x: x * 2, [(size, 3)])
     found = model.graph.input[0].type.tensor_type.shape.dim[0]
     assert (found.dim_param or found.dim_value) == size
+
+
+@pytest.mark.parametrize("size", [None, -1])
+def test_an_unknown_size_in_a_pytree_needs_a_name(size):
+    with pytest.raises((TypeError, ValueError), match=f"cannot have the size {size}"):
+        to_onnx(lambda batch: batch["image"] * 2, [{"image": (size, 3)}])

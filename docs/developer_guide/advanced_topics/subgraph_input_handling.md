@@ -66,15 +66,30 @@ are `cond.py` and `fori_loop.py` in the same folder.
 
 ## Functions
 
-`FunctionPlugin` in `plugins/plugin_system.py` handles each call of a decorated
-function:
+A decorated function is converted in two steps.
 
-1. It looks for an existing definition. The [user guide](../../user_guide/onnx_functions.md#when-calls-share-a-definition)
+**During tracing**, every call records a JAXPR of its own (`record_call` in
+`plugins/_function_calls.py`). The body therefore uses the weights, attributes and
+global variables that the function sees in JAX at the moment of the call. The JAXPR of
+the program contains one equation for the call:
+
+| Part | Content |
+| --- | --- |
+| Operands | The arrays among the arguments, also those in lists and dictionaries. Every other argument keeps its Python value, for example a number, a string or a module. A NumPy array counts as an array only if it is passed by position. |
+| Further operands | Arrays that the body takes from outside and that the program calculates or declares as [state](../../user_guide/state_inputs.md). Known arrays become constants of the function. |
+| Results | All arrays in the result. If the body changes a Flax module of the program, such as the statistics of `nnx.BatchNorm`, its new state follows, unless nothing reads it. |
+
+Under `jax.vmap`, the body for the whole batch is recorded as a call. A derivative is
+calculated from the recorded operations, so it contains no function.
+
+**During lowering**, `FunctionPlugin.lower` in `plugins/plugin_system.py`
+
+1. looks for an existing definition. The
+   [user guide](../../user_guide/onnx_functions.md#when-calls-share-a-definition)
    lists what must be equal.
-2. If there is none, it traces the function again and converts the result in a new
-   context (`FunctionScope`). The patches of all plugins are active during this
-   step, too.
-3. It adds a node that calls the definition.
+2. otherwise lowers the recorded JAXPR in a new context (`FunctionScope`) and attaches
+   the function to the model,
+3. adds a node that calls the definition.
 
 All arrays of a call are inputs of the function, even if the body does not use
 them. Random keys are passed as `uint32` data, because ONNX has no dtype for them.
@@ -88,7 +103,8 @@ JAXPR of a body does not contain it. It is added where a nested function needs i
 - A branch of `If` reads it from the enclosing graph.
 - A `Loop` body gets it as an additional input after all others and returns it
   unchanged (`LoopCallParameters`).
-- A function gets it as an additional input.
+- A function gets it as an additional input. Its body is recorded again with the
+  flag as an operand (`record_with_flags`).
 
 This applies to functions that the model calls directly or in a loop or branch.
 If a decorated function calls another one, a Python value such as `True` stays a

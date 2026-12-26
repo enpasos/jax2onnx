@@ -92,7 +92,7 @@ loading it fails with `NOT_IMPLEMENTED`.
 | Gap | ONNX Runtime | Affected | What to do |
 | --- | --- | --- | --- |
 | No `bfloat16` arithmetic, for example `Add`, `Mul`, `MatMul`, `Conv` or `Softmax` | Missing in 1.32.0 | Most `bfloat16` models | Use `float32` |
-| No kernels for the random operators of opset 22: `RandomUniform`, `RandomUniformLike`, `RandomNormal`, `RandomNormalLike`, `Bernoulli` and `Multinomial` | Missing in 1.31.1 and 1.32.0 | `jax.random` with the default `prng_mode` | Use `opset=21` or [`prng_mode="threefry"`](../user_guide/known_limitations.md#random-numbers) |
+| No kernels for the random operators of opset 22: `RandomUniform`, `RandomUniformLike`, `RandomNormal`, `RandomNormalLike`, `Bernoulli` and `Multinomial` | Missing in 1.31.1 and 1.32.0 | `lax.rng_uniform`, and `jax.random` with `prng_mode="onnx"` | Use `opset=21`, or the default [`prng_mode="threefry"`](../user_guide/known_limitations.md#random-numbers) |
 | No `uint64` kernel for `TopK`, `ReduceMax`, `ReduceMin`, `ArgMax` and `ArgMin` | Missing in 1.24.1 and 1.32.0 | `jnp.sort`, `max`, `min`, `argmax` and `argmin` of `uint64` | Use `int64` |
 | `TopK` ends the process if a batch axis has the size 0 | Fails in 1.24.1 to 1.30.0, works from 1.31.0 | `jnp.sort`, `lax.top_k`, `jnp.linalg.svd` and `eigh` of an empty batch | Use a newer version |
 | `Einsum` with an empty array ends the process, and `MatMul` can report an error | Fails in 1.24.1, works in 1.32.0 | Matrix products with a variable size that is 0 at run time | Use a newer version |
@@ -175,7 +175,7 @@ tables again when the minimum or the tested version changes.
 | An `Expand` with a constant shape that turns a size of 1 into 0 is removed | 1.24.1, 1.32.0 | `jnp.broadcast_to`, `repeat` and `pad` with an empty result | `converter/known_shapes.py` leaves the shape calculated |
 | Random operators without a seed return the same numbers at the same position of two loops or branches | 1.24.1, 1.32.0 | `prng_mode="onnx"` | `converter/random_seeds.py` sets different seeds |
 | Neighboring random operators without a seed return almost the same first number | 1.24.1, 1.32.0 | `prng_mode="onnx"` | `plugins/jax/random/_onnx_random.py` draws more numbers and leaves out or mixes the first ones |
-| The optimizer removes `Dropout` nodes, also in training mode. If the array is an input of the model and the flag is calculated, the model does not load. | Fails in 1.25.1 to 1.32.0, works in 1.24.1 | Dropout layers that are active, or with a flag that is an input of the model | `plugins/_dropout.py` reads the mask of the node, as `Where(mask, output, 0)`. The node then stays. |
+| The optimizer removes `Dropout` nodes, also in training mode. If the array is an input of the model and the flag is calculated, the model does not load. | Fails in 1.25.1 to 1.32.0, works in 1.24.1 | Dropout layers with `prng_mode="onnx"`, or with a flag that is an input of the model | `plugins/_dropout.py` reads the mask of the node, as `Where(mask, output, 0)`. The node then stays. |
 | `Bernoulli` returns 1 with the probability of 0 | 1.24.1, 1.32.0 | `jax.random.bernoulli` with `prng_mode="onnx"` | Compares a uniform number with the probability |
 | `ScatterND` with a reduction, and `ScatterElements` with `add` or `mul`, fail in `float16` | 1.24.1, 1.32.0 | `x.at[i].add(...)` in `float16` | Computes in `float32` and rounds once |
 

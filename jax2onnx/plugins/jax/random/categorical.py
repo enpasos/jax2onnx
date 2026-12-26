@@ -118,6 +118,7 @@ def _draw_largest(
     testcases=[
         {
             "testcase": "random_categorical_logits_batch",
+            "prng_mode": "onnx",
             "callable": lambda logits: jax.random.categorical(
                 jax.random.PRNGKey(0), logits
             ),
@@ -140,6 +141,7 @@ def _draw_largest(
         },
         {
             "testcase": "random_categorical_logits_batch_opset23",
+            "prng_mode": "onnx",
             "callable": lambda logits: jax.random.categorical(
                 jax.random.PRNGKey(0), logits
             ),
@@ -161,6 +163,7 @@ def _draw_largest(
         },
         {
             "testcase": "random_categorical_logits_rank3",
+            "prng_mode": "onnx",
             "callable": lambda logits: jax.random.categorical(
                 jax.random.PRNGKey(0), logits
             ),
@@ -195,6 +198,7 @@ def _draw_largest(
         },
         {
             "testcase": "random_categorical_logits_rank3_opset23",
+            "prng_mode": "onnx",
             "callable": lambda logits: jax.random.categorical(
                 jax.random.PRNGKey(0), logits
             ),
@@ -232,6 +236,7 @@ def _draw_largest(
         },
         {
             "testcase": "random_categorical_logits_symbolic_batch",
+            "prng_mode": "onnx",
             "callable": lambda logits: jax.random.categorical(
                 jax.random.PRNGKey(0), logits
             ),
@@ -252,6 +257,7 @@ def _draw_largest(
         },
         {
             "testcase": "random_categorical_logits_symbolic_batch_opset23",
+            "prng_mode": "onnx",
             "callable": lambda logits: jax.random.categorical(
                 jax.random.PRNGKey(0), logits
             ),

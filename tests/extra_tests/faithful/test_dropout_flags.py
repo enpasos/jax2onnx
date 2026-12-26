@@ -39,7 +39,8 @@ def _nnx(x: jax.Array, inference: Any) -> jax.Array:
 
 
 def _nnx_shared_mask(x: jax.Array, inference: Any) -> jax.Array:
-    return nnx.Dropout(0.5, broadcast_dims=(-1,))(x, deterministic=inference)
+    dropout = nnx.Dropout(0.5, broadcast_dims=(-1,), rngs=nnx.Rngs(0))
+    return dropout(x, deterministic=inference)
 
 
 def _linen(x: jax.Array, inference: Any) -> jax.Array:
@@ -119,7 +120,7 @@ def test_flag_of_an_onnx_function() -> None:
     assert [function.name for function in model.functions] == ["_function"]
     np.testing.assert_array_equal(_run(model, _X, False), _X)
     assert 0 < np.count_nonzero(_run(model, _X, True) == 0) < _X.size
-    fixed = to_onnx(lambda x: _function(x, False), [_X])
+    fixed = to_onnx(lambda x: _function(x, False), [_X], prng_mode="onnx")
     assert 0 < np.count_nonzero(_run(fixed, _X) == 0) < _X.size
 
 
@@ -130,7 +131,9 @@ def test_only_the_declared_flag_becomes_an_input() -> None:
             [nnx.Dropout(0.5)(x, deterministic=deterministic), always_active]
         )
 
-    model = to_onnx(function, [_X], input_params={"deterministic": True})
+    model = to_onnx(
+        function, [_X], input_params={"deterministic": True}, prng_mode="onnx"
+    )
     plain, active = _run(model, _X, True)
     np.testing.assert_array_equal(plain, _X)
     assert np.any(active == 0)
@@ -140,14 +143,16 @@ def test_only_the_declared_flag_becomes_an_input() -> None:
 
 @pytest.mark.parametrize("dropout", [_equinox, _nnx, _nnx_shared_mask, _linen])
 def test_always_active_dropout_of_the_runtime(dropout: Dropout) -> None:
-    model = to_onnx(lambda x: jnp.abs(dropout(jnp.abs(x), False)), [_X])
+    model = to_onnx(
+        lambda x: jnp.abs(dropout(jnp.abs(x), False)), [_X], prng_mode="onnx"
+    )
     dropped = _run(model, _X)
     assert 0 < np.count_nonzero(dropped == 0) < _X.size
     assert not np.array_equal(dropped, _run(model, _X))
 
 
 def test_axes_that_share_a_mask() -> None:
-    model = to_onnx(lambda x: _nnx_shared_mask(x, False), [("B", 4)])
+    model = to_onnx(lambda x: _nnx_shared_mask(x, False), [("B", 4)], prng_mode="onnx")
     dropped = _run(model, _X) == 0
     np.testing.assert_array_equal(dropped, np.repeat(dropped[:, :1], 4, axis=1))
 
@@ -171,5 +176,5 @@ def test_dropout_in_a_compile_time_calculation_follows_the_key() -> None:
             constant = mask()
         return x * constant
 
-    model = to_onnx(function, [_X])
+    model = to_onnx(function, [_X], prng_mode="onnx")
     np.testing.assert_array_equal(_run(model, _X), _X * np.asarray(mask()))

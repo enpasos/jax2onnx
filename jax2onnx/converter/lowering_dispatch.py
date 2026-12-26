@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
-import inspect
-from contextlib import contextmanager
 from collections.abc import Mapping
+from contextlib import contextmanager
+from functools import cache
+import importlib.util
+import inspect
+import os
 from typing import Final, Iterator, TypeVar
 
-from jax2onnx._compat.jax import Jaxpr, JaxprEqn, Literal, ShapedArray, Var
+from jax2onnx._compat.jax import (
+    Jaxpr,
+    JaxprEqn,
+    Literal,
+    ShapedArray,
+    Var,
+)
 
 from jax2onnx.utils.debug import RecordedPrimitiveCallLog, save_primitive_calls_log
 
+from .faithfulness import python_callback_error
 from .output_binding import (
     assert_eqn_inputs_bound,
     assert_eqn_outputs_bound,
@@ -31,14 +41,7 @@ from .lowering_registry import (
 
 _PluginT = TypeVar("_PluginT")
 
-_PYTHON_CODE: Final[str] = (
-    " It calls Python code, which an ONNX model cannot contain. To leave out the checks "
-    "of eqx.error_if, set the environment variable EQX_ON_ERROR=off before you import "
-    "Equinox."
-)
 _REASONS: Final[Mapping[str, str]] = {
-    "pure_callback": _PYTHON_CODE,
-    "io_callback": _PYTHON_CODE,
     "call_exported": (
         " jax.export keeps only a compiled program. Pass the original function."
     ),
@@ -57,6 +60,9 @@ def get_registered_lowering_plugin(
     if plugin is not None:
         return plugin
 
+    callback_error = python_callback_error(primitive_name)
+    if callback_error is not None:
+        raise callback_error
     detail_text = f" {detail}" if detail else ""
     raise NotImplementedError(
         f"[{source}] No plugins registered for primitive "
@@ -189,6 +195,40 @@ def primitive_recording_scope(ctx: ConverterContext) -> Iterator[None]:
             )
 
 
+_LIBRARIES: Final[tuple[str, ...]] = ("jax", "jaxlib", "flax", "equinox", "jax2onnx")
+_SOURCE_NOTE: Final[str] = "The error belongs to the JAX operation"
+
+
+@cache
+def _library_directories() -> tuple[str, ...]:
+    specs = [importlib.util.find_spec(name) for name in _LIBRARIES]
+    return tuple(
+        os.path.join(directory, "")
+        for spec in specs
+        if spec is not None
+        for directory in spec.submodule_search_locations or ()
+    )
+
+
+def _is_library_file(path: str) -> bool:
+    is_example = f"plugins{os.sep}examples{os.sep}" in path
+    return path.startswith(_library_directories()) and not is_example
+
+
+def _note_source(error: Exception, eqn: JaxprEqn) -> None:
+    """Name the line of the user's code that produced the failing equation."""
+    if any(_SOURCE_NOTE in note for note in getattr(error, "__notes__", ())):
+        return  # An equation inside this one is more precise.
+    frames = getattr(eqn.source_info.traceback, "frames", None) or ()
+    for frame in frames:
+        if not _is_library_file(frame.file_name):
+            error.add_note(
+                f"{_SOURCE_NOTE} '{eqn.primitive.name}' traced at "
+                f"{frame.file_name}:{frame.line_num} in {frame.function_name}."
+            )
+            return
+
+
 def _eqn_jax_traceback(eqn: JaxprEqn) -> str | None:
     traceback = eqn.source_info.traceback
     return str(traceback) if traceback is not None else None
@@ -287,6 +327,7 @@ def _lower_registered_equation(
 
     with (
         current_eqn_scope(ctx, eqn),
+        ctx.equation_name_scope(eqn),
         staged_lowering_metadata(
             ctx.builder,
             eqn=eqn,
@@ -377,16 +418,20 @@ def lower_jaxpr_with_plugins(
 ) -> None:
     """Lower equations through prepared ``(ctx, eqn) -> None`` plugins."""
     lowerings = prepared_lowerings(registry, converter)
-    with primitive_recording_scope(ctx), ctx._const_folder.producer_scope(jaxpr):
+    with primitive_recording_scope(ctx):
         for eqn_index, eqn in enumerate(_needed_equations(jaxpr)):
             primitive_name = eqn.primitive.name
-            plugin = _lowering_of(
-                eqn, lowerings, source=source, detail=missing_plugin_detail
-            )
-            _lower_registered_equation(
-                plugin,
-                ctx=ctx,
-                eqn=eqn,
-                primitive_name=primitive_name,
-                eqn_index=eqn_index,
-            )
+            try:
+                plugin = _lowering_of(
+                    eqn, lowerings, source=source, detail=missing_plugin_detail
+                )
+                _lower_registered_equation(
+                    plugin,
+                    ctx=ctx,
+                    eqn=eqn,
+                    primitive_name=primitive_name,
+                    eqn_index=eqn_index,
+                )
+            except Exception as error:
+                _note_source(error, eqn)
+                raise

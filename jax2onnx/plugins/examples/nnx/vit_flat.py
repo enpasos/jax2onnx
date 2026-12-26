@@ -102,8 +102,7 @@ register_example(
             "post_check_onnx_graph": EG(
                 [
                     "Reshape:Bx7x4x7x4x1 -> Transpose:Bx7x7x4x4x1 -> "
-                    "Reshape:Bx49x16 -> Reshape:?x16 -> Gemm:?x256 -> "
-                    "Reshape:Bx49x256"
+                    "Reshape:?x16 -> Gemm:?x256 -> Reshape:Bx49x256"
                 ],
                 symbols={"B": None},
                 no_unused_inputs=True,

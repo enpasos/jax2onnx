@@ -12,6 +12,7 @@ finished, each array becomes the default initializer of its input.
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 import re
 from typing import Any, Final
@@ -21,6 +22,9 @@ import numpy as np
 import onnx_ir as ir
 
 from jax2onnx._compat.jax import Tracer
+from jax2onnx.plugins._module_state import watch_callable
+
+from .source_names import active_source_names
 
 RESERVED_METADATA_PREFIX: Final[str] = "pkg.jax2onnx."
 _NAME_PATTERN: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -64,7 +68,8 @@ class StateInput:
             raise TypeError(
                 f"StateInput {self.name!r} needs a concrete jax.Array, got "
                 f"{type(self.array).__name__}. Convert NumPy leaves of the model "
-                "with jnp.asarray before the export."
+                "with jnp.asarray before the export, and pass the array of a Flax "
+                "NNX variable, such as model.kernel[...]."
             )
         if np.issubdtype(self.array.dtype, np.complexfloating):
             raise TypeError(f"StateInput {self.name!r} cannot be complex.")
@@ -118,9 +123,11 @@ class StateInputs:
         data_input_count: int,
         reserved_names: Collection[str],
         allow_unused: bool,
+        assemble: Callable[[Sequence[Any]], Sequence[Any]],
     ) -> None:
         self._entries: tuple[StateInput, ...] = tuple(entries)
         self._data_input_count = data_input_count
+        self._assemble = assemble
         self._allow_unused = allow_unused
 
         names = [entry.name for entry in self._entries]
@@ -185,7 +192,10 @@ class StateInputs:
             for position in positions:
                 leaves[position] = args[self._data_input_count + index]
         fn = jax.tree_util.tree_unflatten(self._treedef, leaves)
-        return fn(*args[: self._data_input_count], **kwargs)
+        watch_callable(fn)
+        names = active_source_names()
+        with nullcontext() if names is None else names.including(fn):
+            return fn(*self._assemble(args[: self._data_input_count]), **kwargs)
 
     def reject_captured(self, array: object) -> None:
         """Fail when state reaches a traced scope as a captured constant."""
@@ -198,10 +208,8 @@ class StateInputs:
             )
         if isinstance(array, Tracer):
             raise StateCaptureError(
-                "A traced value is captured inside an ONNX function body. An "
-                "@onnx_function module cannot read declared state from itself; "
-                "leave its arrays undeclared or pass state to a free "
-                "@onnx_function as an argument."
+                "A value that depends on declared state is captured as a constant. "
+                "Pass the state to this part of the program as an argument."
             )
 
     def attach_defaults(
@@ -247,6 +255,7 @@ def prepare_state_inputs(
     data_input_count: int,
     reserved_names: Collection[str],
     allow_unused: bool,
+    assemble: Callable[[Sequence[Any]], Sequence[Any]] = tuple,
 ) -> StateInputs | None:
     """Validate ``state`` and locate its arrays; ``None`` when nothing is declared."""
     if not isinstance(allow_unused, bool):
@@ -269,4 +278,5 @@ def prepare_state_inputs(
         data_input_count=data_input_count,
         reserved_names=reserved_names,
         allow_unused=allow_unused,
+        assemble=assemble,
     )

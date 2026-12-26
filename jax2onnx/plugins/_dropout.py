@@ -1,6 +1,6 @@
 # jax2onnx/plugins/_dropout.py
 
-"""Export the dropout layers of Flax and Equinox as the ONNX operator ``Dropout``."""
+"""Shared decision between the ONNX ``Dropout`` operator and JAX's own dropout."""
 
 from __future__ import annotations
 
@@ -12,16 +12,38 @@ from jax.interpreters import batching
 import numpy as np
 import onnx_ir as ir
 
-from jax2onnx._compat.jax import JaxprEqn, Primitive, Tracer
+from jax2onnx._compat.jax import JaxprEqn, Primitive
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
+from jax2onnx.plugins._runtime_flags import is_runtime_flag
 from jax2onnx.plugins.jax.lax._index_utils import _builder_op, _lower_i64_vector
+from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
 
 
-def _evaluate(x: jax.Array, inference: Any, *, rate: float, **params: Any) -> jax.Array:
-    """Evaluate a dropout primitive outside of the exported program."""
-    if rate != 0 and (isinstance(inference, Tracer) or not bool(inference)):
-        raise NotImplementedError("Only the exported model draws the Dropout mask")
+def uses_onnx_dropout(flag_name: str, inference: object, *, call_time: bool) -> bool:
+    """Whether a dropout call becomes an ONNX ``Dropout`` node.
+
+    In inference mode the node is the identity. In training mode it draws a mask
+    of its own, so the result does not follow the JAX key. That happens only if
+    the caller asked for it: with ``prng_mode="onnx"``, or by making the flag an
+    input of the exported model. Otherwise the framework's own dropout is
+    traced and reproduces JAX for the same key.
+    """
+    if is_runtime_flag(flag_name if call_time else "", inference):
+        return True
+    if inference is None or bool(inference):
+        # Without a flag the framework reports what is missing.
+        return inference is not None
+    return not threefry_enabled()
+
+
+def _evaluate(x: jax.Array, inference: Any, **params: Any) -> jax.Array:
+    """Evaluate a dropout primitive outside of the traced program."""
+    if not bool(inference):
+        raise NotImplementedError(
+            "The random numbers of an ONNX Dropout are not known during the export. "
+            "Use prng_mode='threefry' for dropout in a compile-time calculation."
+        )
     return x
 
 

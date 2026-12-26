@@ -19,6 +19,7 @@ from jax2onnx.plugins._ir_shapes import (
 )
 from jax2onnx.plugins._attention_utils import expand_grouped_kv_heads
 from jax2onnx.plugins._dropout import active_dropout
+from jax2onnx.plugins._runtime_flags import is_runtime_flag, runtime_flags
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._utils import cast_param_like, cast_value_to_dtype
@@ -367,9 +368,12 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
         k_len_i: DimLike = k_len_v
         v_head_dim_i: DimLike = v_head_dim_v
 
-        call_param_values = getattr(ctx, "_call_param_value_by_name", {}) or {}
         dropout_rate = float(params.get("dropout_rate", 0.0) or 0.0)
-        det_input = call_param_values.get("deterministic") if dropout_rate else None
+        det_input = (
+            ctx.ensure_external_flag("deterministic", None)
+            if dropout_rate and "deterministic" in runtime_flags()
+            else None
+        )
 
         use_native_attention = (
             _builder_opset(builder) >= 23
@@ -661,12 +665,15 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
             training_mode.type = ir.TensorType(ir.DataType.BOOL)
             _stamp_type_and_shape(training_mode, ())
             _ensure_value_metadata(ctx, training_mode)
+            # Flax shares one mask among the batch and the heads by default.
+            shared = params.get("broadcast_dropout", True)
             weights = active_dropout(
                 ctx,
                 weights,
-                (batch_dim_i, q_num_heads_i, q_len_i, k_len_i),
+                (batch_dim, q_num_heads_i, q_len, k_len),
                 rate=dropout_rate,
                 training=training_mode,
+                broadcast_dims=(0, 1) if shared else (),
             )
 
         v_expanded = expand_grouped_kv_heads(
@@ -725,6 +732,11 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
             ) -> Any:
                 # Arguments missing above (is_causal, precision, module, ...)
                 # make the caller trace Flax's own implementation.
+                active = is_runtime_flag("deterministic", deterministic) or (
+                    not deterministic
+                )
+                if dropout_rate and active and "deterministic" not in runtime_flags():
+                    raise NotImplementedError("Dropout follows the JAX key")
                 if query.ndim != 4 or key.shape[-2] != value.shape[-2]:
                     raise NotImplementedError("Only one batch axis is fused")
                 query, key, value = nnx_dtypes.promote_dtype(

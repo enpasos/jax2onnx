@@ -1,0 +1,770 @@
+# tests/extra_tests/converter/test_onnx_function_calls.py
+
+"""Calls of ``@onnx_function`` targets behave as they do in JAX."""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from collections.abc import Callable
+from contextvars import ContextVar
+import functools
+import gc
+from typing import Any, NamedTuple
+import weakref
+
+import equinox as eqx
+from flax import nnx
+import jax
+import jax.numpy as jnp
+import numpy as np
+import onnx
+import onnxruntime as ort
+import pytest
+
+from jax2onnx import UnfaithfulExportError, onnx_function, to_onnx
+from jax2onnx.plugins.flax import _module_state
+from jax2onnx.plugins.plugin_system import PLUGIN_REGISTRY
+
+_X = np.asarray([0.5, 2.0], dtype=np.float32)
+
+
+def _check(program: Callable[..., Any], *inputs: Any) -> onnx.ModelProto:
+    """Export ``program`` and compare the model with JAX."""
+    inputs = inputs or (_X,)
+    copies = [jnp.asarray(value) for value in inputs]
+    expected = [np.asarray(leaf) for leaf in jax.tree.leaves(program(*copies))]
+    model = to_onnx(program, [value.shape for value in inputs])
+    onnx.checker.check_model(model, full_check=True)
+    session = ort.InferenceSession(
+        model.SerializeToString(), providers=["CPUExecutionProvider"]
+    )
+    used = {value.name for value in session.get_inputs()}
+    feeds = {f"in_{index}": value for index, value in enumerate(inputs)}
+    actual = session.run(None, {k: v for k, v in feeds.items() if k in used})
+    assert len(actual) == len(expected)
+    for ours, theirs in zip(actual, expected):
+        assert ours.shape == theirs.shape and ours.dtype == theirs.dtype
+        np.testing.assert_allclose(ours, theirs, rtol=1e-5, atol=1e-6)
+    return model
+
+
+def _names(model: onnx.ModelProto) -> list[str]:
+    return sorted(function.name for function in model.functions)
+
+
+# ------------------------------------------------------------------ Which callable
+
+
+@onnx_function
+def _block(x: jax.Array) -> jax.Array:
+    return jnp.sin(x) * 2
+
+
+@onnx_function
+def _loss(x: jax.Array) -> jax.Array:
+    return jnp.sum(jnp.sin(x) ** 2)
+
+
+_ALIAS = _block
+_TABLE = {"block": _block}
+
+
+class _Tool:
+    def __init__(self, factor: float) -> None:
+        self.factor = factor
+
+    @onnx_function
+    def step(self, x: jax.Array) -> jax.Array:
+        return jnp.cos(x) * self.factor
+
+    @staticmethod
+    @onnx_function
+    def fixed(x: jax.Array) -> jax.Array:
+        return jnp.cos(x) + 3
+
+
+def _plain(x: jax.Array) -> jax.Array:
+    return jnp.tan(x) + 5
+
+
+_LATER = onnx_function(_plain)
+
+
+@pytest.mark.parametrize(
+    "call, name",
+    [
+        (lambda x: _block(x), "_block"),
+        (lambda x: _ALIAS(x), "_block"),
+        (lambda x: _TABLE["block"](x), "_block"),
+        (lambda x: functools.partial(_block)(x), "_block"),
+        (lambda x: jax.jit(_block)(x), "_block"),
+        (lambda x: _LATER(x), "_plain"),
+        (lambda x: _Tool(3.0).step(x), "step"),
+        (lambda x: _Tool.fixed(x), "fixed"),
+        (jax.vmap(_loss), "_loss"),
+    ],
+    ids=[
+        "name",
+        "alias",
+        "table",
+        "partial",
+        "jit",
+        "later",
+        "method",
+        "static",
+        "map",
+    ],
+)
+def test_every_reference_to_a_function_keeps_its_boundary(
+    call: Callable[[jax.Array], jax.Array], name: str
+) -> None:
+    assert _names(_check(call, _X.reshape(1, 2))) == [name]
+
+
+def test_local_functions_and_lambdas_are_functions() -> None:
+    def scaled(factor: float) -> Callable[[jax.Array], jax.Array]:
+        @onnx_function
+        def local(x: jax.Array) -> jax.Array:
+            return jnp.sin(x) * factor
+
+        return local
+
+    twice, thrice = scaled(2.0), scaled(3.0)
+    shifted = onnx_function(lambda x: jnp.cos(x) + 1)
+
+    model = _check(lambda x: shifted(thrice(twice(x))))
+
+    assert _names(model) == ["_lambda_", "local", "local"]
+    # The names are not in any module. Earlier versions failed in every later export.
+    assert _names(_check(lambda x: _block(x))) == ["_block"]
+
+
+def test_a_class_that_is_defined_again_is_a_function_again() -> None:
+    def define(factor: float) -> type[nnx.Module]:
+        @onnx_function
+        class Scale(nnx.Module):
+            def __call__(self, x: jax.Array) -> jax.Array:
+                return jnp.sin(x) * factor
+
+        return Scale
+
+    first, second = define(2.0)(), define(3.0)()
+    assert _names(_check(lambda x: second(first(x)))) == ["Scale", "Scale"]
+
+
+def test_functions_with_the_same_name_keep_their_own_settings() -> None:
+    def define(namespace: str) -> Callable[[jax.Array], jax.Array]:
+        return onnx_function(_named, unique=True, namespace=namespace)
+
+    def _named(x: jax.Array) -> jax.Array:
+        return jnp.sin(x)
+
+    first = define("first")
+
+    def _named(x: jax.Array) -> jax.Array:  # noqa: F811
+        return jnp.sin(x)
+
+    second = define("second")
+    model = _check(lambda x: first(second(first(x))))
+    assert sorted(function.domain for function in model.functions) == [
+        "first._named.unique",
+        "second._named.unique",
+    ]
+
+
+def test_a_function_that_every_call_decorates_again_is_forgotten() -> None:
+    values: weakref.WeakSet[Any] = weakref.WeakSet()
+
+    def layer(x: jax.Array) -> jax.Array:
+        value = _Triple()
+        values.add(value)
+
+        @onnx_function(unique=True)
+        def scaled(x: jax.Array) -> jax.Array:
+            return value(x)
+
+        return scaled(x)
+
+    # Both calls have a function of their own, but the functions do the same.
+    assert _names(_check(lambda x: layer(layer(x)))) == ["scaled"]
+    entries = len(PLUGIN_REGISTRY)
+    for _ in range(20):
+        layer(_X)
+    gc.collect()
+    assert len(PLUGIN_REGISTRY) == entries and not values
+
+
+def test_a_class_can_be_forgotten() -> None:
+    layers = [onnx_function(type("Forgotten", (_Triple,), {}))()]
+    reference = weakref.ref(type(layers[0]))
+    assert _names(_check(lambda x: layers[0](x) + 1)) == ["Forgotten"]
+    layers.clear()
+    gc.collect()
+    assert reference() is None
+    assert _names(_check(lambda x: _block(x))) == ["_block"]
+
+
+class _Triple:
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return x * 3
+
+
+def _triple(x: jax.Array) -> jax.Array:
+    return x * 3
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        staticmethod(_triple),
+        classmethod(lambda cls, x: x * 3),
+        property(lambda self: _triple),
+        nnx.jit(lambda self, x: x * 3),
+        _Triple(),
+    ],
+    ids=["static method", "class method", "property", "jit", "object"],
+)
+def test_every_kind_of_method_can_be_the_call_of_a_class(call: Any) -> None:
+    layer = onnx_function(type("Triple", (nnx.Module,), {"__call__": call}))()
+    assert _names(_check(lambda x: layer(x) + 1)) == ["Triple"]
+    np.testing.assert_allclose(layer(_X), _X * 3)  # The class is as it was before.
+
+
+def test_an_inherited_call_is_one_function() -> None:
+    class Child(_Triple):
+        pass
+
+    class Extended(_Triple):
+        def __call__(self, x: jax.Array) -> jax.Array:
+            return super().__call__(x) + 1
+
+    for kind in (Child, _Triple, Extended):  # The base class is not the first one.
+        onnx_function(kind)
+    child, extended = Child(), Extended()
+    assert _names(_check(lambda x: child(x))) == ["Child"]
+    assert _names(_check(lambda x: extended(x))) == ["Extended", "_Triple"]
+
+
+def test_a_dropped_decorator_result_still_marks_the_function() -> None:
+    onnx_function(_marked_by_a_statement)
+    assert _names(_check(lambda x: _marked_by_a_statement(x))) == [
+        "_marked_by_a_statement"
+    ]
+
+
+def _marked_by_a_statement(x: jax.Array) -> jax.Array:
+    return jnp.sin(x) + 7
+
+
+def test_the_exported_function_itself_is_the_main_graph() -> None:
+    model = _check(_block)
+    assert [node.op_type for node in model.graph.node] == ["Sin", "Mul"]
+    assert not model.functions
+
+
+def test_outside_of_an_export_a_function_is_plain_python() -> None:
+    assert _plain.__doc__ == _LATER.__doc__ and _LATER.__name__ == "_plain"
+    assert _LATER(_X).tolist() == _plain(_X).tolist()
+    assert str(jax.make_jaxpr(_LATER)(_X)) == str(jax.make_jaxpr(_plain)(_X))
+
+
+def test_wrong_targets_are_explained() -> None:
+    with pytest.raises(TypeError, match="write it below @staticmethod"):
+        onnx_function(staticmethod(_plain))
+    with pytest.raises(TypeError, match="of type _Tool. Decorate its class"):
+        onnx_function(_Tool(1.0))
+
+
+# ------------------------------------------------------------ Arguments and results
+
+
+class _Pair(NamedTuple):
+    first: jax.Array
+    second: jax.Array
+
+
+@onnx_function
+def _options(
+    x: jax.Array,
+    count: int,
+    mode: str = "sin",
+    scale: float = 2.0,
+    function: Any = jnp.cos,
+    extra: Any = None,
+    *,
+    shift: Any = None,
+) -> jax.Array:
+    y = jnp.sin(x) if mode == "sin" else function(x)
+    y = sum([y] * count, start=y) * scale
+    return y + (0 if shift is None else shift) + (0 if extra is None else 1)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda x: _options(x, 1),
+        lambda x: _options(x, 2, "cos", scale=3, extra="yes"),
+        lambda x: _options(x, 0, mode="other", function=jnp.tan, shift=x),
+        lambda x: _options(count=3, x=x),
+        lambda x: _options(np.ones(2, np.float32), 1) + x,
+    ],
+)
+def test_arguments_keep_their_python_values(
+    call: Callable[[jax.Array], jax.Array],
+) -> None:
+    assert _names(_check(call)) == ["_options"]
+
+
+@onnx_function
+def _affine(weights: dict[str, Any], x: jax.Array) -> jax.Array:
+    return x * weights["w"] + weights["b"][0]
+
+
+def test_arrays_in_containers_are_inputs_of_a_shared_function() -> None:
+    layers = [{"w": _X + step, "b": [_X * step]} for step in range(1, 4)]
+
+    def program(x: jax.Array) -> jax.Array:
+        for layer in layers:
+            x = _affine(layer, x)
+        return _affine({"w": x, "b": (x,)}, x)
+
+    (function,) = _check(program).functions
+    assert list(function.input) == ["weights.w", "weights.b.0", "x"]
+
+
+@pytest.mark.parametrize(
+    "result, names",
+    [
+        (lambda x: (jnp.sin(x), x + 1), ["out_0", "out_1"]),
+        (lambda x: {"b": x + 1, "a": (x, x * 2)}, ["b", "a.0", "a.1"]),
+        (lambda x: _Pair(x + 1, x * 2), ["first", "second"]),
+        (lambda x: (x, x, jnp.ones(2)), ["out_0", "out_1", "out_2"]),
+        (lambda x: [x + 1, None, 3, "text"], ["out_0"]),
+    ],
+    ids=["tuple", "dictionary", "named", "unchanged", "mixed"],
+)
+def test_results_keep_their_structure(
+    result: Callable[[jax.Array], Any], names: list[str]
+) -> None:
+    returned: list[Any] = []
+
+    @onnx_function
+    def function(x: jax.Array) -> Any:
+        return result(x)
+
+    def program(x: jax.Array) -> Any:
+        returned.append(function(x))
+        return [leaf for leaf in jax.tree.leaves(returned[-1]) if leaf is not str]
+
+    if names == ["out_0"]:
+        _check(lambda x: function(x)[0] * function(x)[2])
+        return
+    model = _check(program)
+    assert list(model.functions[0].output) == names
+    assert jax.tree.structure(returned[-1]) == jax.tree.structure(result(_X))
+
+
+def test_dictionaries_keep_the_order_of_their_entries() -> None:
+    @onnx_function
+    def weighted(parts: dict[str, jax.Array]) -> dict[str, jax.Array]:
+        return {key: part * index for index, (key, part) in enumerate(parts.items())}
+
+    def program(x: jax.Array) -> jax.Array:
+        results = weighted({"z": x, "a": x + 1, "m": x + 2})
+        assert list(results) == ["z", "a", "m"]
+        return sum(part * 10**index for index, part in enumerate(results.values()))
+
+    _check(program)
+    _check(lambda x: weighted(OrderedDict(z=x, a=x + 1))["a"])
+
+
+def test_a_function_without_an_array_result_adds_no_node() -> None:
+    @onnx_function
+    def report(x: jax.Array) -> None:
+        assert x.shape == (2,)
+
+    def program(x: jax.Array) -> jax.Array:
+        assert report(x) is None
+        return x + 1
+
+    assert [node.op_type for node in _check(program).graph.node] == ["Add"]
+
+
+# ---------------------------------------------------------------- Transformations
+
+
+@onnx_function
+class _Layer(nnx.Module):
+    def __init__(self, factor: float = 2.0) -> None:
+        self.w = nnx.Param(jnp.full((2,), factor))
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return jnp.sin(x) * self.w[...]
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        jax.grad(lambda x: _loss(x)),
+        jax.value_and_grad(lambda x: _loss(x)),
+        jax.grad(jax.checkpoint(lambda x: _loss(x))),
+        jax.hessian(lambda x: _loss(x)),
+        lambda x: jax.jvp(_block, (x,), (x,)),
+        lambda x: jax.vjp(_block, x)[1](x),
+        lambda x: jax.vmap(jax.grad(_loss))(jnp.stack([x, x + 1])),
+        lambda x: jax.grad(lambda y: _Layer()(y).sum())(x),
+        lambda x: jax.jvp(
+            lambda y: _options(y, 1, shift=jnp.arange(2)).sum(), (x,), (x,)
+        ),
+    ],
+)
+def test_derivatives(program: Callable[[jax.Array], Any]) -> None:
+    _check(program)
+
+
+def test_a_batch_keeps_the_function() -> None:
+    layer = _Layer()
+
+    def program(x: jax.Array, y: jax.Array) -> Any:
+        batched = jax.vmap(lambda a, b: layer(a) + _affine({"w": b, "b": [y]}, a))
+        return batched(x, x + 1), jax.vmap(_loss, in_axes=1)(x)
+
+    batch = np.arange(6, dtype=np.float32).reshape(3, 2) / 4
+    assert _names(_check(program, batch, _X)) == ["_Layer", "_affine", "_loss"]
+
+
+def test_collectives_inside_a_mapped_function() -> None:
+    @onnx_function
+    def centered(x: jax.Array) -> jax.Array:
+        return x - jax.lax.pmean(x, "batch")
+
+    batch = np.arange(6, dtype=np.float32).reshape(3, 2)
+    _check(jax.vmap(lambda x: centered(x), axis_name="batch"), batch)
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        lambda x: jax.lax.scan(lambda c, y: (_block(c), _loss(y)), x, x),
+        lambda x: jax.lax.cond(x[0] > 0, _block, lambda y: y, x),
+        lambda x: jax.lax.while_loop(
+            lambda c: c[1] < 3, lambda c: (_block(c[0]), c[1] + 1), (x, 0)
+        ),
+        lambda x: jnp.zeros(jax.eval_shape(_block, x).shape) + x,
+    ],
+)
+def test_control_flow(program: Callable[[jax.Array], Any]) -> None:
+    _check(program)
+
+
+def test_functions_call_themselves() -> None:
+    @onnx_function
+    def repeated(x: jax.Array, count: int) -> jax.Array:
+        return x if count == 0 else jnp.sin(repeated(x, count - 1))
+
+    @onnx_function
+    class Tree(nnx.Module):
+        def __init__(self, depth: int) -> None:
+            self.child = Tree(depth - 1) if depth else None
+
+        def __call__(self, x: jax.Array) -> jax.Array:
+            return jnp.sin(x) if self.child is None else self.child(x) + x
+
+    tree = Tree(2)
+    assert _names(_check(lambda x: repeated(x, 2))) == ["repeated"] * 3
+    assert _names(_check(lambda x: tree(x))) == ["Tree"] * 3
+
+
+# ------------------------------------------------------- The moment of the call counts
+
+
+_SETTINGS = {"scale": 2.0}
+
+
+@onnx_function
+def _reads_settings(x: jax.Array) -> jax.Array:
+    return x * _SETTINGS["scale"]
+
+
+def test_an_exported_module_is_released() -> None:
+    layers = [_Layer()]
+    reference = weakref.ref(layers[0])
+    assert to_onnx(lambda x: layers[0](x) + 1, [(2,)]).functions
+
+    layers.clear()
+    gc.collect()
+    assert reference() is None
+
+
+def test_a_call_uses_the_values_of_its_moment() -> None:
+    layer = _Layer()
+    original = layer.w[...]
+
+    def program(x: jax.Array) -> Any:
+        results = [layer(x), layer(x)]
+        for weights in (np.asarray([5.0, 6.0], np.float32), original):
+            layer.w.set_value(weights)
+            results.append(layer(x))
+        for scale in (2.0, 3.0):
+            _SETTINGS["scale"] = scale
+            results.append(_reads_settings(x))
+        return results
+
+    # Equal weights give the same function again.
+    assert _names(_check(program)) == ["_Layer"] * 2 + ["_reads_settings"] * 2
+
+
+@onnx_function
+class _EquinoxLayer(eqx.Module):
+    w: jax.Array
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return jnp.sin(x) * self.w
+
+
+def test_weights_can_be_results_of_the_program() -> None:
+    def program(x: jax.Array) -> Any:
+        layer = _Layer()
+        layer.w[...] = x * 2
+
+        @onnx_function
+        def closure(y: jax.Array) -> jax.Array:
+            return y + x
+
+        return layer(x), _EquinoxLayer(x + 1)(x), closure(x * 3)
+
+    functions = {function.name: function for function in _check(program).functions}
+    assert list(functions["_Layer"].input) == ["x", "w"]
+    assert list(functions["_EquinoxLayer"].input) == ["x", "w"]
+    assert len(functions["closure"].input) == 2
+
+
+def test_a_batch_of_models() -> None:
+    def program(x: jax.Array) -> jax.Array:
+        models = jax.vmap(lambda k: _EquinoxLayer(k * jnp.ones(2)))(x)
+        return eqx.filter_vmap(lambda model, y: model(y), in_axes=(0, None))(models, x)
+
+    assert _names(_check(program)) == ["_EquinoxLayer"]
+
+
+def test_a_function_can_create_modules_and_variables() -> None:
+    linear = nnx.Linear(2, 2, rngs=nnx.Rngs(0))
+    definition, state = nnx.split(linear)
+    equinox_linear = eqx.nn.Linear(2, 2, key=jax.random.key(0))
+
+    class Scaled(nnx.Module):
+        def __init__(self, inner: nnx.Module, scale: Any) -> None:
+            self.inner, self.scale = inner, nnx.Param(scale)
+
+        def __call__(self, x: jax.Array) -> jax.Array:
+            return self.inner(x) * self.scale[...]
+
+    @onnx_function
+    def variable(x: jax.Array) -> Any:
+        return {"scale": nnx.Param(x * 2)}
+
+    @onnx_function
+    def new_state(x: jax.Array) -> Any:
+        return jax.tree.map(lambda weight: weight * x[0], state)
+
+    @onnx_function
+    def around_a_known_module(x: jax.Array) -> Any:
+        return Scaled(linear, x + 1)
+
+    @onnx_function
+    def equinox_module(x: jax.Array) -> Any:
+        weight = equinox_linear.weight * x[0]
+        return eqx.tree_at(lambda layer: layer.weight, equinox_linear, weight)
+
+    def program(x: jax.Array) -> Any:
+        scale = variable(x)["scale"]
+        scale[...] = scale[...] + x  # The surrounding code can change it.
+        scaled = around_a_known_module(x)
+        assert scaled.inner is linear
+        return (
+            scale[...],
+            nnx.merge(definition, new_state(x))(x),
+            scaled(x),
+            equinox_module(x)(x),
+        )
+
+    model = _check(program)
+    assert {function.name: list(function.output) for function in model.functions} == {
+        "variable": ["scale"],
+        "new_state": ["bias", "kernel"],
+        "around_a_known_module": ["scale"],
+        "equinox_module": ["weight"],
+    }
+
+
+def test_a_function_can_return_a_module_that_it_changes() -> None:
+    @onnx_function
+    def updated(memory: _Memory, x: jax.Array) -> Any:
+        return memory(x), memory, memory.cache
+
+    def program(x: jax.Array) -> Any:
+        memory = _Memory()
+        y, same, cache = updated(memory, x)
+        assert same is memory and cache is memory.cache
+        return y, cache[...]
+
+    _check(program, np.arange(8, dtype=np.float32).reshape(4, 2) / 3)
+
+
+# -------------------------------------------------------------------- Module state
+
+
+@onnx_function
+class _Normalized(nnx.Module):
+    def __init__(self) -> None:
+        self.linear = nnx.Linear(2, 2, rngs=nnx.Rngs(0))
+        self.norm = nnx.BatchNorm(2, rngs=nnx.Rngs(0))
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return self.norm(self.linear(x))
+
+
+@onnx_function
+class _Memory(nnx.Module):
+    def __init__(self) -> None:
+        self.cache = nnx.Cache(jnp.zeros(2))
+        self.calls = 0
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        self.cache[...] = self.cache[...] * 0.5 + x[0]
+        self.calls += 1
+        return x * self.cache[...] + self.calls
+
+
+@onnx_function
+class _Noisy(nnx.Module):
+    def __init__(self) -> None:
+        self.dropout = nnx.Dropout(0.5, rngs=nnx.Rngs(0))
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return self.dropout(x)
+
+
+@onnx_function
+class _Everything(nnx.Module):
+    def __init__(self) -> None:
+        self.block, self.memory, self.noise = _Normalized(), _Memory(), _Noisy()
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return self.noise(self.memory(self.block(x)) + self.memory(x))
+
+
+@pytest.mark.parametrize("module", [_Normalized, _Memory, _Noisy, _Everything])
+def test_functional_state_passes_through_functions(module: type[nnx.Module]) -> None:
+    def program(x: jax.Array) -> Any:
+        graph, state = nnx.split(module())
+        model = nnx.merge(graph, state)
+        first = model(x)
+        second = model(x + 1)
+        changing = nnx.All(
+            nnx.Not(nnx.RngKey), nnx.Any(nnx.BatchStat, nnx.Cache, nnx.RngCount)
+        )
+        return first, second, jax.tree.leaves(nnx.state(model, changing))
+
+    _check(program, np.arange(8, dtype=np.float32).reshape(4, 2) / 3)
+
+
+@pytest.mark.parametrize(
+    "module, reason",
+    [
+        (_Normalized, "running statistics"),
+        (_Memory, "calls"),
+        (_Noisy, "random numbers"),
+        (_Everything, "attribute 'calls'"),
+    ],
+)
+def test_a_lost_state_of_the_exported_model_is_refused(
+    module: type[nnx.Module], reason: str
+) -> None:
+    model = module()
+    with pytest.raises(UnfaithfulExportError, match=reason):
+        to_onnx(lambda x: model(x), [(4, 2)])
+
+
+def test_unread_state_is_not_a_result_of_the_function() -> None:
+    @onnx_function
+    class Recorder(nnx.Module):
+        def __call__(self, x: jax.Array) -> jax.Array:
+            y = jnp.sin(x)
+            self.sow(nnx.Intermediate, "features", jnp.exp(y))
+            return y * 2
+
+    stored = Recorder()
+    (function,) = _check(lambda x: stored(x)).functions
+    assert [node.op_type for node in function.node if node.op_type != "Constant"] == [
+        "Sin",
+        "Mul",
+    ]
+
+    def reads_it(x: jax.Array) -> Any:
+        model = Recorder()
+        return model(x), nnx.pop(model, nnx.Intermediate)["features"][0]
+
+    (function,) = _check(reads_it).functions
+    assert len(function.output) == 2
+
+
+_CURRENT_MEMORY: ContextVar[_Memory] = ContextVar("current_memory")
+
+
+@onnx_function
+def _uses_current_memory(x: jax.Array) -> jax.Array:
+    return _CURRENT_MEMORY.get()(x)
+
+
+def test_a_function_can_change_a_module_that_it_does_not_hold() -> None:
+    def program(x: jax.Array) -> Any:
+        memory = nnx.clone(stored)
+        return memory(x), stored_result(x)
+
+    stored = _Memory()
+
+    def stored_result(x: jax.Array) -> jax.Array:
+        token = _CURRENT_MEMORY.set(stored)
+        try:
+            return _uses_current_memory(x)
+        finally:
+            _CURRENT_MEMORY.reset(token)
+
+    # The exported function holds the module, but would lose its new state.
+    with pytest.raises(UnfaithfulExportError, match="_Memory at 'stored"):
+        to_onnx(program, [(4, 2)])
+
+
+def test_the_export_time_grows_with_the_number_of_calls_only() -> None:
+    @onnx_function
+    class Block(nnx.Module):
+        def __init__(self, rngs: nnx.Rngs) -> None:
+            self.linear = nnx.Linear(2, 2, rngs=rngs)
+            self.dropout = nnx.Dropout(0.5, rngs=rngs)
+
+        def __call__(self, x: jax.Array) -> jax.Array:
+            return self.dropout(self.linear(x))
+
+    rngs = nnx.Rngs(0)
+    blocks = [Block(rngs) for _ in range(12)]
+    for block in blocks:
+        block.eval()
+    watched: list[int] = []
+    original = _module_state.StateChanges.watch
+
+    def watch(changes: Any, names: Any) -> None:
+        original(changes, names)
+        watched.append(len(changes._variables))
+
+    def program(x: jax.Array) -> jax.Array:
+        for block in blocks:
+            x = block(x)
+        return x
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_module_state.StateChanges, "watch", watch)
+        model = to_onnx(program, [(4, 2)])
+    assert len(model.functions) == 12
+    # Every call looks at the variables of its own block.
+    assert len(watched) == 13 and max(watched[1:]) == 4

@@ -251,7 +251,7 @@ def _maybe_fold_param_transpose(
         return _transpose(ctx, val, perm)
     arr_t = np.transpose(arr, tuple(int(p) for p in perm))
     folded: ir.Value = ctx.builder.add_initializer_from_array(
-        name=ctx.fresh_name("kernel_transposed"), array=arr_t
+        name=ctx.derived_name(val, "kernel", "transposed"), array=arr_t
     )
     return folded
 
