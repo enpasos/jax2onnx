@@ -12,8 +12,12 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from jax2onnx import to_onnx
-from tests.extra_tests.helpers.runtime import assert_matches_jax, run_onnx
+from jax2onnx import onnx_function, to_onnx
+from tests.extra_tests.helpers.runtime import (
+    assert_matches_jax,
+    op_types,
+    run_onnx,
+)
 
 _DTYPES = [np.float16, np.float32, np.float64]
 _INF = np.inf
@@ -73,6 +77,80 @@ def test_the_mean_of_no_numbers_is_nan(
     mean: Callable[..., Any], shape: tuple[int, ...]
 ) -> None:
     assert_matches_jax(mean, np.zeros(shape, np.float32))
+
+
+_WITH_EMPTY_CONSTANTS = [
+    lambda x, empty: x + empty,
+    lambda x, empty: x - empty,
+    lambda x, empty: x * empty,
+    lambda x, empty: x / empty,
+    lambda x, empty: empty + x,
+    lambda x, empty: empty - x,
+    lambda x, empty: empty * x,
+    lambda x, empty: empty / x,
+]
+
+
+@pytest.mark.parametrize("function", _WITH_EMPTY_CONSTANTS)
+def test_arithmetic_with_empty_constants(function: Callable[..., Any]) -> None:
+    """ONNX Runtime before 1.27 removes the operator beside an empty constant."""
+    column, grown = np.zeros((1, 0), np.float32), np.zeros((3, 0), np.float32)
+    row, number = np.zeros((2, 0), np.float32), np.ones((1, 1), np.float32)
+
+    # The array on the other side is an input or a result, and keeps its size or grows.
+    for x, empty in ((row, column), (number, grown), (number[0], grown)):
+        for before in (lambda x: x, lambda x: jnp.exp(x)):
+            model = assert_matches_jax(lambda x: function(before(x), empty), x)
+            assert not op_types(model) & {"Add", "Sub", "Mul", "Div"}
+
+    # The size of the batch is unknown.
+    symbolic = [jax.ShapeDtypeStruct(("B", 0), np.float32)]
+    for batch in (0, 1, 2):
+        x = np.zeros((batch, 0), np.float32)
+        for before in (lambda x: x, lambda x: jnp.exp(x)):
+            assert_matches_jax(
+                lambda x: jnp.abs(function(before(x), column)), x, specs=symbolic
+            )
+
+
+def _combine_with_empty_constant(x: Any) -> Any:
+    empty = np.zeros((1, 0), np.float32)
+    return empty / ((x - empty) * empty) + empty
+
+
+@onnx_function
+def _combine_in_function(x: Any) -> Any:
+    return _combine_with_empty_constant(x)
+
+
+def test_empty_constants_in_bodies() -> None:
+    x = np.zeros((2, 0), np.float32)
+    assert_matches_jax(lambda x: _combine_in_function(x), x)
+    assert_matches_jax(
+        lambda x, flag: jax.lax.cond(
+            flag, lambda: _combine_with_empty_constant(x), lambda: x
+        ),
+        x,
+        np.bool_(True),
+    )
+    assert_matches_jax(
+        lambda x: jax.lax.scan(
+            lambda carry, _: (_combine_with_empty_constant(carry), carry), x, None, 3
+        ),
+        x,
+    )
+
+
+def test_statistics_of_a_batch_without_features() -> None:
+    symbolic = [jax.ShapeDtypeStruct(("B", 0), np.float32)]
+    for batch in (1, 4):
+        x = np.zeros((batch, 0), np.float32)
+        for function in (
+            lambda x: jnp.var(x, axis=0),
+            lambda x: x - jnp.mean(x, axis=0),
+            lambda x: (x - jnp.mean(x, axis=0)) / jnp.std(x, axis=0),
+        ):
+            assert_matches_jax(function, x, specs=symbolic)
 
 
 @pytest.mark.parametrize("dtype", _DTYPES)

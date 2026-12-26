@@ -38,7 +38,11 @@ from .optimizer_graph_utils import (
     _v_name,
 )
 from .conv_transpose_bias_folding import fold_conv_transpose_constant_bias
-from .known_shapes import broadcast_in_operators, store_known_shapes
+from .known_shapes import (
+    broadcast_in_operators,
+    store_empty_results,
+    store_known_shapes,
+)
 from .sub_byte_loop_state import carry_sub_byte_loop_state_as_bytes
 from .value_metadata import complete_value_metadata
 from .dequantize_placement import (
@@ -2472,6 +2476,7 @@ _OPTIMIZER_PASSES: tuple[_OptimizerPass, ...] = (
     ),
     # Before the passes that merge and move constants.
     _model_pass("store_known_shapes", store_known_shapes),
+    _model_pass("store_empty_results", store_empty_results),
     _model_pass(
         "common_subexpression_elimination",
         _run_common_subexpression_elimination_pass,

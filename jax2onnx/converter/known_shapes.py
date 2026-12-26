@@ -9,6 +9,8 @@ for 0 and calculates one size for -1, and ``Expand`` keeps the size of an axis f
 
 Elementwise operators broadcast their inputs, so an ``Expand`` before them often has
 no effect other than a copy.
+
+The shape of an array without elements says everything about it.
 """
 
 from __future__ import annotations
@@ -23,6 +25,13 @@ from .work_types import FreshNames, STANDARD_DOMAINS, model_graphs
 
 # The number or the name of each size, or None for a size without a name.
 Sizes: TypeAlias = list[int | str | None]
+
+# ONNX Runtime before 1.27 removes these operators if an operand is a constant without
+# elements, as if it were 0 or 1. The result then has the shape of the other operand,
+# or the model does not load.
+_REMOVED_BESIDE_EMPTY_CONSTANTS: frozenset[str] = frozenset(
+    {"Add", "Sub", "Mul", "Div"}
+)
 
 
 def _sizes(value: ir.Value | None) -> Sizes | None:
@@ -110,6 +119,50 @@ def store_known_shapes(model: ir.Model) -> None:
             node.replace_input_with(1, shape)
             # The sizes of zero now stand for sizes of the input.
             node.attributes.pop("allowzero", None)
+
+
+def _empty_shape(value: ir.Value | None) -> list[int] | None:
+    """The shape of an array without elements if all of its sizes are known."""
+    sizes = _sizes(value) or []
+    known = [size for size in sizes if isinstance(size, int)]
+    return known if len(known) == len(sizes) and 0 in known else None
+
+
+def store_empty_results(model: ir.Model) -> None:
+    """Calculate no array without elements beside a constant without elements."""
+    names: FreshNames = FreshNames(model)
+    for graph, _ in model_graphs(model):
+        for node in graph.all_nodes():
+            if (
+                node.domain not in STANDARD_DOMAINS
+                or node.op_type not in _REMOVED_BESIDE_EMPTY_CONSTANTS
+            ):
+                continue
+            result = node.outputs[0]
+            shape = _empty_shape(result)
+            if shape is not None and result.dtype is not None:
+                tensor: ir.TensorProtocol = ir.Tensor(
+                    np.zeros(shape, result.dtype.numpy()),
+                    dtype=result.dtype,
+                    name=result.name,
+                )
+                node.op_type = "Constant"
+                node.name = names.fresh("Constant")
+                node.resize_inputs(0)
+                node.attributes.clear()
+                node.attributes.add(ir.AttrTensor("value", tensor))
+                result.const_value = tensor
+                continue
+            left, right = node.inputs
+            if _empty_shape(right) is not None:
+                left, right = right, left
+            elif _empty_shape(left) is None:
+                continue
+            # Only a constant on the right of a subtraction counts as 0. The sizes of
+            # the operand on the right are not all known, so it is no constant.
+            node.op_type = "Sub"
+            node.replace_input_with(0, left)
+            node.replace_input_with(1, right)
 
 
 def _before_expand(value: ir.Value | None) -> ir.Value | None:
