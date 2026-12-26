@@ -53,6 +53,18 @@ def model_graphs(model: ir.Model) -> Iterator[tuple[ir.Graph, int]]:
         yield function.graph, function.opset_imports.get("", opset)
 
 
+def name_beside(node: ir.Node, name: str) -> str:
+    """``name`` in the scope of ``node``, such as ``encoder/shape``."""
+    scope, separator, _ = (node.name or "").rpartition("/")
+    return f"{scope}{separator}{name}"
+
+
+def name_with_operator(node: ir.Node, op_type: str) -> str:
+    """The name of ``node`` if it had the operator ``op_type``; its scope stays."""
+    own = (node.name or node.op_type).rpartition("/")[2]
+    return name_beside(node, own.replace(node.op_type, op_type))
+
+
 class FreshNames:
     """Fresh value and node names that stay unique across the whole model."""
 
@@ -88,6 +100,13 @@ class FreshNames:
             candidate = f"{base}_{suffix}"
         self._used.add(candidate)
         return candidate
+
+    def change_operator(self, node: ir.Node, op_type: str) -> None:
+        """Let ``node`` be an ``op_type``, also in its name."""
+        name = name_with_operator(node, op_type)
+        if name != node.name:
+            node.name = self.fresh(name)
+        node.op_type = op_type
 
 
 def _copy_shape(shape: ir.Shape | None) -> ir.Shape | None:

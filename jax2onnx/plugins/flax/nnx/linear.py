@@ -372,7 +372,9 @@ class LinearPlugin(PrimitiveLeafPlugin):
                 k_val,
                 b_val,
                 kernel_is_out_in=False,
-                output=ctx.get_value_for_var(out_var, name_hint=ctx.fresh_name("out")),
+                output=ctx.get_value_for_var(
+                    out_var, name_hint=ctx.fresh_name("linear_out")
+                ),
             )
             ctx.bind_value_for_var(out_var, result)
             return
@@ -407,7 +409,9 @@ class LinearPlugin(PrimitiveLeafPlugin):
             _stamp_type_and_shape(gemm_input, x2d_dims)
             _ensure_value_metadata(ctx, gemm_input)
 
-        gemm_output_name = ctx.fresh_name("gemm_output" if need_flatten else "out")
+        gemm_output_name = ctx.fresh_name(
+            "gemm_output" if need_flatten else "linear_out"
+        )
         gemm_inputs = [gemm_input, k_val]
         if use_bias and b_val is not None:
             gemm_inputs.append(b_val)
@@ -455,7 +459,7 @@ class LinearPlugin(PrimitiveLeafPlugin):
             final_output: ir.Value = builder.Reshape(
                 gemm_result,
                 final_shape_c,
-                _outputs=[ctx.fresh_name("out")],
+                _outputs=[ctx.fresh_name("linear_out")],
             )
             if result_dtype is not None:
                 final_output.type = ir.TensorType(result_dtype)
@@ -507,7 +511,7 @@ class LinearPlugin(PrimitiveLeafPlugin):
         final_output = builder.Reshape(
             gemm_result,
             final_shape,
-            _outputs=[ctx.fresh_name("out")],
+            _outputs=[ctx.fresh_name("linear_out")],
         )
         if result_dtype is not None:
             final_output.type = ir.TensorType(result_dtype)

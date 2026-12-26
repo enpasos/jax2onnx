@@ -167,11 +167,9 @@ def _use_einsum(node: ir.Node, names: FreshNames) -> None:
     left, right = node.inputs
     if left is None or right is None or left.shape is None or right.shape is None:
         return
-    node.op_type = "Einsum"
+    names.change_operator(node, "Einsum")
     equation: str = _matmul_equation(len(left.shape), len(right.shape))
     node.attributes["equation"] = ir.AttrString("equation", equation)
-    if node.name and "MatMul" in node.name:
-        node.name = names.fresh(node.name.replace("MatMul", "Einsum"))
 
 
 def _multiplies_its_input(sigmoid: ir.Node) -> bool:

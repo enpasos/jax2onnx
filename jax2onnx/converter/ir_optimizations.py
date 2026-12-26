@@ -48,7 +48,7 @@ from .known_shapes import (
 )
 from .sub_byte_loop_state import carry_sub_byte_loop_state_as_bytes
 from .value_metadata import complete_value_metadata
-from .work_types import FreshNames, attribute_graphs
+from .work_types import FreshNames, attribute_graphs, name_with_operator
 from .dequantize_placement import (
     move_dequantize_below_layout_ops,
     dequantize_in_loop_bodies,
@@ -1950,7 +1950,7 @@ def rewrite_mul_sigmoid_as_swish_ir(graph: ir.Graph) -> None:
                 inputs=[x_val],
                 outputs=[new_out],
                 # The Sigmoid can stay and serve several products.
-                name=(node.name or "Mul").replace("Mul", "Swish"),
+                name=name_with_operator(node, "Swish"),
                 metadata_props=dict(node.metadata_props),
             )
             graph.insert_before(node, swish_node)

@@ -137,7 +137,9 @@ class TransposePlugin(PrimitiveLeafPlugin):
 
         # Inputs/outputs
         x_val = ctx.get_value_for_var(x_var, name_hint=ctx.fresh_name("x"))
-        out_spec = ctx.get_value_for_var(y_var, name_hint=ctx.fresh_name("y"))
+        out_spec = ctx.get_value_for_var(
+            y_var, name_hint=ctx.fresh_name("transpose_out")
+        )
 
         desired_name = getattr(out_spec, "name", None) or ctx.fresh_name("Transpose")
         producer = getattr(out_spec, "producer", lambda: None)
