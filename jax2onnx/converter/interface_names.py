@@ -11,51 +11,19 @@ dictionary. A change inside the function does not change them.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
-import sys
+from collections.abc import Iterator, Sequence
 from typing import Any
 
-from jax.tree_util import (
-    DictKey,
-    FlattenedIndexKey,
-    SequenceKey,
-    keystr,
-    tree_flatten_with_path,
-)
+from jax.tree_util import DictKey, FlattenedIndexKey, SequenceKey
 import onnx_ir as ir
 
 from .branch_outputs import copy_output
+from .pytree_io import leaves_with_paths, path_name, unique_names
 from .work_types import FreshNames, attribute_graphs
 
 
-def _is_variable(value: object) -> bool:
-    """Whether ``value`` is a variable of Flax NNX, which holds its array as ``value``."""
-    nnx = sys.modules.get("flax.nnx")
-    return nnx is not None and isinstance(value, nnx.Variable)
-
-
 def _paths(result: Any) -> list[tuple[Any, ...]]:
-    """The place of every array; the array of a variable has the place of the variable."""
-    paths: list[tuple[Any, ...]] = []
-    for path, leaf in tree_flatten_with_path(result, is_leaf=_is_variable)[0]:
-        if _is_variable(leaf):
-            for inner, _ in tree_flatten_with_path(leaf)[0]:
-                paths.append((*path, *inner[1:]))
-        else:
-            paths.append(path)
-    return paths
-
-
-def _unique_names(names: Iterable[str]) -> list[str]:
-    """Append a counter to every repeated name."""
-    unique: dict[str, None] = {}
-    for name in names:
-        candidate, count = name, 0
-        while candidate in unique:
-            count += 1
-            candidate = f"{name}_{count}"
-        unique[candidate] = None
-    return list(unique)
+    return [path for path, _ in leaves_with_paths(result)]
 
 
 def default_output_names(result: Any) -> list[str]:
@@ -67,8 +35,26 @@ def default_output_names(result: Any) -> list[str]:
             first = DictKey(f"out_{first.idx}")
         elif isinstance(first, FlattenedIndexKey):
             first = DictKey(f"out_{first.key}")
-        names.append(keystr((first, *rest), simple=True, separator=".") or "out_0")
-    return _unique_names(names)
+        names.append(path_name((first, *rest)) or "out_0")
+    return unique_names(names)
+
+
+def given_output_names(result: Any, given: Sequence[str]) -> list[str]:
+    """Apply one name per array, or one name per returned element."""
+    paths = _paths(result)
+    if len(given) == len(paths):
+        return list(given)
+    several = type(result) in (tuple, list)
+    if len(given) != (len(result) if several else 1):
+        raise ValueError(
+            f"output_names length ({len(given)}) must match traced outputs "
+            f"({len(paths)})."
+        )
+    if several:
+        paths = [(DictKey(given[path[0].idx]), *path[1:]) for path in paths]
+    else:
+        paths = [(DictKey(given[0]), *path) for path in paths]
+    return unique_names(map(path_name, paths))
 
 
 def _values(graph: ir.Graph) -> Iterator[ir.Value]:
@@ -98,7 +84,7 @@ def name_interface(
     for value, given in zip(graph.inputs, input_names or ()):
         names[value] = given or names[value]
     if not outputs_given:
-        output_names = _unique_names([*names.values(), *output_names])[len(names) :]
+        output_names = unique_names([*names.values(), *output_names])[len(names) :]
 
     fresh = FreshNames(model)
     for index, name in enumerate(output_names):

@@ -1,7 +1,7 @@
 # Roadmap
 
-This page describes the goals for version 1.0.0 and the changes in the current
-version.
+This page describes the goals for version 1.0.0 and the changes in the upcoming
+and the current version.
 
 <a id="towards-jax2onnx-100"></a>
 
@@ -45,6 +45,39 @@ without surprises.
   type of `to_onnx` from its arguments. The converter uses
   [precise types](../developer_guide/advanced_topics/onnx_ir_typing_how_to.md) and
   explains where `Any` is necessary.
+
+## Upcoming version: 0.23.0
+
+Existing calls of `to_onnx` keep working. The inputs and outputs of an exported model keep
+their names and dtypes.
+
+### Models with state
+
+- **Inputs and outputs can be pytrees,** such as a dictionary or an `nnx.State`. Every
+  array becomes an input or output with a name such as `state.norm.mean`. A model can
+  take its state, for example a cache, and return the new one.
+- **Random keys can be inputs,** as in `to_onnx(sample, [jax.random.key(0)])`. In the
+  model, a key consists of its two `uint32` words.
+
+### Comparison with JAX
+
+- **`python -m jax2onnx.validation`** checks an installation without a checkout. The
+  documentation contains the [results of each release](validation_results.md).
+- **More browsers.** `allclose(..., runtime=...)` runs a model in Node.js, Chromium,
+  Firefox or WebKit. Before, this needed a checkout and supported Node.js and Chromium.
+- **`allclose(..., optimize=True)`** turns on the graph optimizations of the runtime.
+- **`allclose` warns if a dtype is different.** From version 1.0, it will return `False`
+  then.
+
+### Type information and errors
+
+- **Editors and type checkers know the public interface.** The package contains its type
+  information. The return type of `to_onnx` follows from `return_mode`, and
+  `@onnx_function` keeps the type of a function or class.
+- **`output_path` without `return_mode="file"` gives a warning,** because no file is
+  written.
+- **Errors about [declared state](../user_guide/state_inputs.md)** name the exported
+  function, no longer an internal one.
 
 <a id="upcoming-version-0220"></a>
 

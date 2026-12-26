@@ -35,6 +35,7 @@ These rules keep both parts separate and the exports correct:
 | --- | --- |
 | `user_interface.py` | Public functions: checks the arguments, saves the file |
 | `converter/conversion_api.py` | Runs the steps of a conversion |
+| `converter/pytree_io.py` | Turns arguments and results that are pytrees into inputs and outputs |
 | `converter/lowering_dispatch.py` | Calls the plugin of each equation |
 | `converter/lowering_registry.py` | Stores the registered plugins |
 | `converter/output_binding.py` | Checks that the inputs and outputs of an equation are bound |
@@ -49,6 +50,8 @@ These rules keep both parts separate and the exports correct:
 | `converter/int64_extrema.py`, `unsupported_fusions.py`, `branch_outputs.py`, `random_seeds.py` | Avoid errors of ONNX Runtime |
 | `converter/ir_postprocess.py` | Removes shape details that could be wrong at run time |
 | `plugins/plugin_system.py` | Registers plugins, activates their patches, implements `@onnx_function` |
+| `_comparison.py`, `validation/` | Compares exported models with JAX |
+| `_web/` | Runs models with ONNX Runtime Web |
 | `_compat/jax.py` | Contains everything that differs between JAX versions |
 
 <a id="conversion-pipeline-detailed"></a>
@@ -57,8 +60,8 @@ These rules keep both parts separate and the exports correct:
 
 ### 1. Tracing
 
-- Input shapes become `jax.ShapeDtypeStruct` objects. A name such as `"B"` becomes
-  a symbolic dimension of JAX, the same one in all inputs.
+- Every array in `inputs` becomes a `jax.ShapeDtypeStruct`. A name such as `"B"`
+  becomes a symbolic dimension of JAX, the same one in all inputs.
 - The [patches](plugin_system.md#patch-a-public-function) of the plugins become
   active. A patched function such as `jnp.concatenate` or `nnx.Linear.__call__`
   appears as one equation in the JAXPR, instead of the many primitives inside it.

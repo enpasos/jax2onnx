@@ -10,11 +10,11 @@ import jax.core as jax_core
 import jax.numpy as jnp
 import numpy as np
 import onnx_ir as ir
-from equinox.nn._normalisation import sentinel as _SENTINEL
 from jax.core import ShapedArray
 from jax.extend.core import Primitive
 from jax.interpreters import batching
 
+from jax2onnx._compat.equinox import normalization_sentinel as _SENTINEL
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import (
     DimInput,

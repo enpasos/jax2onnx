@@ -7,10 +7,14 @@ from typing import Any
 import equinox as eqx
 import numpy as np
 import onnx_ir as ir
-from equinox._unvmap import unvmap_all_p, unvmap_any_p, unvmap_max_p
 from equinox.internal import select_if_vmap_p
-from equinox.internal._nontraceable import nonbatchable_p
 
+from jax2onnx._compat.equinox import (
+    nonbatchable_p,
+    unvmap_all_p,
+    unvmap_any_p,
+    unvmap_max_p,
+)
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape

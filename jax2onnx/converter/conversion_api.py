@@ -55,7 +55,11 @@ from .bfloat16_legalization import legalize_bfloat16_operators
 from .branch_outputs import separate_outputs
 from .ir_versions import raise_ir_version_for_dtypes
 from .ir_optimizations import optimize_graph
-from .interface_names import default_output_names, name_interface
+from .interface_names import (
+    default_output_names,
+    given_output_names,
+    name_interface,
+)
 from .runtime_types import use_supported_types
 from .int64_extrema import compare_int64_exactly
 from .random_seeds import seed_nested_random_operators
@@ -688,31 +692,41 @@ def _trace_to_jaxpr(
     input_params: Optional[Mapping[str, object]],
     inputs_as_nchw: Optional[Sequence[int]],
     outputs_as_nchw: Optional[Sequence[int]],
-    input_names: Optional[Sequence[Optional[str]]],
+    input_names: Optional[Sequence[str]],
     output_names: Optional[Sequence[str]],
+    source: Optional[Callable[..., Any]] = None,
+    assemble: Callable[[Sequence[Any]], Sequence[Any]] = tuple,
 ) -> _TraceResult:
     sds_list = _as_sds_list(inputs)
     native_specs = jax.eval_shape(lambda *values: values, *sds_list)
     for index, (spec, native_spec) in enumerate(zip(sds_list, native_specs)):
-        canonical = np.dtype(native_spec.dtype)
-        if canonical != np.dtype(spec.dtype):
+        canonical = native_spec.dtype
+        if canonical != spec.dtype:
             raise ValueError(
                 f"Input {index} dtype {spec.dtype} would be narrowed to {canonical}; "
                 "configure JAX first, for example with jax.enable_x64()."
             )
     frozen_params: Dict[str, object] = dict(input_params or {})
-    default_names: list[str] = []
+    traced_output_names: list[str] = []
 
     def _wrapped(*xs: Any) -> Any:
         result = fn(*xs, **frozen_params)
-        default_names[:] = default_output_names(result)
+        traced_output_names[:] = (
+            default_output_names(result)
+            if output_names is None
+            else given_output_names(result, output_names)
+        )
         return result
 
     # JAX then names the function of the user, not this one, in its errors.
-    setattr(_wrapped, "__wrapped__", _function_for_messages(fn))
+    named = _function_for_messages(fn if source is None else source)
+    setattr(_wrapped, "__wrapped__", named)
+    if source is not None and source is not fn:
+        # Declared state follows the arguments of ``source``.
+        setattr(_wrapped, "__signature__", inspect.signature(fn))
 
     with _activate_plugin_worlds(), _explain_undecided_sizes(sds_list):
-        closed = jax.make_jaxpr(_wrapped)(*sds_list)
+        closed = jax.make_jaxpr(_wrapped)(*assemble(sds_list))
     if os.environ.get("J2O_PRINT_JAXPR", "0") == "1":
         try:
             print(f"JAXPR: {closed.jaxpr.pretty_print()}")
@@ -723,10 +737,6 @@ def _trace_to_jaxpr(
     if input_names is not None and len(input_names) != len(jpr.invars):
         raise ValueError(
             f"input_names length ({len(input_names)}) must match traced positional inputs ({len(jpr.invars)})."
-        )
-    if output_names is not None and len(output_names) != len(jpr.outvars):
-        raise ValueError(
-            f"output_names length ({len(output_names)}) must match traced outputs ({len(jpr.outvars)})."
         )
     validated_inputs_as_nchw = _validate_layout_indices(
         inputs_as_nchw,
@@ -746,7 +756,7 @@ def _trace_to_jaxpr(
         frozen_params=frozen_params,
         inputs_as_nchw=validated_inputs_as_nchw,
         outputs_as_nchw=validated_outputs_as_nchw,
-        output_names=default_names if output_names is None else list(output_names),
+        output_names=traced_output_names,
     )
 
 
@@ -770,17 +780,24 @@ def to_onnx(
     protective_clone: bool = True,
     inputs_as_nchw: Optional[Sequence[int]] = None,
     outputs_as_nchw: Optional[Sequence[int]] = None,
-    input_names: Optional[Sequence[Optional[str]]] = None,
+    input_names: Optional[Sequence[str]] = None,
     output_names: Optional[Sequence[str]] = None,
     normalization_mode: str = "auto",
     strict_optimizer_failures: Optional[bool] = None,
     state: Optional[StateInputs] = None,
+    source: Optional[Callable[..., Any]] = None,
+    assemble: Callable[[Sequence[Any]], Sequence[Any]] = tuple,
 ) -> ir.Model:
     """
     Build an ONNX-IR model in three phases:
     1) Trace JAX to ClosedJaxpr with symbolic shapes.
     2) Lower to onnx_ir (plugins; function bodies allowed).
     3) Run a single IR-wide optimization pass (cross-node cleanups).
+
+    ``inputs`` has one entry for each input of the model. ``assemble`` makes the
+    arguments of ``fn`` from such a list, because an argument can be a pytree.
+    Errors name ``source``, the callable that the caller exports; ``fn`` may be a
+    wrapper around it.
     """
     trace = _trace_to_jaxpr(
         fn=fn,
@@ -790,6 +807,8 @@ def to_onnx(
         outputs_as_nchw=outputs_as_nchw,
         input_names=input_names,
         output_names=output_names,
+        source=source,
+        assemble=assemble,
     )
     # Typed PRNG keys have no ONNX dtype; in every prng_mode they travel as
     # their uint32 key data.
