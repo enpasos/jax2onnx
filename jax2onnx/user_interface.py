@@ -517,104 +517,61 @@ def to_onnx(
     **removed_options: Never,
 ) -> Union[onnx.ModelProto, ir.Model, str]:
     """
-    Converts a JAX function or model into an ONNX model.
+    Export a JAX function or model to ONNX.
 
-    This function serves as the main entry point for converting JAX/Flax models to ONNX format.
-    It supports dynamic shapes and additional keyword configuration.
-    Precision follows the prepared JAX computation and caller configuration.
-    Shape-only inputs default to FP32; use typed inputs to request other dtypes.
+    The exported model keeps the dtypes of the JAX computation. An input that is
+    given as a shape has the dtype `float32`.
 
     Args:
-        fn: The JAX function or Flax module to convert.
-        inputs: Sequence of input specifications. Each entry may be:
-            * a `jax.ShapeDtypeStruct` (or `jax.core.ShapedArray`);
-            * any array-like object exposing `.shape` and `.dtype`
-              (e.g. `jax.Array`, `np.ndarray`);
-            * a tuple/list of ints/strs describing the desired shape.
-              Example: `[('B', 128), (1, 10)]` implies two inputs, the first with a dynamic batch dimension 'B' and fixed size 128;
-            * a pytree of the entries above, such as a dict or an `nnx.State`.
-              Each array in it becomes a model input named after its path,
-              for example `in_0.encoder.mean`. A typed PRNG key becomes a
-              `uint32` input with the words of the key.
-        input_params: Keyword arguments supplied when tracing the callable,
-            such as `"deterministic"` flags. These are normally fixed at export.
-            Referenced values required by ONNX Functions may become graph inputs;
-            inspect the exported interface before treating a flag as runtime input.
-        model_name: Name to give the ONNX model. Defaults to "jax_model".
-        opset: ONNX opset version to target. Defaults to 23.
-        record_primitive_calls_file: Optional path to a file. If provided,
-            details of each JAX primitive encountered during conversion will be
-            recorded to this file. This log can be used by developers to manually
-            create new test cases. Defaults to None (disabled).
-        return_mode: Output mode. `"proto"` (default) returns an ONNX ModelProto,
-            `"ir"` returns the intermediate onnx_ir.Model, and `"file"`
-            serialises directly to disk.
-        output_path: Destination path (str or PathLike) required when `return_mode` is
-            `"file"`. Ignored otherwise.
-        inputs_as_nchw: Optional sequence of input indices (0-based) that should be treated as NCHW layout.
-            If specified for an input, jax2onnx assumes the external input is NCHW and will automatically
-            transpose it to NHWC before feeding it to the JAX graph (which typically expects NHWC for images).
-            This allows the exported ONNX model to accept NCHW inputs while preserving correct graph semantics.
-        outputs_as_nchw: Optional sequence of output indices (0-based) that should be treated as NCHW layout.
-            If specified for an output, jax2onnx assumes the external output should be NCHW and will automatically
-            transpose the NHWC output derived from JAX graph to NCHW before returning it.
-        input_names: Optional sequence of names for positional model inputs.
-            When provided, names are assigned by positional index (0-based) after conversion.
-            The name of a pytree input is the prefix of the names of its arrays.
-            These names do not apply to entries supplied through `input_params`.
-        output_names: Optional sequence of names for model outputs (0-based).
-            Names are assigned after conversion in output order.
-        export_mode: Serialization profile. `"standard"` preserves the existing
-            file behavior, spilling large initializers into `.onnx.data` sidecars
-            when needed. `"web"` writes a single self-contained `.onnx` file for
-            browser/WASM deployment via `onnxruntime-web`. This only affects
-            `return_mode="file"`; `"proto"` and `"ir"` return values are unchanged.
-        normalization_mode: Export policy for normalization plugins that offer
-            both native ONNX operators and explicit graphs. `"auto"` (default)
-            follows a two-step policy: choose the most reproducibly accurate
-            implementation in a defined test environment and fix its acceptance
-            bounds; then permit a native replacement only if it meets those
-            bounds. Export does not benchmark each model. The current selection
-            is explicit for Flax NNX and Linen GroupNorm, and Equinox, Flax
-            NNX, and Linen RMSNorm and LayerNorm. Fixed
-            comparative bounds currently cover selected LayerNorm cases,
-            not GroupNorm or RMSNorm. `"prefer_native"` requests a native operator
-            when eligible (`LayerNormalization` from opset 17, fast-variance
-            `GroupNormalization` from 21, `RMSNormalization` from 23), falling
-            back to the explicit graph otherwise. Eligibility is determined
-            by the plugin and opset, without a per-model accuracy check. Linen
-            LayerNorm with use_fast_variance=False traces JAX in every mode.
-            `"force_decomposed"` selects the explicit graph. Runtime graph optimization is separate from
-            the exported representation. See the user guide for tested limits.
-        prng_mode: The default `"threefry"` reproduces JAX's random bits for a
-            given key with `jax_threefry_partitionable=True` (the JAX default).
-            Floating samples can differ slightly due to rounding. It needs opset
-            18 or later; samplers that build floats from bits, such as `uniform`
-            and `normal`, use `BitCast` from opset 26 and an exact arithmetic
-            equivalent below it. `"onnx"` asks for ONNX random operators, which
-            ignore the key and give other samples than JAX. `split`, `fold_in`
-            and `key` use Threefry in both modes.
-        state: Optional sequence of `StateInput` entries. Each names one array
-            that is a pytree leaf of `fn` and exports it as a graph input with
-            the array as its saved default, instead of a constant.
-            Declared arrays are traced as inputs, so the export cannot read
-            their values. See the user guide page on model state inputs.
-        allow_unused_state: Leave declared arrays that the exported computation
-            does not read out of the model instead of raising.
+        fn: The JAX function, or the Flax or Equinox module, to export.
+        inputs: One entry for each positional argument of `fn`. An entry is a
+            shape such as `("B", 128)`, a `jax.ShapeDtypeStruct`, or an array, of
+            which only the shape and the dtype are used. A string in a shape names
+            a variable dimension. An entry can also be a pytree of these, such as a
+            dictionary or an `nnx.State`. Each array in it becomes an input named
+            after its path, for example `in_0.encoder.mean`. A typed PRNG key
+            becomes a `uint32` input with the words of the key.
+        input_params: Keyword arguments for `fn`, such as
+            `{"deterministic": True}`. They are fixed at export. If a dropout layer
+            or an ONNX function receives such a value, it becomes a graph input.
+        model_name: Name of the ONNX graph.
+        opset: Target ONNX opset.
+        record_primitive_calls_file: Path of a file to which the export writes each
+            JAX primitive that it meets, for debugging.
+        return_mode: `"proto"` returns an `onnx.ModelProto`, `"ir"` returns an
+            `onnx_ir.Model`, and `"file"` writes the model to `output_path`.
+        output_path: Path of the file for `return_mode="file"`.
+        inputs_as_nchw: Indices of the inputs that the ONNX model accepts in the
+            layout NCHW, while `fn` expects NHWC.
+        outputs_as_nchw: Indices of the outputs that the ONNX model returns in the
+            layout NCHW, while `fn` returns NHWC.
+        input_names: Names of the graph inputs, in the order of `inputs`. For a
+            pytree, the name is the first part of the names of its arrays.
+        output_names: Names of the graph outputs.
+        export_mode: `"standard"` stores large weights in a second file next to
+            `output_path`. `"web"` writes a single file for ONNX Runtime Web. This
+            option only matters for `return_mode="file"`.
+        normalization_mode: `"auto"` exports normalization layers in the form that
+            jax2onnx prefers for its accuracy. `"prefer_native"` uses the operators
+            `LayerNormalization`, `GroupNormalization` and `RMSNormalization` where
+            possible, `"force_decomposed"` always uses basic operators.
+        prng_mode: `"threefry"` produces the same random bits as JAX for the same
+            key. `"onnx"` exports `jax.random` with the random operators of ONNX,
+            which ignore the key.
+        state: Weights to export as named graph inputs with a saved default, one
+            `StateInput` for each array.
+        allow_unused_state: Leave out arrays in `state` that the exported model
+            does not use, instead of raising an error.
 
     Returns:
-        * If `return_mode="proto"` (default): Returns an `onnx.ModelProto` object.
-        * If `return_mode="ir"`: Returns an `onnx_ir.Model` object (intermediate representation).
-        * If `return_mode="file"`: Returns the string path to the saved file.
+        The model, or for `return_mode="file"` the path of the file.
 
     Raises:
-        ValueError: If an argument has an invalid value, for example a size of -1 in
-            `inputs`, or if `return_mode="file"` has no `output_path`.
-        TypeError: If an argument has the wrong type, for example if `inputs` is not
-            a list with one entry for each argument.
-        UnfaithfulExportError: If the model would behave differently from JAX.
-            The message names the operation, explains the difference and lists
-            the choices to proceed.
+        TypeError: If an argument is unknown or has the wrong type.
+        ValueError: If an argument has an invalid value, or if `output_path` is
+            missing for `return_mode="file"`.
+        UnfaithfulExportError: If the model would behave differently from `fn`. The
+            message explains the difference and lists the ways to proceed.
 
     Example:
         ```python
@@ -627,18 +584,11 @@ def to_onnx(
             return jnp.dot(x, w) + b
 
 
-        input_specs = [
-            ("B", 32),  # x: [Batch, 32]
-            (32, 10),  # w: [32, 10]
-            (10,),  # b: [10]
-        ]
-
         to_onnx(
             linear,
-            inputs=input_specs,
-            model_name="linear_model",
+            inputs=[("B", 32), (32, 10), (10,)],
             return_mode="file",
-            output_path="linear_model.onnx",
+            output_path="linear.onnx",
         )
         ```
     """
@@ -855,32 +805,21 @@ def onnx_function(
     type: Optional[str] = None,  # noqa: A002 - user-facing keyword
 ) -> Union[Callable[..., Any], OnnxFunctionDecorator]:
     """
-    Decorator to mark a function or class as an ONNX function.
-
-    This decorator is used to indicate that a function or class should be converted to
-    an ONNX function node when included in a model. It allows the function to be traced
-    and exported as a reusable component with its own namespace in the ONNX graph.
+    Keep a function or a class as a named, reusable function in the ONNX model.
 
     Args:
-        target: The target function or class to decorate. When omitted, the decorator
-            must be called with parentheses.
-        unique: If True, reuse a single ONNX Function definition for all call sites
-            that share the same callable type and captured parameters.
-        namespace: Custom domain prefix for the emitted FunctionProto. Defaults to
-            ``"custom"`` when omitted.
-        name: Optional human-readable base name for the ONNX function. When set,
-            this overrides the callable's Python name for the function `op_type`
-            and FunctionProto name; the domain still derives from ``namespace``.
-        type: Alias for ``name``; preferred keyword for setting the function
-            `op_type`/display name in ONNX. If both ``name`` and ``type`` are
-            supplied, ``type`` takes precedence.
+        target: The function or class. Omit it to pass options, as in
+            `@onnx_function(unique=True)`.
+        unique: Let modules with equal weights share one definition.
+        namespace: First part of the ONNX domain. The default is `"custom"`.
+        name: Name of the ONNX function. The default is the name in Python.
+        type: The same as `name`. If both are given, `type` is used.
 
     Raises:
-        ValueError: If the same target is decorated again with a conflicting
-            namespace or display-name override.
+        ValueError: If the target is decorated again with another name or namespace.
 
     Returns:
-        The decorated function or class with ONNX function capabilities.
+        The decorated function or class.
 
     Example:
         ```python
@@ -891,18 +830,17 @@ def onnx_function(
 
 
         @onnx_function
-        def my_custom_op(x, y):
+        def sine_product(x, y):
             return jnp.sin(x) * y
 
 
         @onnx_function
         class MLPBlock(nnx.Module):
-            def __init__(self, features, rngs):
+            def __init__(self, features, *, rngs):
                 self.dense = nnx.Linear(features, features, rngs=rngs)
-                self.activation = nnx.relu
 
             def __call__(self, x):
-                return self.activation(self.dense(x))
+                return nnx.relu(self.dense(x))
         ```
     """
 
@@ -928,29 +866,32 @@ def allclose(
     **removed_options: Never,
 ) -> Tuple[bool, str]:
     """
-    Checks if JAX and ONNX Runtime outputs remain numerically close.
+    Compare an exported model in ONNX Runtime with the JAX function.
+
+    The function compares the shapes, dtypes and values of all outputs. By default,
+    ONNX Runtime runs on the CPU without graph optimizations.
 
     Args:
-        fn: JAX callable to compare against the exported ONNX model.
-        onnx_model_path: Path to a serialized model that ORT can execute.
-        inputs: Concrete input arrays (or shape tuples, which will be sampled).
-        input_params: Optional keyword arguments applied to both call sites.
-        rtol: Relative tolerance for floating-point comparisons.
-        atol: Absolute tolerance for floating-point comparisons.
-        inputs_as_nchw: Positions of image inputs exported in the NCHW layout.
-            Pass the images themselves in the layout of ``fn`` (NHWC).
-        outputs_as_nchw: Positions of image outputs exported in the NCHW layout.
-        runtime: Where the model runs: ``"cpu"`` for ONNX Runtime in this process,
-            ``"node"`` for ONNX Runtime Web in Node.js, or ``"chromium"``,
-            ``"firefox"`` or ``"webkit"`` for ONNX Runtime Web in that browser.
-            The web runtimes need Node.js and the npm package ``onnxruntime-web``
-            in the working directory or above it. Browsers also need ``playwright``.
-        optimize: Whether ONNX Runtime optimizes the graph, which is its default in
-            an application. Otherwise every node runs as it was exported.
+        fn: The JAX function or module.
+        onnx_model_path: Path of the exported model.
+        inputs: Input arrays, in the layout that `fn` expects. For a list of shapes,
+            random `float32` values are used.
+        input_params: Keyword arguments for `fn`. If the ONNX model has inputs with
+            the same names, it receives the values, too.
+        rtol: Relative tolerance.
+        atol: Absolute tolerance.
+        inputs_as_nchw: The same value as in the call of `to_onnx`.
+        outputs_as_nchw: The same value as in the call of `to_onnx`.
+        runtime: Where the model runs: `"cpu"` for ONNX Runtime in this process,
+            `"node"` for ONNX Runtime Web in Node.js, or `"chromium"`, `"firefox"` or
+            `"webkit"` for ONNX Runtime Web in this browser. ONNX Runtime Web needs
+            Node.js and the npm package `onnxruntime-web` in the working directory
+            or above it. A browser also needs the package `playwright`.
+        optimize: Let ONNX Runtime optimize the graph, as it does by default in an
+            application.
 
     Returns:
-        `(is_match, message)` where `is_match` indicates success and `message`
-        provides context when a mismatch occurs.
+        `(matches, message)`. The message describes the first difference.
 
     Example:
         ```python
@@ -959,26 +900,18 @@ def allclose(
         from jax2onnx import allclose, to_onnx
 
 
-        def my_func(x):
+        def model(x):
             return jnp.sin(x)
 
 
-        model_path = to_onnx(
-            my_func,
+        path = to_onnx(
+            model,
             inputs=[("B", 10)],
             return_mode="file",
-            output_path="my_model.onnx",
+            output_path="model.onnx",
         )
-
-        validation_inputs = [(5, 10)]
-        is_match, msg = allclose(
-            my_func,
-            model_path,
-            inputs=validation_inputs,
-            atol=1e-5,
-        )
-
-        assert is_match, f"Validation failed: {msg}"
+        matches, message = allclose(model, path, inputs=[(5, 10)])
+        assert matches, message
         ```
     """
 
@@ -1046,34 +979,32 @@ def allclose_onnxruntime_web(
     npm_directory: Optional[PathLikeStr] = None,
 ) -> Tuple[bool, str]:
     """
-    Validate that `onnxruntime-web/wasm` matches Python ONNX Runtime CPU output.
+    Compare a model in ONNX Runtime Web with ONNX Runtime on the CPU.
 
-    This helper needs no JAX function. It executes the serialized model once with
-    Python `onnxruntime` on `CPUExecutionProvider`, then executes the same model
-    and feeds through `onnxruntime-web/wasm`. Use `allclose(..., runtime="node")`
-    to compare the Web output with JAX.
+    The function does not run JAX. To compare ONNX Runtime Web with JAX, use
+    `allclose(..., runtime="node")`.
 
     Args:
-        onnx_model_path: Path to a serialized ONNX model, typically produced with
-            `to_onnx(..., return_mode="file", export_mode="web")`.
-        inputs: Concrete input arrays (or shape tuples, which will be sampled).
-        input_params: Optional named ONNX inputs that correspond to runtime
-            parameters materialized during export.
-        rtol: Relative tolerance for output comparison.
-        atol: Absolute tolerance for output comparison.
-        inputs_as_nchw: Optional sequence of input indices that should be
-            transposed from NHWC validation arrays to NCHW ONNX feeds.
-        node_command: Node.js executable used to run the Web/WASM validator.
-        runner: `"node"` for Node.js, or `"chromium"`, `"firefox"` or `"webkit"`
-            for a browser started by Playwright. If omitted, the environment
-            variable `JAX2ONNX_ONNXRUNTIME_WEB_RUNNER` is used, or else `"node"`.
-            `"chrome"` and `"browser"` are other names of `"chromium"`.
-        npm_directory: Directory with the npm packages `onnxruntime-web` and, for
-            a browser, `playwright`. The working directory if omitted.
+        onnx_model_path: Path of a model that was exported with
+            `return_mode="file"` and `export_mode="web"`.
+        inputs: Input arrays, in the layout that the JAX function expects. For a
+            list of shapes, random `float32` values are used.
+        input_params: Values for graph inputs that were created from
+            `input_params` during the export.
+        rtol: Relative tolerance.
+        atol: Absolute tolerance.
+        inputs_as_nchw: The same value as in the call of `to_onnx`.
+        node_command: Command that starts Node.js.
+        runner: `"node"` runs the model in Node.js, and `"chromium"`, `"firefox"` or
+            `"webkit"` in this browser. The default is the value of the environment
+            variable `JAX2ONNX_ONNXRUNTIME_WEB_RUNNER`, or `"node"` if it is not
+            set. `"chrome"` and `"browser"` are other names of `"chromium"`.
+        npm_directory: Folder with the npm packages `onnxruntime-web` and, for a
+            browser, `playwright`. The default is the working directory.
 
     Returns:
-        `(is_match, message)` where `is_match` indicates success and `message`
-        contains the largest difference or failure details.
+        `(matches, message)`. The message describes the largest difference or the
+        error.
 
     Example:
         ```python
@@ -1081,16 +1012,10 @@ def allclose_onnxruntime_web(
 
         from jax2onnx import allclose_onnxruntime_web
 
-
-        is_match, message = allclose_onnxruntime_web(
-            "model.web.onnx",
-            inputs=[np.zeros((2, 10), dtype=np.float32)],
-            rtol=1e-5,
-            atol=1e-5,
-            runner="node",
+        matches, message = allclose_onnxruntime_web(
+            "model.onnx", inputs=[np.zeros((2, 10), dtype=np.float32)]
         )
-
-        assert is_match, message
+        assert matches, message
         ```
     """
 

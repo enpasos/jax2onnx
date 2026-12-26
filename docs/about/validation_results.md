@@ -1,16 +1,14 @@
 # Validation Results
 
-Before a release, the installed package exports the models on this page, runs them
-and compares the results with JAX. The numbers are the largest absolute difference
-of all outputs and input sizes. Each model passes the ONNX checker with full shape
-inference.
+Before a release, the installed package exports the models on this page, runs them and
+compares the results with JAX. Each number is the largest absolute difference of all
+outputs and input sizes. Every model also passes the ONNX checker with shape inference.
 
-The browsers run the models with ONNX Runtime Web and WebAssembly. Float32 and
-float64 results usually differ in the last digits, because JAX and ONNX Runtime add
-numbers in a different order.
+The browsers run the models with ONNX Runtime Web and WebAssembly. Results usually differ
+in the last digits, because JAX and ONNX Runtime add numbers in a different order.
 
-To repeat the validation with your versions, see
-[Check an Installation](../user_guide/validation.md#check-an-installation).
+To repeat the comparison with your versions, see
+[Check an installation](../user_guide/validation.md#check-an-installation).
 
 ## Results
 

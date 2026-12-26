@@ -1,8 +1,24 @@
-# Equinox NN Coverage Checklist
+---
+hide:
+  - toc
+---
 
-## Scope
-- Source list: all `equinox.nn.*` API anchors discovered from: `https://docs.kidger.site/equinox/api/nn/`
-- Coverage signal: `jax_doc`, `jaxpr_primitive`, and `component` metadata in `jax2onnx/plugins/**/*.py`.
+# Equinox NN Coverage
+
+This page compares the official [`equinox.nn` reference](https://docs.kidger.site/equinox/api/nn/)
+with the plugins of jax2onnx. A script creates it from the names in the plugins,
+without exporting a model. A covered function can therefore still lack support
+for some arguments or sizes; see [Known Limitations](known_limitations.md).
+Functions that were added to the reference after the last update of this page are
+not listed.
+
+| Status | Meaning |
+|:--|:--|
+| `covered` | jax2onnx has a plugin for it. |
+| `covered_indirect` | It uses the plugin of another function or primitive. |
+| `composite` | It is a helper, or it is built from other functions. It needs no plugin of its own. |
+| `out_of_scope` | It manages state or settings and is not a layer. It needs no plugin. |
+| `missing` | There is no plugin. |
 
 ## Snapshot
 - Total Equinox nn API entries: `128`
@@ -13,7 +29,7 @@
 - Missing dedicated Equinox coverage: `0`
 
 ## Full Checklist
-Legend: `covered`, `covered_indirect`, `composite`, `out_of_scope`, `missing`.
+`[x]` means that no plugin is missing, `[ ]` means that one is missing.
 
 | Checklist | Equinox API Entry | Status | Modules (signals) | Notes |
 |:--|:--|:--|:--|:--|

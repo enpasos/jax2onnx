@@ -1,77 +1,120 @@
-# Control-Flow Body Inputs (ONNX)
+# Subgraph Inputs
 
-Our IR-only pipeline still emits ONNX control-flow nodes, so plugin authors and optimizer work must respect the schema-defined subgraph contracts. Use this guide when touching `converter/ir_context.py`, the control-flow plugins, or the structural tests that verify body graphs (for example `tests/extra_tests/scan/`).
+Besides its main graph, an ONNX model can contain the branches of `If`, the bodies
+of `Loop`, and ONNX Functions. This page describes how these graphs get values
+from outside.
 
-## TL;DR
-- `If` exposes exactly one explicit input (`cond`). Branch graphs declare zero formal inputs and capture any extra tensors by name from the parent scope.
-- `Loop` forwards everything explicitly: `iteration_num`, `condition`, and N loop-carried values are provided to the body each iteration. Thread outer tensors through the carried tuple when they are not constants.
-- `jax.lax.scan` is currently lowered through ONNX `Loop`, not the ONNX `Scan` operator. Scanned inputs are passed explicitly into the loop body and sliced by iteration; nothing is implicitly captured.
+| Graph | JAX source | Values from outside |
+| --- | --- | --- |
+| Branch of `If` | `lax.cond` | Read directly. A branch has no inputs. |
+| Body of `Loop` | `lax.scan`, `lax.while_loop`, `lax.fori_loop` | Only through inputs |
+| ONNX Function | [`@onnx_function`](../../user_guide/onnx_functions.md) | Only through inputs |
 
-## `If`: implicit capture only
-The ONNX `If` node accepts a single boolean input. Both `then_branch` and `else_branch` Graph attributes must list zero inputs, so any tensor needed inside the branch is referenced directly by name and resolved from the enclosing graph. Exporters that try to add branch parameters fail schema validation (`input size of if-op should be 1`). Our lowering honours that contract—branch builders leave the input list empty and rely on `IRContext` to resolve captured values.
+ONNX also allows a `Loop` body to read values from outside directly. jax2onnx does
+not use this. The inputs of the node therefore show everything the loop depends on.
 
-Child contexts use `create_child_context(scope="control_flow", ...)`. Only
-`If` opts into `implicit_captures=True`. `require_value_for_var` first checks
-the local binding, then resolves the same JAX variable in the enclosing context.
-The captured value is mirrored by an `Identity` into a branch-local value and
-cached by variable identity. This preserves computed flags and tensor keyword
-arguments passed to nested ONNX Functions, regardless of the keyword name.
-An argument such as `deterministic=jnp.logical_not(deterministic)` must retain
-the negation; its name cannot substitute for its value.
+## Inputs of a loop body
 
-At the JAX tracing boundary, dynamic Function keywords are regular primitive
-operands. Their dependencies participate in branch inputs and dead-code
-elimination before ONNX lowering. Storing a tracer only in primitive parameters
-would let JAX discard its producer, leaving no variable binding to capture.
+The inputs and outputs of a body have a fixed order:
 
-Declared external BOOL parameters can also be resolved lazily by name when no
-JAX variable is supplied. Each nested Function receives captures through fresh
-formal inputs. No parent parameter-to-IR-value mapping is copied into a child.
-The initial trace retains named `input_params` promotion; Function-body tracing
-disables promotion of explicit Python values because forwarded flags already
-have operands. Control-flow contexts inherit that policy. Explicit `True` and
-`False` inside a Function therefore remain constants across nested If scopes.
-Omitted keywords in a Function body use the callee's default values instead of
-implicitly capturing a same-named export parameter.
-Function and Loop/scan contexts keep implicit captures disabled and require
-explicit inputs; an unknown variable raises an error rather than creating an
-unbound placeholder or selecting a similarly named parameter.
+| Inputs of the body | Outputs of the body |
+| --- | --- |
+| Number of the step | – |
+| Condition | Condition for the next step |
+| Values from outside that the body only reads | The same values |
+| Carried values | New carried values |
+| Arrays that `lax.scan` goes through | The same arrays |
+| – | Result of the step. `Loop` stacks the results of all steps. |
 
-## `Loop`: explicit interface
-`Loop` nodes receive an optional trip-count `M`, an optional initial condition, and N loop-carried initial values. Consequently, the body graph declares `iteration_num`, `condition`, and those N carried values as explicit inputs. Each iteration returns a continuation flag, the updated carried values, and optional scan outputs that map back to the parent node. When the body needs an outer tensor that is not constant, add it to the carried tuple (passing it through unchanged if necessary). This keeps dependencies explicit and aligns with ONNX Runtime’s validation. Our `fori_loop` and `scan` plugins rely on this ordering when constructing body graphs.
+- `lax.scan` becomes a `Loop`, not an ONNX `Scan`. Each step reads its slice of the
+  arrays with `Gather`.
+- `lax.while_loop` evaluates its condition before the loop for the first step, and
+  at the end of the body for the next one. The nodes of the condition therefore
+  occur twice.
+- After the conversion, a value in a loop body has a number of dimensions, but no
+  sizes. Tests cannot check the sizes there. Only the inputs and outputs of the body
+  keep them. ONNX Runtime needs them for the shape of a stacked result if the loop
+  runs no step.
 
-`LoopCallParameters` handles declared export flags that were Python values
-during tracing and therefore have no JAX operand. The first actual request
-adds a parent flag input, a fresh Loop-body formal, and an unchanged carried
-output. These internal outputs precede scan outputs and are removed before
-binding the JAX results. Nested Ifs and Loops can request the same flag through
-their enclosing context; unused parameters add no model inputs or Loop state.
-This mechanism never enables general implicit captures for Loop bodies.
+## Build a body
 
-`fori_loop` also carries closed-over JAX values as regular primitive operands
-and unchanged Loop state. Traced arrays are not stored as static primitive
-parameters or converted to NumPy during body construction.
+The helpers are in `plugins/jax/lax/_control_flow_utils.py`. The shortest examples
+are `cond.py` and `fori_loop.py` in the same folder.
 
-## `jax.lax.scan`: Loop lowering with explicit sequence state
-`jax.lax.scan` lowers to ONNX `Loop`. When `xs=None`, the loop body receives the
-standard Loop header plus explicit constant/carry state. When scan inputs are
-present, the outer sequence tensors are passed explicitly as loop-carried state;
-the body gathers the current per-step slice by iteration index and returns the
-sequence state unchanged. It yields updated carry values plus scan outputs that
-the parent graph stacks or reshapes as required. Tests under
-`tests/extra_tests/scan/` assert these invariants so regressions surface quickly.
+1. Create a context: `body = make_subgraph_context(ctx, prefix="my_loop")`. For a
+   branch of `If`, add `implicit_captures=True`.
+2. Connect the inputs of the JAXPR with values:
+    - Loop: create the inputs with `create_loop_header_inputs` and
+      `clone_input_for_subgraph`, then call `body.bind_value_for_var`.
+    - Branch: pass each value from outside through an `Identity` node, then call
+      `body.bind_value_for_var`.
+3. Bind the constants: `body.bind_captured_arrays(jaxpr.constvars, consts)`.
+4. Add the nodes: `lower_jaxpr_eqns(body, jaxpr)`.
+5. Set `body.builder.outputs` and copy the graph with
+   `body.builder.graph.clone(allow_outer_scope_values=True)`. Pass the copy to the
+   node as `ir.AttrGraph`.
 
-## Practical tips
-- Bind carried/captured operands in the child explicitly. Read them with
-  `require_value_for_var`, which also materializes literals in the current
-  scope. `get_value_for_var` remains a compatibility convenience.
-- When authoring tests, assert Loop node/body arity directly for control-flow
-  body contracts; use `expect_graph` for top-level structural paths and imported
-  ONNX Function bodies.
-- If ONNX adjusts the schemas, update the converter code and this guide together so plugin authors retain a single source of truth.
+## Constants in bodies
 
-## Constants inside subgraphs
-- ONNX Functions cannot contain graph initializers, but control-flow attributes are `GraphProto` values and may legally contain them. During construction, constants inside `Loop` bodies and Function graphs are emitted as `Constant` nodes; optimization may later lift control-flow constants into subgraph initializers.
-- Our converter runs subgraph construction in “function mode”, which makes builder initializer helpers produce `Constant` nodes instead of registering initializers immediately. Imported ONNX Functions remain initializer-free.
-- Plugin authors should always use `ctx.builder.add_initializer_from_*` or `ctx.bind_const_for_var(...)` for constants so the correct form is emitted automatically in subgraphs. Avoid writing to any `_initializers` lists directly.
-- Post‑processing loosens shapes inside subgraphs: value shapes in Loop bodies are set to rank‑only (all dims unknown) to reduce schema friction and improve portability. Structural tests assert this behaviour. The stacked results of a scan keep their known sizes, because ONNX Runtime uses them as the shape of the result if no step runs.
+- Create constants with the [builder](onnx_ir_builder.md#add-a-constant). In a
+  body, it adds `Constant` nodes, because an ONNX Function cannot have
+  initializers. For `If` and `Loop`, the optimizer turns them into initializers of
+  the body.
+- Bind the constants of a JAXPR with `bind_captured_arrays`, not one by one. This
+  method raises an error if an array was declared with `to_onnx(state=...)`: such
+  an array must be an input and not a constant. A test checks that all plugins use
+  this method.
+
+## Functions
+
+A decorated function is converted in two steps.
+
+**During tracing**, every call records a JAXPR of its own (`record_call` in
+`plugins/_function_calls.py`). The body therefore uses the weights, attributes and
+global variables that the function sees in JAX at the moment of the call. The JAXPR of
+the program contains one equation for the call:
+
+| Part | Content |
+| --- | --- |
+| Operands | The arrays among the arguments, also those in lists and dictionaries. Every other argument keeps its Python value, for example a number, a string or a module. A NumPy array counts as an array only if it is passed by position. |
+| Further operands | Arrays that the body takes from outside and that the program calculates or declares as [state](../../user_guide/state_inputs.md). Known arrays become constants of the function. |
+| Results | All arrays in the result. If the body changes a Flax module of the program, such as the statistics of `nnx.BatchNorm`, its new state follows, unless nothing reads it. |
+
+Under `jax.vmap`, the body for the whole batch is recorded as a call. A derivative is
+calculated from the recorded operations, so it contains no function.
+
+**During lowering**, `FunctionPlugin.lower` in `plugins/plugin_system.py`
+
+1. looks for an existing definition. The
+   [user guide](../../user_guide/onnx_functions.md#when-calls-share-a-definition)
+   lists what must be equal.
+2. otherwise lowers the recorded JAXPR in a new context (`FunctionScope`) and attaches
+   the function to the model,
+3. adds a node that calls the definition.
+
+All arrays of a call are inputs of the function, even if the body does not use
+them. Random keys are passed as `uint32` data, because ONNX has no dtype for them.
+
+## Flags from `input_params`
+
+`to_onnx(..., input_params={"deterministic": False})` turns a Python argument into
+an input of the model. During tracing, this argument is a Python value, so the
+JAXPR of a body does not contain it. It is added where a nested function needs it:
+
+- A branch of `If` reads it from the enclosing graph.
+- A `Loop` body gets it as an additional input after all others and returns it
+  unchanged (`LoopCallParameters`).
+- A function gets it as an additional input. Its body is recorded again with the
+  flag as an operand (`record_with_flags`).
+
+This applies to functions that the model calls directly or in a loop or branch.
+If a decorated function calls another one, a Python value such as `True` stays a
+constant, and an omitted argument has its default value.
+
+## Tests
+
+[`expect_graph`](expect_graph_reference.md) checks the main graph and functions, but
+not the bodies of `If` and `Loop`. To check these, read the graph from the attribute
+of the node, as in `tests/extra_tests/scan/` and `tests/extra_tests/loop/`.
+
+Tests for functions are in `tests/extra_tests/converter/test_onnx_function_*.py`.

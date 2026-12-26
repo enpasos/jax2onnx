@@ -25,20 +25,13 @@ _BLOCK: re.Pattern[str] = re.compile(
     r"^(?P<indent> *)```python[^\n]*\n(?P<code>.*?)^(?P=indent)```", re.M | re.S
 )
 # How many examples of a page are no complete programs: They show a pattern with
-# names that the reader has to fill in, or the signature of a function.
+# names that the reader has to fill in.
 FRAGMENTS: dict[str, int] = {
     "README.md": 1,
-    "docs/about/migration.md": 3,
-    "docs/developer_guide/advanced_topics/ir_optimizer.md": 1,
-    "docs/developer_guide/advanced_topics/onnx_ir_builder.md": 6,
-    "docs/developer_guide/plugin_system.md": 2,
-    "docs/user_guide/api.md": 3,
-    "docs/user_guide/faithful_inference.md": 3,
-    "docs/user_guide/onnx_functions.md": 2,
-    "docs/user_guide/quantization_qdq.md": 1,
     "docs/user_guide/quantized_mnist.md": 1,
-    "docs/user_guide/state_inputs.md": 1,
 }
+# The example of this page shows an error.
+_EXPECTED_ERRORS: dict[str, str] = {"docs/about/dependencies.md": "NOT_IMPLEMENTED"}
 # Examples with this text need a library that is no dependency of jax2onnx.
 _OPTIONAL: dict[str, str] = {"import lignax": "lignax", "from lignax": "lignax"}
 _WEB: re.Pattern[str] = re.compile(r"allclose_onnxruntime_web|runtime=\"node\"")
@@ -121,9 +114,12 @@ def run(path: Path, *, web: bool = False) -> Page:
             page.problems.append(f"{path}: {process.stderr}")
             return page
         answers = json.loads(answer.read_text(encoding="utf-8"))
+    expected_error = _EXPECTED_ERRORS.get(path.relative_to(ROOT).as_posix())
     for (line, code), (status, message) in zip(blocks, answers, strict=True):
-        if status == "passed":
+        if status == "passed" or (expected_error and expected_error in message):
             page.passed.append((line, code))
+        elif status == "fragment" and page.skipped:
+            page.skipped.append(f"{path}:{line}: needs an example that was skipped")
         elif status == "fragment":
             page.fragments.append(f"{path}:{line}: {message}")
         else:

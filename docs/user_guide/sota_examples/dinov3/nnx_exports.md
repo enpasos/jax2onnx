@@ -1,25 +1,14 @@
-# Flax/NNX DINOv3 ONNX exports (local-only)
+# Flax NNX Exports
 
-This note mirrors the Equinox DINO docs for the Flax/NNX example stack and
-shows how to generate local ONNX exports for inspection. Generated `.onnx` and
-`.onnx.data` files are working outputs; the public [Examples](../../examples.md)
-reference table links to the published sample models.
+jax2onnx also contains DINOv3 as a Flax NNX model. This page exports it with
+random weights, for example to inspect the graph. For the published weights, use
+the [DINOv3 Weights Workflow](getting_weights.md).
 
-## Quick export commands
-
-Exports use random init (no pretrained weights). Adjust shapes/variants as needed.
-
-### Static input
-
-```bash
-poetry run python - <<'PY'
-from pathlib import Path
-
+```python
 from flax import nnx
+
 from jax2onnx import to_onnx
 from jax2onnx.plugins.examples.nnx.dinov3 import VisionTransformer
-
-Path("artifacts/nnx_dino").mkdir(parents=True, exist_ok=True)
 
 model = VisionTransformer(
     img_size=224,
@@ -33,47 +22,13 @@ model = VisionTransformer(
 
 to_onnx(
     model,
-    inputs=[(1, 3, 224, 224)],
+    [("B", 3, 224, 224)],
     return_mode="file",
-    output_path="artifacts/nnx_dino/nnx_dinov3_vit_S14.onnx",
+    output_path="nnx_dinov3_vit_S14.onnx",
 )
-PY
 ```
 
-### Dynamic batch
+`"B"` keeps the batch size variable. Use `(1, 3, 224, 224)` for a fixed size.
 
-```bash
-poetry run python - <<'PY'
-from pathlib import Path
-
-from flax import nnx
-from jax2onnx import to_onnx
-from jax2onnx.plugins.examples.nnx.dinov3 import VisionTransformer
-
-Path("artifacts/nnx_dino").mkdir(parents=True, exist_ok=True)
-
-model = VisionTransformer(
-    img_size=224,
-    patch_size=14,
-    embed_dim=384,
-    depth=12,
-    num_heads=6,
-    num_storage_tokens=0,
-    rngs=nnx.Rngs(0),
-)
-
-to_onnx(
-    model,
-    inputs=[("B", 3, 224, 224)],
-    return_mode="file",
-    output_path="artifacts/nnx_dino/nnx_dinov3_vit_S14_dynamic.onnx",
-)
-PY
-```
-
-## Notes
-
-- Compare static and dynamic exports against the matching Flax/NNX model when
-  validating local changes.
-- Maintainer workflows for generated tests and sample-model publishing are covered in
-  [SotA Example Maintenance](../../../developer_guide/maintainer/sota_example_maintenance.md).
+The weights are stored in `nnx_dinov3_vit_S14.onnx.data`. Keep both files
+together.

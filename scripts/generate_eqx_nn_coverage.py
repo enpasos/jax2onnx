@@ -15,7 +15,10 @@ from typing import DefaultDict
 from urllib.parse import urljoin, urlparse
 from urllib.request import Request, urlopen
 
-from scripts._coverage_generation import write_or_check_generated
+from scripts._coverage_generation import (
+    coverage_page_head,
+    write_or_check_generated,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_ROOT = REPO_ROOT / "jax2onnx" / "plugins"
@@ -319,17 +322,19 @@ def render_markdown(rows: list[CoverageRow], *, doc_root: str, title: str) -> st
     out_of_scope = sum(1 for r in rows if r.status == "out_of_scope")
     missing = sum(1 for r in rows if r.status == "missing")
 
-    lines: list[str] = []
-    lines.append(f"# {title}")
-    lines.append("")
-    lines.append("## Scope")
-    lines.append(
-        f"- Source list: all `equinox.nn.*` API anchors discovered from: `{doc_root}`"
+    lines = coverage_page_head(
+        title=title,
+        reference="`equinox.nn`",
+        url=doc_root,
+        statuses=(
+            "covered",
+            "covered_indirect",
+            "composite",
+            "out_of_scope",
+            "missing",
+        ),
+        out_of_scope="It manages state or settings and is not a layer. It needs no plugin.",
     )
-    lines.append(
-        "- Coverage signal: `jax_doc`, `jaxpr_primitive`, and `component` metadata in `jax2onnx/plugins/**/*.py`."
-    )
-    lines.append("")
     lines.append("## Snapshot")
     lines.append(f"- Total Equinox nn API entries: `{total}`")
     lines.append(f"- Covered (direct Equinox plugin): `{covered}`")
@@ -340,7 +345,7 @@ def render_markdown(rows: list[CoverageRow], *, doc_root: str, title: str) -> st
     lines.append("")
     lines.append("## Full Checklist")
     lines.append(
-        "Legend: `covered`, `covered_indirect`, `composite`, `out_of_scope`, `missing`."
+        "`[x]` means that no plugin is missing, `[ ]` means that one is missing."
     )
     lines.append("")
     lines.append(
@@ -383,7 +388,7 @@ def main() -> None:
     mkdocs_page = render_markdown(
         rows,
         doc_root=args.doc_root,
-        title="Equinox NN Coverage Checklist",
+        title="Equinox NN Coverage",
     )
     if args.check:
         write_or_check_generated(

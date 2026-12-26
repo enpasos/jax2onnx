@@ -29,13 +29,14 @@ Read the relevant guide before editing a subsystem:
 | Node emission and value ownership | [IR builder](docs/developer_guide/advanced_topics/onnx_ir_builder.md) |
 | Structural assertions | [expect_graph](docs/developer_guide/advanced_topics/expect_graph_reference.md) |
 | Functions and control flow | [Subgraph inputs](docs/developer_guide/advanced_topics/subgraph_input_handling.md) |
-| Graph rewrites and typed APIs | [IR optimizer](docs/developer_guide/advanced_topics/ir_optimizer.md), [Reflection guardrails](docs/developer_guide/advanced_topics/ir_reflection_guidelines.md) |
-| Precision and runtime support | [API](docs/user_guide/api.md), [Known limitations](docs/user_guide/known_limitations.md), [Dependencies and kernel gaps](docs/about/dependencies.md) |
+| Graph rewrites and typed APIs | [IR optimizer](docs/developer_guide/advanced_topics/ir_optimizer.md), [ONNX IR typing](docs/developer_guide/advanced_topics/onnx_ir_typing_how_to.md) |
+| Precision and runtime support | [API](docs/user_guide/api.md), [Numerical accuracy](docs/user_guide/numerical_accuracy.md), [Known limitations](docs/user_guide/known_limitations.md), [Dependencies and kernel gaps](docs/about/dependencies.md) |
 | Generated coverage and optional models | [Coverage generation](docs/developer_guide/maintainer/coverage_generation.md), [SotA maintenance](docs/developer_guide/maintainer/sota_example_maintenance.md) |
 
 ## Setup and Compatibility
 
-- Use Python 3.11+ and Poetry 2.x. CI covers Python 3.11–3.14.
+- Use Python 3.11+ and Poetry 2.3+. Older versions of Poetry can install other
+  versions than the locked ones. CI covers Python 3.11–3.14.
   `poetry install` installs base and development dependencies;
   `poetry run pre-commit install` installs hooks. Add optional groups such as
   `--with test`, `--with maxtext`, or `--with maxdiffusion` only when needed.

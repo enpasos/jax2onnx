@@ -1,8 +1,24 @@
-# JAX NumPy Coverage Checklist
+---
+hide:
+  - toc
+---
 
-## Scope
-- Source list: all autosummary entries linked on the official `jax.numpy` page: `https://docs.jax.dev/en/latest/jax.numpy.html`
-- Coverage signal: `jax_doc`/`component` metadata + `jaxpr_primitive` registrations in `jax2onnx/plugins/**/*.py`.
+# JAX NumPy Coverage
+
+This page compares the official [`jax.numpy` reference](https://docs.jax.dev/en/latest/jax.numpy.html)
+with the plugins of jax2onnx. A script creates it from the names in the plugins,
+without exporting a model. A covered function can therefore still lack support
+for some arguments or sizes; see [Known Limitations](known_limitations.md).
+Functions that were added to the reference after the last update of this page are
+not listed.
+
+| Status | Meaning |
+|:--|:--|
+| `covered` | jax2onnx has a plugin for it. |
+| `covered_indirect` | It uses the plugin of another function or primitive. |
+| `composite` | It is a helper, or it is built from other functions. It needs no plugin of its own. |
+| `non_functional` | It is a type, a constant or a setting, not a computation. |
+| `missing` | There is no plugin. |
 
 ## Snapshot
 - Total docs entries: `439`
@@ -13,7 +29,7 @@
 - Missing dedicated plugin coverage: `0`
 
 ## Full Checklist
-Legend: `covered`, `covered_indirect`, `composite`, `non_functional`, `missing`.
+`[x]` means that no plugin is missing, `[ ]` means that one is missing.
 
 | Checklist | jax.numpy Entry | Status | Modules (signals) | Notes |
 |:--|:--|:--|:--|:--|
