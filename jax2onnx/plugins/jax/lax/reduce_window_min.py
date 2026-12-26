@@ -41,7 +41,7 @@ from jax2onnx.plugins.plugin_system import (
             ),
             "input_shapes": [(3, 3)],
             "post_check_onnx_graph": EG(
-                ["Unsqueeze -> Unsqueeze -> Neg -> MaxPool -> Neg -> Squeeze"],
+                ["Unsqueeze -> Neg -> MaxPool -> Neg -> Squeeze"],
                 no_unused_inputs=True,
             ),
         },
@@ -58,7 +58,7 @@ from jax2onnx.plugins.plugin_system import (
             ),
             "input_shapes": [(6, 7)],
             "post_check_onnx_graph": EG(
-                ["Unsqueeze -> Unsqueeze -> Neg -> MaxPool -> Neg -> Squeeze:3x5"],
+                ["Unsqueeze -> Neg -> MaxPool -> Neg -> Squeeze:3x5"],
                 no_unused_inputs=True,
             ),
         },

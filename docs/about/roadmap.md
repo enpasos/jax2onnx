@@ -1,7 +1,7 @@
 # Roadmap
 
-This page describes the goals for version 1.0.0 and the changes in the current
-version.
+This page describes the goals for version 1.0.0 and the changes in the upcoming
+and the current version.
 
 <a id="towards-jax2onnx-100"></a>
 
@@ -45,6 +45,32 @@ without surprises.
   type of `to_onnx` from its arguments. The converter uses
   [precise types](../developer_guide/advanced_topics/onnx_ir_typing_how_to.md) and
   explains where `Any` is necessary.
+
+## Upcoming version: 0.23.0
+
+Existing calls of `to_onnx` keep working. The inputs and outputs of an exported model keep
+their names and dtypes.
+
+### Fewer nodes
+
+Exported models need fewer nodes, mainly to read parts of an array:
+
+| Program | Nodes in 0.22.0 | Nodes in 0.23.0 |
+| --- | ---: | ---: |
+| `x[i]` with an integer `i`, also under `jax.vmap` | 10 | 2 |
+| `jax.vmap(lambda s, n: s[n - 1])(x, lengths)`, the last token of every sequence | 13 | 5 |
+| `jnp.take_along_axis(x, i, axis=1)` | 11 | 4 |
+| `x[:, ::2]`, if the size of the axis is unknown | 13 | 1 |
+| `x[:, 3]`, if the size of the axis is unknown | 9 | 2 |
+| `i % 4` of integers | 12 | 1 |
+| `i // 4` of integers | 12 | 5 |
+
+- **The graph optimizations also work in loops and branches,** that is in the bodies of
+  `lax.scan`, `lax.while_loop` and `lax.cond`.
+- **One `Reshape` replaces several that follow each other,** and `Identity` nodes are left
+  out.
+- **A calculated size has its formula as name.** If an image of unknown size becomes a
+  sequence, the length of the sequence is called `H*W` instead of `dynamic_0`.
 
 <a id="upcoming-version-0220"></a>
 

@@ -6,13 +6,13 @@ from functools import partial
 from typing import Any, Callable, ClassVar, Final
 
 import equinox as eqx
-from equinox.nn import _sequential as eqx_sequential
 import jax
 import jax.core as jax_core
 import jax.numpy as jnp
 from jax.extend.core import Primitive
 from jax.interpreters import batching
 
+from jax2onnx._compat.equinox import sequential_sentinel
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
@@ -144,7 +144,7 @@ def _layer_ignores_key(layer: Any) -> bool:
             "callable": _EQX_SEQ_IDENTITY_SIGMOID,
             "input_shapes": [(2, 6)],
             "post_check_onnx_graph": EG(
-                ["Identity:2x6 -> Sigmoid:2x6"],
+                ["Sigmoid:2x6"],
                 no_unused_inputs=True,
             ),
         },
@@ -250,11 +250,11 @@ class SequentialPlugin(PrimitiveLeafPlugin):
         def wrapped(
             self: eqx.nn.Sequential,
             x: Any,
-            state: Any = eqx_sequential.sentinel,
+            state: Any = sequential_sentinel,
             *,
             key: jax.Array | None = None,
         ) -> Any:
-            if state is not eqx_sequential.sentinel:
+            if state is not sequential_sentinel:
                 return orig(self, x, state=state, key=key)
 
             layers = tuple(getattr(self, "layers", ()))

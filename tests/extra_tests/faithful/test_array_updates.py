@@ -48,6 +48,23 @@ def test_updates_at_known_positions_need_few_operators(
         assert actual == operators
 
 
+@pytest.mark.parametrize(
+    ("update", "count"),
+    [
+        (lambda row, i: row.at[i].set(0.0), 12),
+        (lambda row, i: row.at[i].add(1.0), 12),
+        (lambda row, i: lax.dynamic_update_slice(row, row[:2], (i,)), 10),
+    ],
+)
+def test_updates_of_a_batch_need_few_operators(
+    update: Callable[..., Any], count: int
+) -> None:
+    positions = np.array([1, 4, 0, -9], np.int32)
+    rows = np.arange(1, 21, dtype=np.float32).reshape(4, 5)
+    model = assert_matches_jax(jax.vmap(update), rows, positions)
+    assert len([name for name in _operators(model) if name != "Cast"]) <= count
+
+
 def _random_index(generator: np.random.Generator, size: int, count: int) -> Any:
     kind = generator.integers(0, 5)
     if kind == 0:

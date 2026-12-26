@@ -123,7 +123,7 @@ def _flatten_padding(pads: Sequence[Sequence[int]]) -> list[int]:
             ),
             "input_shapes": [(8,)],
             "post_check_onnx_graph": EG(
-                ["Unsqueeze -> Unsqueeze -> Conv -> Squeeze"], no_unused_inputs=True
+                ["Unsqueeze -> Conv -> Squeeze"], no_unused_inputs=True
             ),
             "run_only_f32_variant": True,
         },
@@ -137,7 +137,7 @@ def _flatten_padding(pads: Sequence[Sequence[int]]) -> list[int]:
             ),
             "input_shapes": [(3, 3)],
             "post_check_onnx_graph": EG(
-                ["Unsqueeze -> Unsqueeze -> Conv -> Squeeze"], no_unused_inputs=True
+                ["Unsqueeze -> Conv -> Squeeze"], no_unused_inputs=True
             ),
             "run_only_f32_variant": True,
         },
@@ -152,7 +152,7 @@ def _flatten_padding(pads: Sequence[Sequence[int]]) -> list[int]:
             ),
             "input_shapes": [(3, 5)],
             "post_check_onnx_graph": EG(
-                ["Unsqueeze -> Unsqueeze -> Conv -> Squeeze"], no_unused_inputs=True
+                ["Unsqueeze -> Conv -> Squeeze"], no_unused_inputs=True
             ),
             "run_only_f32_variant": True,
         },
@@ -182,9 +182,7 @@ def _flatten_padding(pads: Sequence[Sequence[int]]) -> list[int]:
             ),
             "input_shapes": [(4,)],
             "post_check_onnx_graph": EG(
-                [
-                    "Reshape -> Pad -> Reshape -> Slice -> Unsqueeze -> Unsqueeze -> Conv -> Squeeze"
-                ],
+                ["Reshape -> Pad -> Reshape -> Slice -> Unsqueeze -> Conv -> Squeeze"],
                 no_unused_inputs=True,
             ),
             "run_only_f32_variant": True,
@@ -200,7 +198,7 @@ def _flatten_padding(pads: Sequence[Sequence[int]]) -> list[int]:
             "input_shapes": [(3, 3)],
             "opset_version": 23,
             "post_check_onnx_graph": EG(
-                ["Abs -> Unsqueeze -> Unsqueeze -> LpPool -> Squeeze"],
+                ["Abs -> Unsqueeze -> LpPool -> Squeeze"],
                 no_unused_inputs=True,
             ),
             "run_only_f32_variant": True,
@@ -217,7 +215,7 @@ def _flatten_padding(pads: Sequence[Sequence[int]]) -> list[int]:
             "input_shapes": [(3, 5)],
             "opset_version": 23,
             "post_check_onnx_graph": EG(
-                ["Abs -> Unsqueeze -> Unsqueeze -> LpPool -> Squeeze"],
+                ["Abs -> Unsqueeze -> LpPool -> Squeeze"],
                 no_unused_inputs=True,
             ),
             "run_only_f32_variant": True,

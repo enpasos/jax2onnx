@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Callable, ContextManager, cast
 import jax
 from jax import core as jax_core
 from jax import export as jax_export
+import numpy as np
 
 try:  # JAX 0.10+ exposes this through jax.errors.
     from jax.errors import InconclusiveDimensionOperation
@@ -43,8 +44,15 @@ except AttributeError:  # pragma: no cover - compatibility with older JAX versio
 SymbolicSize: type[Any] = type(jax_export.symbolic_shape("N")[0])
 
 
-def fresh_var_like(var: Any) -> Any:
+def fresh_var_like(
+    var: Any,
+    *,
+    dtype: np.dtype[Any] | None = None,
+    shape: tuple[Any, ...] | None = None,
+) -> Any:
     """Return a fresh ``Var`` while preserving supported quantization metadata.
+
+    With ``dtype`` or ``shape``, the new variable holds an array of another kind.
 
     JAX 0.11 reduced ``Var`` construction to the abstract value alone. Older
     supported releases expose optional quantization metadata on both the value
@@ -56,7 +64,10 @@ def fresh_var_like(var: Any) -> Any:
         for name in ("initial_qdd", "final_qdd")
         if hasattr(var, name)
     }
-    return Var(var.aval, **metadata)
+    aval = var.aval if dtype is None else var.aval.update(dtype=dtype, weak_type=False)
+    if shape is not None:
+        aval = aval.update(shape=shape)
+    return Var(aval, **metadata)
 
 
 def trace_decomposition(

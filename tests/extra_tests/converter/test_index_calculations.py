@@ -76,7 +76,7 @@ def test_calculations_match_jax(name: str, dtype: Any) -> None:
         (lambda x: x[jnp.array([1, 0]), jnp.array([2, 0])], ["GatherND"]),
         (lambda x: jnp.take(x, jnp.array([2, 0]), axis=1), ["Gather"]),
         (lambda x: x[:, (jnp.arange(4) + 1) % 3], ["Gather"]),
-        (lambda x: x[0][jnp.tril_indices(3)], ["Slice", "Squeeze", "GatherND"]),
+        (lambda x: x[0][jnp.tril_indices(3)], ["Gather", "GatherND"]),
         (lambda x: x[jnp.unravel_index(jnp.array([1, 5]), (2, 3))], ["GatherND"]),
         (lambda x: x[:, jnp.nonzero(jnp.array([3, 0, 1]), size=2)[0]], ["Gather"]),
         (lambda x: x[:, jnp.argsort(jnp.array([2, 0, 1]))], ["Gather"]),

@@ -56,7 +56,7 @@ _SELECT_PRIM: Final = make_jnp_primitive("jax.numpy.select")
                 default=jnp.array([0, 0]),
             ),
             "post_check_onnx_graph": EG(
-                ["Where:2 -> Where:2 -> Identity:2"],
+                ["Where:2 -> Where:2"],
                 no_unused_inputs=True,
             ),
         },
@@ -68,7 +68,7 @@ _SELECT_PRIM: Final = make_jnp_primitive("jax.numpy.select")
                 default=0,
             ),
             "post_check_onnx_graph": EG(
-                ["Where:2 -> Where:2 -> Identity:2"],
+                ["Where:2 -> Where:2"],
                 no_unused_inputs=True,
             ),
         },
@@ -80,7 +80,7 @@ _SELECT_PRIM: Final = make_jnp_primitive("jax.numpy.select")
             "input_shapes": [("B", 12, "T", "T"), ("B", 1, "T", "T")],
             "input_dtypes": [np.float32, np.bool_],
             "post_check_onnx_graph": EG(
-                ["Where:Bx12xTxT -> Identity:Bx12xTxT"],
+                ["Where:Bx12xTxT"],
                 symbols={"B": None, "T": None},
                 no_unused_inputs=True,
             ),
@@ -93,7 +93,7 @@ _SELECT_PRIM: Final = make_jnp_primitive("jax.numpy.select")
                 default=jnp.array([0, 0]),
             ),
             "post_check_onnx_graph": EG(
-                ["Where:2 -> Where:2 -> Identity:2"],
+                ["Where:2 -> Where:2"],
                 no_unused_inputs=True,
             ),
         },
@@ -111,7 +111,7 @@ _SELECT_PRIM: Final = make_jnp_primitive("jax.numpy.select")
             ),
             "input_shapes": [(3, 3, 3), (3, 3)],
             "post_check_onnx_graph": EG(
-                ["Greater:3x3x3 -> Where:3x3x3 -> Identity:3x3x3"],
+                ["Greater:3x3x3 -> Where:3x3x3"],
                 no_unused_inputs=True,
             ),
         },
@@ -120,7 +120,7 @@ _SELECT_PRIM: Final = make_jnp_primitive("jax.numpy.select")
             "callable": lambda x: jnp.select([x > 0], [x], -x),
             "input_shapes": [(3, 4)],
             "post_check_onnx_graph": EG(
-                ["Greater:3x4 -> Where:3x4 -> Identity:3x4"],
+                ["Greater:3x4 -> Where:3x4"],
                 no_unused_inputs=True,
             ),
         },
@@ -129,7 +129,7 @@ _SELECT_PRIM: Final = make_jnp_primitive("jax.numpy.select")
             "callable": lambda x: jnp.select([x > 0], [x]),
             "input_shapes": [(3, 4)],
             "post_check_onnx_graph": EG(
-                ["Greater:3x4 -> Where:3x4 -> Identity:3x4"],
+                ["Greater:3x4 -> Where:3x4"],
                 no_unused_inputs=True,
             ),
         },
