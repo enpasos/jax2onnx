@@ -578,7 +578,7 @@ def to_onnx(
         warnings.warn(
             f"to_onnx writes no file with return_mode={normalized_mode!r}. "
             "Use return_mode='file' to write the model to output_path.",
-            stacklevel=2,
+            stacklevel=3,  # past the decorator of this function
         )
 
     # A pytree argument contributes one model input for each of its arrays.

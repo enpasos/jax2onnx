@@ -541,8 +541,8 @@ def _trace_to_jaxpr(
     outputs_as_nchw: Optional[Sequence[int]],
     input_names: Optional[Sequence[str]],
     output_names: Optional[Sequence[str]],
-    source: Callable[..., Any],
-    assemble: Callable[[Sequence[Any]], Sequence[Any]],
+    source: Optional[Callable[..., Any]] = None,
+    assemble: Callable[[Sequence[Any]], Sequence[Any]] = tuple,
 ) -> _TraceResult:
     sds_list = _as_sds_list(inputs)
     native_specs = jax.eval_shape(lambda *values: values, *sds_list)
@@ -565,8 +565,8 @@ def _trace_to_jaxpr(
         )
         return result
 
-    name_in_errors(_wrapped, source)
-    if fn is not source:
+    name_in_errors(_wrapped, fn if source is None else source)
+    if source is not None and source is not fn:
         # Declared state follows the arguments of ``source``.
         setattr(_wrapped, "__signature__", inspect.signature(fn))
     with _activate_plugin_worlds(), _explain_undecided_sizes(sds_list):
@@ -642,8 +642,7 @@ def to_onnx(
     Arrays are named after their place in ``source``, the callable that the
     caller exports; ``fn`` may be a wrapper around it.
     """
-    source = fn if source is None else source
-    source_names = SourceNames(source)
+    source_names = SourceNames(fn if source is None else source)
     # Function bodies are traced while lowering, so the scopes cover both.
     with (
         runtime_flag_scope(input_params or ()),

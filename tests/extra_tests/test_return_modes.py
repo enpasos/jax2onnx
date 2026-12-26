@@ -59,8 +59,9 @@ def test_return_mode_ir():
 
 def test_an_unused_output_path_is_reported(tmp_path: Path) -> None:
     path = tmp_path / "model.onnx"
-    with pytest.warns(UserWarning, match="return_mode='file'"):
+    with pytest.warns(UserWarning, match="return_mode='file'") as caught:
         to_onnx(_simple, inputs=[(2,)], output_path=path)
+    assert caught[0].filename == __file__
     assert not path.exists()
 
 
