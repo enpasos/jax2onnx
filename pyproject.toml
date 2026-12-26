@@ -1,7 +1,7 @@
 # file: pyproject.toml
 [project]
 name = "jax2onnx"
-version = "0.21.0"
+version = "0.22.0"
 description = "export JAX to ONNX"
 authors = [{ name = "enpasos", email = "matthias.unverzagt@enpasos.ai" }]
 readme = "README.md"
@@ -68,7 +68,7 @@ Pillow = "*"
 
 [tool.poetry]
 name = "jax2onnx"
-version = "0.21.0"
+version = "0.22.0"
 description = "export JAX to ONNX"
 authors = ["enpasos <matthias.unverzagt@enpasos.ai>"]
 readme = "README.md"

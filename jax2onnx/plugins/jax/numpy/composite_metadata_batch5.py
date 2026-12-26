@@ -70,11 +70,11 @@ class JnpCorrcoefMetadata(_JnpCompositeMetadataBatch5Plugin):
     jaxpr_primitive=f"{_METADATA_PRIMITIVE_PREFIX}.linalg_lstsq",
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.numpy.linalg.lstsq.html",
     onnx=[
-        {"component": "SVD", "doc": "https://onnx.ai/onnx/operators/onnx__SVD.html"},
         {
-            "component": "MatMul",
-            "doc": "https://onnx.ai/onnx/operators/onnx__MatMul.html",
-        },
+            "component": op,
+            "doc": f"https://onnx.ai/onnx/operators/onnx__{op}.html",
+        }
+        for op in ("Loop", "MatMul", "ReduceSum", "Sqrt", "TopK", "Gather", "Where")
     ],
     since="0.12.1",
     context="primitives.jnp",
@@ -99,11 +99,11 @@ class JnpLinalgLstsqMetadata(_JnpCompositeMetadataBatch5Plugin):
     jaxpr_primitive=f"{_METADATA_PRIMITIVE_PREFIX}.linalg_pinv",
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.numpy.linalg.pinv.html",
     onnx=[
-        {"component": "SVD", "doc": "https://onnx.ai/onnx/operators/onnx__SVD.html"},
         {
-            "component": "MatMul",
-            "doc": "https://onnx.ai/onnx/operators/onnx__MatMul.html",
-        },
+            "component": op,
+            "doc": f"https://onnx.ai/onnx/operators/onnx__{op}.html",
+        }
+        for op in ("Loop", "MatMul", "ReduceSum", "Sqrt", "TopK", "Gather", "Where")
     ],
     since="0.12.1",
     context="primitives.jnp",
@@ -124,7 +124,13 @@ class JnpLinalgPinvMetadata(_JnpCompositeMetadataBatch5Plugin):
 @register_native_primitive(
     jaxpr_primitive=f"{_METADATA_PRIMITIVE_PREFIX}.linalg_svd",
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.numpy.linalg.svd.html",
-    onnx=[{"component": "SVD", "doc": "https://onnx.ai/onnx/operators/onnx__SVD.html"}],
+    onnx=[
+        {
+            "component": op,
+            "doc": f"https://onnx.ai/onnx/operators/onnx__{op}.html",
+        }
+        for op in ("Loop", "MatMul", "ReduceSum", "Sqrt", "TopK", "Gather", "Where")
+    ],
     since="0.12.1",
     context="primitives.jnp",
     component="linalg_svd",
@@ -144,7 +150,13 @@ class JnpLinalgSvdMetadata(_JnpCompositeMetadataBatch5Plugin):
 @register_native_primitive(
     jaxpr_primitive=f"{_METADATA_PRIMITIVE_PREFIX}.linalg_eig",
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.numpy.linalg.eig.html",
-    onnx=[{"component": "Eig", "doc": "https://onnx.ai/onnx/operators/onnx__Eig.html"}],
+    onnx=[
+        {
+            "component": op,
+            "doc": f"https://onnx.ai/onnx/operators/onnx__{op}.html",
+        }
+        for op in ("Gather", "Sqrt", "Where", "Concat")
+    ],
     since="0.12.1",
     context="primitives.jnp",
     component="linalg_eig",
@@ -165,7 +177,11 @@ class JnpLinalgEigMetadata(_JnpCompositeMetadataBatch5Plugin):
     jaxpr_primitive=f"{_METADATA_PRIMITIVE_PREFIX}.linalg_eigh",
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.numpy.linalg.eigh.html",
     onnx=[
-        {"component": "Eigh", "doc": "https://onnx.ai/onnx/operators/onnx__Eigh.html"}
+        {
+            "component": op,
+            "doc": f"https://onnx.ai/onnx/operators/onnx__{op}.html",
+        }
+        for op in ("Loop", "MatMul", "ReduceSum", "Sqrt", "TopK", "Gather", "Where")
     ],
     since="0.12.1",
     context="primitives.jnp",
@@ -186,7 +202,13 @@ class JnpLinalgEighMetadata(_JnpCompositeMetadataBatch5Plugin):
 @register_native_primitive(
     jaxpr_primitive=f"{_METADATA_PRIMITIVE_PREFIX}.linalg_eigvals",
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.numpy.linalg.eigvals.html",
-    onnx=[{"component": "Eig", "doc": "https://onnx.ai/onnx/operators/onnx__Eig.html"}],
+    onnx=[
+        {
+            "component": op,
+            "doc": f"https://onnx.ai/onnx/operators/onnx__{op}.html",
+        }
+        for op in ("Gather", "Sqrt", "Where", "Concat")
+    ],
     since="0.12.1",
     context="primitives.jnp",
     component="linalg_eigvals",
@@ -207,7 +229,11 @@ class JnpLinalgEigvalsMetadata(_JnpCompositeMetadataBatch5Plugin):
     jaxpr_primitive=f"{_METADATA_PRIMITIVE_PREFIX}.linalg_eigvalsh",
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.numpy.linalg.eigvalsh.html",
     onnx=[
-        {"component": "Eigh", "doc": "https://onnx.ai/onnx/operators/onnx__Eigh.html"}
+        {
+            "component": op,
+            "doc": f"https://onnx.ai/onnx/operators/onnx__{op}.html",
+        }
+        for op in ("Loop", "MatMul", "ReduceSum", "Sqrt", "TopK", "Gather", "Where")
     ],
     since="0.12.1",
     context="primitives.jnp",

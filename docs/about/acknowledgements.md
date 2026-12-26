@@ -10,8 +10,9 @@ jax2onnx builds on the work and the ideas of many people. Thank you!
   ([#339](https://github.com/enpasos/jax2onnx/pull/339)), the Hamiltonian Monte
   Carlo examples ([#342](https://github.com/enpasos/jax2onnx/pull/342)), and
   fixes for integer `jnp.arange`
-  ([#326](https://github.com/enpasos/jax2onnx/pull/326)) and shifts of signed
-  integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
+  ([#326](https://github.com/enpasos/jax2onnx/pull/326)), shifts of signed
+  integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)) and the shape of
+  scalar results ([#357](https://github.com/enpasos/jax2onnx/pull/357)).
 - **[@danielkwalsh](https://github.com/danielkwalsh)** for finding and fixing
   wrong results in `jax.vmap` exports
   ([#318](https://github.com/enpasos/jax2onnx/pull/318)).

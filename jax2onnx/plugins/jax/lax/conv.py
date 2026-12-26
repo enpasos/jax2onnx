@@ -649,6 +649,10 @@ def _conv_transpose_kernel(
             "component": "Pad",
             "doc": "https://onnx.ai/onnx/operators/onnx__Pad.html",
         },
+        {
+            "component": "Sum",
+            "doc": "https://onnx.ai/onnx/operators/onnx__Sum.html",
+        },
     ],
     since="0.2.0",
     context="primitives.lax",
