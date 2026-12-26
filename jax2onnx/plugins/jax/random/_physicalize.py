@@ -43,11 +43,11 @@ from jax2onnx._compat.jax import (
     Jaxpr,
     Literal,
     bind_eqn_primitive,
-    called_function,
     prng_impl,
     random_sampler,
     traced_like,
 )
+from jax2onnx.converter.name_scopes import body_scopes
 from jax2onnx.plugins.plugin_system import ONNX_FUNCTION_PRIMITIVE_PREFIX
 
 _KEY_PRIMITIVES: Final[frozenset[str]] = frozenset(
@@ -255,8 +255,8 @@ def _eval_eqn(eqn: Any, ins: list[Any]) -> list[Any]:
         )
         consts = sub.consts if isinstance(sub, ClosedJaxpr) else ()
         with ExitStack() as scopes:
-            for function in called_function(eqn):
-                scopes.enter_context(jax.named_scope(function))
+            for scope in body_scopes(eqn):
+                scopes.enter_context(jax.named_scope(scope))
             return _eval(_open(sub), consts, ins)
     if _sub_jaxprs(eqn.params):
         params = {k: _physicalize_param(v) for k, v in eqn.params.items()}

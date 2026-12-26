@@ -152,6 +152,49 @@ def test_a_class_that_is_defined_again_is_a_function_again() -> None:
     assert _names(_check(lambda x: second(first(x)))) == ["Scale", "Scale"]
 
 
+class _Tanh(nnx.Module):
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return jnp.tanh(x)
+
+
+@onnx_function
+class _Shifted(_Tanh):
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return super().__call__(x) + 1
+
+
+_SHIFTED = _Shifted()
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        _SHIFTED.__call__,
+        functools.partial(_Shifted.__call__, _SHIFTED),
+        functools.partial(nnx.jit(_Shifted.__call__), _SHIFTED),
+        functools.partial(nnx.remat(_Shifted.__call__), _SHIFTED),
+        jax.vmap(_SHIFTED.__call__),
+    ],
+    ids=["bound", "from the class", "jit", "remat", "vmap"],
+)
+def test_the_call_of_a_class_can_be_taken_before_the_export(
+    call: Callable[[jax.Array], jax.Array],
+) -> None:
+    assert _names(_check(lambda x: call(x) * 2)) == ["_Shifted"]
+
+
+def test_a_wrapper_of_a_decorated_call_keeps_its_effect() -> None:
+    @onnx_function
+    class Doubled(_Shifted):
+        # The wrapper receives the attributes of what it wraps.
+        @functools.wraps(_Shifted.__call__)
+        def __call__(self, x: jax.Array) -> jax.Array:
+            return super().__call__(x) * 2
+
+    layer = Doubled()
+    assert _names(_check(lambda x: layer(x))) == ["Doubled", "_Shifted"]
+
+
 def test_functions_with_the_same_name_keep_their_own_settings() -> None:
     def define(namespace: str) -> Callable[[jax.Array], jax.Array]:
         return onnx_function(_named, unique=True, namespace=namespace)
