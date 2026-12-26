@@ -104,7 +104,8 @@ JAXPR of a body does not contain it. It is added where a nested function needs i
 - A `Loop` body gets it as an additional input after all others and returns it
   unchanged (`LoopCallParameters`).
 - A function gets it as an additional input. Its body is recorded again with the
-  flag as an operand (`record_with_flags`).
+  flag as an operand (`record_with_flags`). If Python code in the function needs the
+  value, as in `if deterministic:`, the flag stays a constant.
 
 This applies to functions that the model calls directly or in a loop or branch.
 If a decorated function calls another one, a Python value such as `True` stays a

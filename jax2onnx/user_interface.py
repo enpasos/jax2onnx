@@ -465,8 +465,9 @@ def to_onnx(
             after its path, for example `in_0.encoder.mean`. A typed PRNG key
             becomes a `uint32` input with the words of the key.
         input_params: Keyword arguments for `fn`, such as
-            `{"deterministic": True}`. They are fixed at export. If a dropout layer
-            or an ONNX function receives such a value, it becomes a graph input.
+            `{"deterministic": True}`. They are fixed at export. Only a flag, `True`
+            or `False`, that a dropout layer or an ONNX function receives becomes a
+            graph input.
         model_name: Name of the ONNX graph.
         opset: Target ONNX opset.
         record_primitive_calls_file: Path of a file to which the export writes each

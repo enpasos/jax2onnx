@@ -141,7 +141,7 @@ By default, the same key gives the same random bits as in JAX.
 
 ## A flag that selects the mode at run time
 
-An argument in `input_params` becomes an input of the model if a dropout layer reads it:
+A flag in `input_params` becomes an input of the model if a dropout layer reads it:
 
 ```python
 dropout = nnx.Dropout(0.1, rngs=nnx.Rngs(0))
@@ -156,7 +156,8 @@ print([value.name for value in switchable.graph.input])  # ['in_0', 'determinist
 ```
 
 If the flag is false, the model uses the `Dropout` operator of ONNX. It draws its own mask
-with the same rate and does not follow the key of JAX.
+with the same rate and does not follow the key of JAX. A flag that Python code needs, as in
+`if deterministic:`, keeps the value that it has during the export.
 
 ## Compare with JAX
 

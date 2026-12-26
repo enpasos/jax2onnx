@@ -141,6 +141,45 @@ def test_only_the_declared_flag_becomes_an_input() -> None:
     assert np.any(plain == 0) and np.any(active == 0)
 
 
+@onnx_function
+def _scaled_dropout(
+    x: jax.Array, deterministic: bool, scale: float, mode: str, absolute: bool
+) -> jax.Array:
+    x = nnx.Dropout(0.5)(x, deterministic=deterministic) * scale
+    x = x + 1 if mode == "shifted" else x
+    return jnp.abs(x) if absolute else x
+
+
+def test_only_a_flag_that_can_change_becomes_an_input() -> None:
+    model = to_onnx(
+        lambda x, **settings: _scaled_dropout(x, **settings),
+        [_X],
+        input_params={
+            "deterministic": True,
+            "scale": 2.5,
+            "mode": "shifted",
+            "absolute": False,  # Python code needs the value.
+        },
+    )
+    assert [entry.name for entry in model.graph.input] == ["in_0", "deterministic"]
+    (function,) = model.functions
+    assert list(function.input) == ["x", "deterministic"]
+    np.testing.assert_allclose(_run(model, _X, True), _X * 2.5 + 1)
+    assert 0 < np.count_nonzero(_run(model, _X, False) == 1) < _X.size
+
+
+def test_a_flag_that_python_code_needs_is_fixed() -> None:
+    @onnx_function
+    def double(x: jax.Array, active: bool) -> jax.Array:
+        return x * 2 if active else x
+
+    model = to_onnx(
+        lambda x, active: double(x, active), [_X], input_params={"active": True}
+    )
+    assert [entry.name for entry in model.graph.input] == ["in_0"]
+    np.testing.assert_allclose(_run(model, _X), _X * 2)
+
+
 @pytest.mark.parametrize("dropout", [_equinox, _nnx, _nnx_shared_mask, _linen])
 def test_always_active_dropout_of_the_runtime(dropout: Dropout) -> None:
     model = to_onnx(

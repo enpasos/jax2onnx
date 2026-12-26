@@ -97,6 +97,10 @@ happens. It computes what JAX computes at that moment.
 - **Arguments and results can be any pytree.** Functions can return several arrays, a new
   Flax variable or a changed Equinox module, take dictionaries, `None` and strings, and
   have no result at all.
+- **`input_params` keep their values in a function.** If a function received a number or a
+  text from `input_params` by keyword, the model had a Boolean input instead and gave wrong
+  results. A flag that Python code reads, as in `if flag:`, stopped the export. Now only a
+  flag that can change when the model runs becomes an input.
 - **`jax.vmap`, `jax.grad`, `jax.jvp` and `jax.checkpoint` work.** A mapped function stays
   a function. A derivative is part of the calling graph.
 - **State passes through functions.** `nnx.split` and `nnx.merge` work with decorated
