@@ -90,6 +90,24 @@ def _bernoulli_and_categorical(k: Any) -> Any:
     )
 
 
+def _checkpointed_loop(x: Any, k: Any) -> Any:
+    key = _W(k)
+
+    def loop(x: Any) -> Any:
+        return jax.lax.scan(lambda x, _: (_add_noise(x, key), None), x, None, 2)[0]
+
+    return jax.checkpoint(loop)(x)
+
+
+def _checkpointed_branch(x: Any, k: Any) -> Any:
+    key = _W(k)
+
+    def branch(x: Any) -> Any:
+        return jax.lax.cond(x[0] > 0, lambda x: _add_noise(x, key), jnp.sin, x)
+
+    return jax.checkpoint(branch)(x)
+
+
 # Each case: function, inputs. The default mode ignores the key when it draws,
 # so these cases compare shapes and dtypes with JAX.
 _DEFAULT_MODE_CASES: dict[str, tuple[Callable[..., Any], list[np.ndarray]]] = {
@@ -141,6 +159,8 @@ _DEFAULT_MODE_CASES: dict[str, tuple[Callable[..., Any], list[np.ndarray]]] = {
         lambda x, k: _add_noise_from_split(x, _W(k)),
         [_X, _KEY],
     ),
+    "checkpointed_loop": (_checkpointed_loop, [_X, _KEY]),
+    "checkpointed_branch": (_checkpointed_branch, [_X, _KEY]),
     "shard_map_key_operand": (_shard_map_bits, [_KEY]),
     "rbg_key_index": (
         lambda k: jax.random.normal(_W(k, impl="rbg")[1], (2,)),
@@ -213,6 +233,14 @@ def test_rbg_keys_keep_all_four_words_in_default_mode() -> None:
 def test_shard_map_with_typed_key_matches_jax_in_threefry_mode() -> None:
     _, (got,) = _run(_shard_map_bits, [_KEY], "threefry")
     np.testing.assert_array_equal(got, np.asarray(_shard_map_bits(_KEY)))
+
+
+@pytest.mark.parametrize("fn", [_checkpointed_loop, _checkpointed_branch])
+def test_key_in_a_checkpoint_matches_jax_in_threefry_mode(
+    fn: Callable[..., Any],
+) -> None:
+    _, (got,) = _run(fn, [_X, _KEY], "threefry")
+    np.testing.assert_allclose(got, fn(jnp.asarray(_X), _KEY), rtol=1e-5)
 
 
 def test_onnx_function_with_typed_key_matches_jax_in_threefry_mode() -> None:

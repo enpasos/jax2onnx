@@ -53,6 +53,9 @@ class OwnImplementation:
 
 def implementation_of(eqn: JaxprEqn) -> OwnImplementation | None:
     """Trace what JAX runs for ``eqn``. ``None`` means that XLA compiles it."""
+    if eqn.primitive.name == "closed_call":
+        # Before JAX 0.12, this implementation expects a function of its own.
+        return OwnImplementation(eqn.params["call_jaxpr"])
     implementation = own_implementation(eqn.primitive)
     # An effect, such as a call of Python code, would happen during the export.
     if implementation is None or eqn.effects:
