@@ -27,13 +27,14 @@ A minor version can add a parameter with a default value, or accept further valu
 
 The inputs and outputs of a model follow from the exported function alone:
 
-- **Inputs.** Every array among the arguments is one input, in the order of the arguments.
-  They are called `in_0`, `in_1`, and so on. An array in a pytree adds its path, for
-  example `in_0.encoder.mean`. `input_names` replaces the names of the arguments.
-- **Outputs.** Every array in the result is one output. A single result is called `out_0`,
-  and a tuple gives `out_0`, `out_1`, and so on. The arrays of a dictionary, a dataclass or
-  a named tuple have the names of the keys or fields. `output_names` replaces all names.
-- **Declared state.** `StateInput` sets the name of its input.
+- **Inputs and outputs.** Every array among the arguments is one input, and every array in
+  the result is one output. Their order is that of `jax.tree.leaves`. Declared
+  [state](../user_guide/state_inputs.md) comes after the arguments, and a
+  [flag](../user_guide/faithful_inference.md#a-flag-that-selects-the-mode-at-run-time) from
+  `input_params` comes last.
+- **Names.** The [default names](../user_guide/api.md#names-of-inputs-and-outputs) follow
+  from the arguments and the result. `input_names`, `output_names` and `StateInput` set
+  other names.
 - **Dtypes and shapes.** The dtypes are those of JAX. A variable dimension keeps the name
   that you gave it.
 - **Operators.** The nodes are standard operators of the requested opset, or calls of

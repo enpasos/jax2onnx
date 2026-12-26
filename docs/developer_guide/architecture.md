@@ -53,7 +53,7 @@ These rules keep both parts separate and the exports correct:
 
 | Module in `jax2onnx/` | Task |
 | --- | --- |
-| `user_interface.py` | Public functions: checks the arguments, names inputs and outputs, saves the file |
+| `user_interface.py` | Public functions: checks the arguments, saves the file |
 | `converter/conversion_api.py` | Runs the steps of a conversion |
 | `converter/pytree_io.py` | Turns arguments and results that are pytrees into inputs and outputs |
 | `converter/interface_names.py`, `source_names.py`, `name_scopes.py` | Names inputs and outputs, weights, nodes and values |
@@ -130,6 +130,8 @@ describes how values get into such a graph.
    modules.
 5. The [IR version](../about/dependencies.md#ir-version-of-exported-models) is
    raised if a dtype requires it.
+6. The inputs and outputs get their final names. An internal value with such a name is
+   renamed.
 
 An error in any of these steps stops the export, because the model could be invalid or
 wrong.
@@ -138,7 +140,7 @@ wrong.
 
 1. Shapes of intermediate values are relaxed. In the body of a loop, only the
    number of dimensions remains.
-2. Inputs and outputs get their final names, state inputs their default values.
+2. State inputs get their default values.
 3. 4-bit weights are reordered, if the user allows it.
 4. Every node is compared with the operators of the target opset. An invalid node stops
    the export.
@@ -153,7 +155,8 @@ wrong.
 | Simplify a pattern that several plugins produce | An [optimizer pass](advanced_topics/ir_optimizer.md) |
 | Adapt to a new JAX version | `_compat/jax.py` |
 | Work around a missing kernel of ONNX Runtime | The plugin, or a module of step 4 above if many plugins are affected, with a new row in the [list of gaps](../about/dependencies.md#gaps-that-the-export-avoids) |
-| Change arguments, names or the file format | `user_interface.py` |
+| Change the names of inputs or outputs | `converter/interface_names.py` |
+| Change arguments or the file format | `user_interface.py` |
 
 ## Debugging
 

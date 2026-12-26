@@ -38,7 +38,7 @@ print([weight.name for weight in model.graph.initializer])
 | Body of a loop or branch | The body, in the scope of the loop | `scan_loop_0/Tanh_0` |
 | ONNX function | Name of the class or function | `Block` |
 | Input of an ONNX function | Name of the parameter, or path of the weight | `x`, `w` |
-| Input and output of the model | See [Compatibility](../about/compatibility.md#the-exported-model) | `in_0`, `out_0` |
+| Input and output of the model | See [Names of inputs and outputs](api.md#names-of-inputs-and-outputs) | `in_0`, `out_0` |
 | Size of an axis | The name in your input shape, or the formula of JAX for a calculated size | `B`, `H*W` |
 
 A name occurs only once in each graph; the number at the end separates equal names. A

@@ -62,9 +62,8 @@ section lists what else changes.
   through the model.
 - **Random numbers follow the key by default.** `prng_mode` is now `"threefry"`. Use
   `prng_mode="onnx"` for the ONNX random operators, which ignore the key.
-- **Outputs have new default names.** They are `out_0`, `out_1`, …, or the keys of a
-  returned dictionary. Nodes and weights carry the names of the model. Set
-  `output_names` if your code depends on the names of outputs.
+- **Weights and nodes have new names.** They carry the names of the model, such as
+  `encoder.kernel` instead of `const_0`.
 - **ONNX functions appear where they were lost.** A model can contain more
   [functions](#onnx-functions) than before.
 
@@ -151,6 +150,23 @@ happens. It computes what JAX computes at that moment.
   floats could pass.
 
 ## Upcoming version: 0.22.0
+
+### New names of outputs
+
+**The outputs of a model have new default names.** They were named after the last
+operation, so a change inside a model could rename them. For example, one more layer turned
+`out_1` into `out_2`. Now the names follow from the result of the function:
+
+| Result of the function | Names in 0.21.0 | Names in 0.22.0 |
+| --- | --- | --- |
+| An array from two `nnx.Linear` layers | `out_1` | `out_0` |
+| `jnp.sin(x)` | `jnp_sin_out_0` | `out_0` |
+| `(jnp.sin(x), x + 1)` | `jnp_sin_out_0`, `add_out_0` | `out_0`, `out_1` |
+| `{"mean": …, "std": …}` | Names of operations | `mean`, `std` |
+
+If a program reads the outputs by name, change the names in the program, or keep the old
+names with `to_onnx(..., output_names=["jnp_sin_out_0"])`. The names of inputs and the order
+of outputs are the same as before.
 
 ### Models to export again
 
@@ -594,6 +610,10 @@ signed integers ([#346](https://github.com/enpasos/jax2onnx/pull/346)).
 - **An output can be an input.** With `input_names` and `output_names`, a function that
   returns an input unchanged or an array twice failed to export, for example
   `lambda x: (x, x + 1)`. With `output_names` alone, the input got the name of the output.
+  Without names, both had the same name.
+- **An unused input in NCHW layout stays in the model.** If the function did not use an
+  input listed in `inputs_as_nchw`, the model had one input less, and the export failed
+  with `input_names`.
 - **Products with a shared sigmoid load at opset 24.** `x * nnx.sigmoid(x)` next to
   `nnx.sigmoid(x) * x` gave two `Swish` nodes with the same name.
 - **Installation with JAX 0.12.2.** Flax up to 0.12.12 cannot be imported with

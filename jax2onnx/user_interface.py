@@ -478,9 +478,12 @@ def to_onnx(
             layout NCHW, while `fn` expects NHWC.
         outputs_as_nchw: Indices of the outputs that the ONNX model returns in the
             layout NCHW, while `fn` returns NHWC.
-        input_names: Names of the graph inputs, in the order of `inputs`. For a
-            pytree, the name is the first part of the names of its arrays.
-        output_names: Names of the graph outputs.
+        input_names: Names of the graph inputs, in the order of `inputs`. By default,
+            they are called `in_0`, `in_1`, and so on. For a pytree, the name is the
+            first part of the names of its arrays.
+        output_names: Names of the graph outputs, one per array or per returned
+            element. By default, they are called `out_0`, `out_1`, and so on, or like
+            the keys of a returned dictionary.
         export_mode: `"standard"` stores large weights in a second file next to
             `output_path`. `"web"` writes a single file for ONNX Runtime Web. This
             option only matters for `return_mode="file"`.

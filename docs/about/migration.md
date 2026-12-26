@@ -7,8 +7,7 @@ in your code. The [Roadmap](roadmap.md) describes everything else.
 
 1. Export your models with the new version.
 2. If an export raises `UnfaithfulExportError`, follow the choices in its message.
-3. If your code uses the names of outputs, compare them with the table below.
-4. Compare the results with JAX, for example with
+3. Compare the results with JAX, for example with
    [`allclose`](../user_guide/validation.md).
 
 The examples on this page use this model:
@@ -22,26 +21,6 @@ model = nnx.Sequential(
     nnx.Linear(3, 3, rngs=nnx.Rngs(0)),
     nnx.BatchNorm(3, rngs=nnx.Rngs(0)),
 )
-```
-
-## Names of outputs
-
-Outputs were named after the last operation of the graph. Now their names follow from the
-result of the function:
-
-| Result of the function | 0.22 | 1.0 |
-| --- | --- | --- |
-| `jnp.sin(x)` | `jnp_sin_out_0` | `out_0` |
-| `(jnp.sin(x), x + 1)` | `jnp_sin_out_0`, `add_out_0` | `out_0`, `out_1` |
-| `{"mean": …, "std": …}` | Names of operations | `mean`, `std` |
-
-Code that reads outputs by position works as before. To keep an old name, pass it in
-`output_names`:
-
-```python
-import jax.numpy as jnp
-
-to_onnx(lambda x: jnp.sin(x), [("B", 3)], output_names=["jnp_sin_out_0"])
 ```
 
 ## Models in training mode
