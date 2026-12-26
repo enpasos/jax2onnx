@@ -371,7 +371,9 @@ def build_open_action_bucket_summary(
             continue
         counts[_action_bucket_for_uncovered(op)] += 1
 
-    bucket_lines = [f"  - {label}: `{counts[label]}`" for label in _ACTION_BUCKET_ORDER]
+    bucket_lines = [
+        f"    - {label}: `{counts[label]}`" for label in _ACTION_BUCKET_ORDER
+    ]
     return "- Open operators by next action:\n" + "\n".join(bucket_lines)
 
 
@@ -586,8 +588,6 @@ def main() -> None:
                 metadata_usage=metadata_usage,
                 lowering_usage=lowering_usage,
             ),
-            "- `Potential JAX Ops` lists candidate JAX entry points for each operator.",
-            "- `Next Action` classifies uncovered operators and metadata/lowering drift.",
         ]
     )
     if extra_count:

@@ -1,77 +1,14 @@
 # Plugin System
 
-The plugin system is the extension point that keeps primitive-specific lowering
-out of the converter core. A plugin teaches `jax2onnx` how to recognize a JAX
-primitive or high-level callable during tracing, and how to lower the resulting
-JAXPR equation into `onnx_ir`.
+A plugin translates one JAX primitive into ONNX nodes. This page shows how to
+write and test a plugin. [Architecture](architecture.md) describes where the
+converter calls it.
 
-Read this page together with:
+<a id="primitive-plugins"></a>
 
-- [Architecture Overview](architecture.md) for the core/plugin boundary.
-- [ONNX IR Builder Guide](advanced_topics/onnx_ir_builder.md) for builder and
-  metadata rules.
-- [Expect Graph Reference](advanced_topics/expect_graph_reference.md) for
-  structural testcase checks.
-- [ONNX Functions](../user_guide/onnx_functions.md) for user-facing
-  `@onnx_function` behavior.
+## A simple plugin
 
-## Responsibilities
-
-| Layer | Owns |
-| --- | --- |
-| `conversion_api` | Plugin discovery/activation, JAXPR tracing, equation dispatch, value binding checks, model finalization. |
-| `PrimitiveLeafPlugin` | Primitive metadata, optional tracing-time bindings, abstract eval, and ONNX IR lowering. |
-| `FunctionPlugin` | `@onnx_function` registration, function-body tracing, `FunctionScope` lowering, call-site emission. |
-| `register_example` | Example/test metadata that does not introduce a new primitive. |
-| Generated tests/docs | Numeric checks, structural checks, component coverage, examples, and ONNX operator coverage derived from metadata. |
-
-The converter dispatches by `eqn.primitive.name`. It does not choose how a
-primitive maps to ONNX. That mapping belongs in the plugin.
-
-## Registry and Activation
-
-Plugins live under `jax2onnx/plugins/`. Registration happens as a side effect of
-importing a plugin module, once per process:
-
-- `import_conversion_plugins()` runs before an export. It imports the plugins
-  for JAX and for the libraries that can be imported. A library that a model can
-  do without has its own folder and an entry in `_optional_libraries.py`. Code
-  outside that folder must not import it; a patch target such as
-  `"flax.linen.gelu"` is skipped when the library is missing.
-- `import_all_plugins()` also imports `plugins/examples/`. Tests, documentation
-  and scripts use it.
-
-Every first export pays for what a module does while it loads. Build test models
-with `construct_and_call(...)` and write test inputs as NumPy arrays. A test
-fails if loading the plugins compiles a JAX program.
-
-There are three main registries:
-
-| Registry | Key | Value |
-| --- | --- | --- |
-| `PLUGIN_REGISTRY` | JAXPR primitive name string | `PrimitiveLeafPlugin` or `FunctionPlugin` instance |
-| `ONNX_FUNCTION_PLUGIN_REGISTRY` | qualified Python target name | `FunctionPlugin` reference |
-| `EXAMPLE_REGISTRY` | `{context}::{component}` | example metadata from `register_example(...)` |
-
-During conversion, `_activate_plugin_worlds()` does this:
-
-1. import the plugins that an export can need;
-2. apply registered function patches through `apply_monkey_patches()`;
-3. enter every `PrimitiveLeafPlugin.plugin_binding()` context;
-4. bind leaf-plugin abstract eval where needed;
-5. derive the missing derivative and batching rules of custom primitives;
-6. trace with `jax.make_jaxpr`;
-7. restore all patches when tracing exits.
-
-Nested ONNX Function body tracing uses a matching activation path so function
-bodies see the same primitive bindings as the top-level trace.
-
-## Primitive Plugins
-
-Most primitive support is implemented as a subclass of `PrimitiveLeafPlugin`
-registered with `@register_native_primitive(...)`. The complete example below matches `NegPlugin` in
-`jax2onnx/plugins/jax/lax/neg.py`: require the input, allocate an output with
-the traced dtype and shape, emit into that value, and bind it explicitly.
+The plugin for `jax.lax.neg` needs only one method:
 
 ```python
 import jax
@@ -79,7 +16,10 @@ import jax
 from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.converter.typing_support import NativeLoweringContext
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.plugin_system import PrimitiveLeafPlugin, register_native_primitive
+from jax2onnx.plugins.plugin_system import (
+    PrimitiveLeafPlugin,
+    register_native_primitive,
+)
 
 
 @register_native_primitive(
@@ -100,492 +40,365 @@ from jax2onnx.plugins.plugin_system import PrimitiveLeafPlugin, register_native_
 )
 class NegPlugin(PrimitiveLeafPlugin):
     def lower(self, ctx: NativeLoweringContext, eqn: JaxprEqn) -> None:
-        x_var = eqn.invars[0]
-        out_var = eqn.outvars[0]
-
-        x_val = ctx.require_value_for_var(x_var)
-        out_spec = ctx.allocate_value_for_var(
-            out_var, name_hint=ctx.fresh_name("neg_out")
+        x = ctx.require_value_for_var(eqn.invars[0])
+        output = ctx.allocate_value_for_var(
+            eqn.outvars[0], name_hint=ctx.fresh_name("neg_out")
         )
-
-        result = ctx.builder.op("Neg", [x_val], output=out_spec)
-        ctx.bind_value_for_var(out_var, result)
+        result = ctx.builder.op("Neg", [x], output=output)
+        ctx.bind_value_for_var(eqn.outvars[0], result)
 ```
 
-This is the common shape. More complex plugins may also define a custom JAX
-primitive (`_PRIM`), `abstract_eval`, batching rules, JVP/transpose rules, and
-binding specs.
+1. `require_value_for_var` returns the graph value of an input.
+2. `allocate_value_for_var` creates the value of the output. It has the dtype and
+   the shape that JAX determined.
+3. `builder.op` adds a node that writes into this value.
+4. `bind_value_for_var` connects the result with the JAX variable.
 
-## Registering Metadata
+`jaxpr_primitive` is the name of the primitive in the JAXPR. To see the names in
+your model, set the environment variable `J2O_PRINT_JAXPR=1`. The other arguments
+of the decorator are for [tests and documentation](#test-cases).
 
-`@register_native_primitive(...)` stores every keyword argument as plugin metadata and
-registers the plugin instance under `jaxpr_primitive`.
+The first export loads the plugins for JAX and for the installed libraries. A plugin
+can also be part of your own project: import it before you call `to_onnx`. Each
+primitive can have only one plugin. A second one replaces the first without a message.
 
-This decorator declares `lower(ctx, eqn) -> None`: the lowering binds its own
-outputs. Registration stores the bound method directly, without inspecting its
-signature, annotation, or return value. All first-party primitive plugins use
-this contract. `FunctionPlugin` uses the same explicit registry entry point.
+- **Keep the import fast.** Do not create models or JAX arrays when the file is
+  imported. A test fails if loading the plugins compiles a JAX program.
+- **Optional libraries** such as Flax have a folder of their own and an entry in
+  `plugins/_optional_libraries.py`. Do not import them outside of this folder.
 
-`@register_primitive(...)` remains available for legacy extensions, including
-`lower(ctx, eqn, params)` and returned-value lowerings. Raw assignments to
-`PLUGIN_REGISTRY[name]` also pass through the legacy adapter, unless the same
-object was explicitly registered as native and its identity is still known.
-Registry reads and snapshots return the original plugin objects. The weak
-identity catalog preserves native aliases/restoration without retaining removed
-plugins; objects without weak-reference support still register natively, while
-later raw assignments use the legacy adapter. Native code should use the
-explicit decorator or `PLUGIN_REGISTRY.register_canonical(name, plugin)`.
+## The `lower` method
 
-Important top-level metadata fields:
+- **Bind every output** to a value of the current graph. Only outputs that the
+  JAXPR marks as unused can be left out.
+- **Take dtypes and shapes from JAX**, that is, from `var.aval`. If an operator
+  does not support the dtype,
+  [cast locally](advanced_topics/onnx_ir_builder.md#dtypes-and-local-work-values).
+- **Check `ctx.opset`** if an operator or attribute needs a newer opset. Use other
+  operators for older opsets, or raise `NotImplementedError` and name the required
+  opset.
+- **Raise `NotImplementedError` for unsupported parameters.** An error is better
+  than a wrong result.
+- **Do not consider the installed ONNX Runtime.** The file must run with every
+  supported version.
+- **Do not import `onnx`.** Use `onnx_ir`.
 
-| Field | Purpose |
+The context `ctx` provides these methods:
+
+| Method or property | Use |
 | --- | --- |
-| `jaxpr_primitive` | Registry key. Must match `eqn.primitive.name`. |
-| `jax_doc` | Source documentation for the JAX/Flax API. Used by generated docs. |
-| `onnx` | List of ONNX components this lowering emits or depends on. |
-| `since` | First jax2onnx version that supports the component. |
-| `context` | Grouping namespace such as `primitives.lax` or `primitives.nnx`. |
-| `component` | Stable component name used for generated tests and docs. |
-| `description` | Optional human-readable summary. |
-| `children` | For examples, child components used by the example. |
-| `testcases` | Generated test inputs, expectations, and structural checks. |
+| `require_value_for_var(var)` | Get an input. Literals become constants. |
+| `allocate_value_for_var(var)` | Create an output |
+| `bind_value_for_var(var, value)` | Connect an output with its value |
+| `builder` | Add nodes and constants; see [ONNX IR Builder](advanced_topics/onnx_ir_builder.md) |
+| `fresh_name(base)` | Create a unique name |
+| `cast_like(value, other)` | Cast to the dtype of another value |
+| `try_evaluate_const(var)` | Get the number of an input as a NumPy array if it is known at export, otherwise `None` |
+| `opset`, `normalization_mode` | Settings of the export |
+| `get_symbolic_dim_origin(dim)` | Find the value and the axis that a variable dimension comes from |
+| `bind_captured_arrays(vars, arrays)` | Bind the constants of a body; see [Subgraph Inputs](advanced_topics/subgraph_input_handling.md#constants-in-bodies) |
 
-Avoid duplicate `jaxpr_primitive` keys. The registry is mutable, so a later
-import can overwrite an earlier entry; that is not a supported extension model.
+Older plugins use `register_primitive`, `get_value_for_var` or
+`LoweringContextProtocol`. These still work, but should not be used in new
+plugins.
 
-## Binding Specs
+### Variable dimensions
 
-A plugin only needs binding specs when ordinary JAX tracing would not emit the
-primitive you want to lower. Direct `jax.lax` primitives often do not need
-patching. High-level APIs such as `jax.numpy.*`, Flax NNX modules, or custom
-wrappers often do.
+A dimension can be an expression such as `B` or `2*B + 1`. Converting it with
+`int(dim)` raises an error.
 
-New primitive plugins should implement:
+- If an operator needs such a size at run time, for example as the shape of a
+  `Reshape`, create it with `_lower_i64_vector(ctx, dims, name)` from
+  `plugins/jax/lax/_index_utils.py`. The function accepts numbers and expressions.
+- Dimensions with different names are independent, even if their sizes are equal
+  in a test. Do not use the number of loop steps in place of the batch size. Test
+  with batch sizes below and above the number of steps.
+
+### Less code with existing helpers
+
+- **A formula in JAX.** If JAX functions can compute a primitive, call
+  `lower_decomposition(ctx, eqn, formula)` from `plugins/jax/core/_decomposition.py`
+  in `lower`. Write repeated steps as `jax.lax.scan`, so that the graph does not grow
+  with the size of the array.
+- **Positions.** The model limits every position in `x[i]` to the array, as JAX does.
+  If a formula uses only valid positions, lower it inside `with_valid_positions()`
+  from `plugins/jax/lax/_positions.py`.
+- **Padding.** Use `pad_spatial_axes` from `plugins/_paddings.py` for convolutions and
+  pools, and `lower_pool` from `plugins/_pooling.py` for pooling layers. Do not write
+  `auto_pad`: runtimes
+  [calculate it differently](../about/dependencies.md#gaps-that-the-export-avoids).
+
+## Define your own primitive
+
+ONNX has operators for which JAX has no primitive. For example, `Shrink` moves all
+values towards 0 by a limit and stops at 0. Written with JAX functions, it exports
+as six nodes. This script exports it as one:
 
 ```python
-from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
+import jax.numpy as jnp
+
+from jax2onnx import to_onnx
+from jax2onnx._compat.jax import JaxprEqn, Primitive, ShapedArray, batching
+from jax2onnx.converter.typing_support import NativeLoweringContext
+from jax2onnx.plugins.plugin_system import (
+    PrimitiveLeafPlugin,
+    register_native_primitive,
+)
+
+shrink_p = Primitive("my_project.shrink")
 
 
-class SomePlugin(PrimitiveLeafPlugin):
-    @classmethod
-    def binding_specs(cls) -> list[AssignSpec | MonkeyPatchSpec]:
-        return [
-            AssignSpec("jax.numpy", "some_prim", cls._PRIM, delete_if_missing=True),
-            MonkeyPatchSpec(
-                target="jax.numpy",
-                attr="some_function",
-                make_value=lambda original: make_wrapper(original, cls._PRIM),
-            ),
-        ]
+def shrink(x, limit=0.5):
+    return shrink_p.bind(x, limit=limit)
+
+
+@shrink_p.def_impl
+def shrink_impl(x, *, limit):
+    return jnp.sign(x) * jnp.maximum(jnp.abs(x) - limit, 0)
+
+
+@shrink_p.def_abstract_eval
+def shrink_abstract_eval(x, *, limit):
+    return ShapedArray(x.shape, x.dtype)
+
+
+def shrink_batch(args, axes, **params):
+    return shrink_p.bind(*args, **params), axes[0]
+
+
+batching.primitive_batchers[shrink_p] = shrink_batch
+
+
+@register_native_primitive(jaxpr_primitive=shrink_p.name)
+class ShrinkPlugin(PrimitiveLeafPlugin):
+    def lower(self, ctx: NativeLoweringContext, eqn: JaxprEqn) -> None:
+        x = ctx.require_value_for_var(eqn.invars[0])
+        output = ctx.allocate_value_for_var(eqn.outvars[0])
+        limit = eqn.params["limit"]
+        result = ctx.builder.op(
+            "Shrink", [x], {"lambd": limit, "bias": limit}, output=output
+        )
+        ctx.bind_value_for_var(eqn.outvars[0], result)
+
+
+model = to_onnx(lambda x: shrink(x) + 1, [("B", 4)])
+assert [node.op_type for node in model.graph.node] == ["Shrink", "Add"]
 ```
 
-Use `AssignSpec` to install or expose a primitive object. Use `MonkeyPatchSpec`
-to wrap an existing function or method so tracing calls `cls._PRIM.bind(...)`.
-
-Patch rules:
-
-- Patches must be scoped. They are applied only while tracing and restored on
-  exit.
-- Preserve the public function's positional and keyword calling conventions.
-  Bind tensor arguments as primitive operands and static options as named
-  parameters. For example, a GELU wrapper with signature
-  `wrapper(x, approximate=True)` must call
-  `primitive.bind(x, approximate=approximate)` even when the caller passes
-  `approximate` positionally; forwarding both values as operands changes the
-  primitive's arity and loses the requested option during lowering.
-- For a call that the plugin cannot lower, the wrapper calls the original
-  implementation or raises `NotImplementedError`. The converter then traces the
-  original function, whose simpler operations may have an ONNX equivalent. The same
-  happens if a call passes an argument that the wrapper does not declare, and if the
-  wrapper needs a number that is not known during tracing, as in
-  `int(upper)` for a calculated bound of `lax.fori_loop`.
-- Results that JAX types weakly, such as `jnp.full((2,), 2.0)`, need no extra code.
-  The patch wrapper compares such calls with the original function and restores the
-  weak type. If the dtype differs, it traces the original function instead.
-- The wrapper runs only in the thread that exports a program. A call from another
-  thread reaches the original function.
-- Do not seed, allocate modules, or capture mutable state inside the patch
-  wrapper.
-- `patch_info()` exists for older compatibility paths. Prefer
-  `binding_specs()` for new primitive plugins.
-
-## Abstract Eval, Batching, and Autodiff
-
-Custom primitives must be usable by JAX before the converter can lower them.
-A primitive that is emitted during tracing needs abstract eval and an
-implementation (`def_impl`) that calls the original function.
-
-JAX transforms a patched function in one of two ways:
-
-- `jax.grad(f)` or `jax.vmap(f)` calls the patched function directly. Without a
-  rule of its own, the patch declines the call, and JAX transforms the original
-  function.
-- `jax.jit`, `lax.scan`, `lax.cond` and `jax.checkpoint` record the primitive
-  first. JAX then transforms the recorded primitive. `derive_missing_rules` in
-  `jax2onnx/plugins/jax/_autodiff_utils.py` derives the rule from `def_impl`.
-
-Guidelines:
-
-- Define `abstract_eval(*avals, **params)` on the plugin when the output shape
-  or dtype can be inferred from abstract values.
-- Do not call the patched public function from `abstract_eval`; that can recurse
-  back into the same primitive.
-- `def_impl` must compute exactly what the original function computes, for every
-  operand that the patch or the batching rule binds.
-- Do not write derivative rules. JAX knows the derivative of the original function.
-  `tests/extra_tests/test_derivative_guard.py` differentiates a recorded testcase
-  of each component and compares the export with JAX.
-- Register a batching rule only if it keeps the ONNX operator, for example `Gemm`.
-  Raise `NotImplementedError` in the cases that it does not cover. The derived rule
-  takes them.
-- A batching rule must keep the mapped axis apart from the axes of each sample.
-  Rebind the primitive unchanged only when it is elementwise and its operands
-  share one shape. Otherwise move the mapped axis to the front and shift axis
-  parameters, align operands of lower rank behind that axis, or delegate to
-  `jax.vmap` of the original implementation; then report batch axis 0.
-  `tests/extra_tests/test_vmap_consistency_guard.py` wraps every primitive
-  testcase in `jax.vmap` and compares the export with JAX.
-- A primitive whose implementation cannot be differentiated registers its rule with
-  `register_jvp_rule`, as `lax.fori_loop` does.
-
-## Lowering Contract
-
-New native lowerings receive a `NativeLoweringContext` and a JAXPR equation.
-Its builder exposes the closed `IRBuilderAPI`, so direct `ctx.builder` calls
-are checked without an extra annotation. The context provides public value,
-constant, naming, and symbolic-shape operations; converter bookkeeping belongs
-to the internal `ConverterContext` contract. The existing
-`LoweringContextProtocol` name remains a compatibility alias for older plugins
-that use dynamic builder shorthand or internal context state.
-
-The lowering contract is strict:
-
-1. all non-literal inputs must already be bound before `lower(...)` runs;
-2. the plugin emits connected `onnx_ir` nodes and values;
-3. every non-drop output var must be bound before the equation completes;
-4. the canonical method returns `None`; the plugin binds its outputs explicitly.
-
-`PluginRegistry` preserves original plugin objects for metadata and tracing
-activation, while preparing one typed `(ctx, eqn) -> None` call at registration.
-`register_native_primitive` or `register_canonical` explicitly declares the
-canonical contract; annotations alone do not select it. The equation loop calls
-that method directly and checks graph ownership; it does
-not inspect signatures or interpret returned values.
-
-Existing extensions with `lower(ctx, eqn, params)`, unannotated or return-style
-`lower` methods, and `get_handler(converter)` use a registration adapter. The
-adapter binds returned values and preserves partial bindings and drop variables.
-Only this legacy boundary resolves old name-only value aliases to the actual
-graph value. Native bindings must point to values owned by the current graph;
-a foreign or detached value with the same name cannot satisfy that contract.
-`PLUGIN_REGISTRY` remains a mutable mapping of original objects, including
-assignment, lookup, iteration, aliases, removal, and dictionary snapshots.
-
-Core context methods used most often:
-
-| API | Use |
+| Part | Purpose |
 | --- | --- |
-| `ctx.lookup_value_for_var(var)` | Read an existing binding without allocating nodes or initializers. Returns `None` for unbound vars and literals. |
-| `ctx.require_value_for_var(var, ...)` | Require an input binding; materialize literals in the current graph or Function scope. A missing non-literal binding is an error. |
-| `ctx.allocate_value_for_var(var, ...)` | Reuse an unproduced placeholder or allocate a fresh writable output, preserving existing values and their metadata. |
-| `ctx.get_value_for_var(var, ...)` | Compatibility convenience that combines lookup, literal materialization, and output allocation. Prefer explicit require/allocate operations in new lowerings. |
-| `ctx.bind_value_for_var(var, value)` | Bind an equation output var to a produced `ir.Value`. |
-| `ctx.bind_const_for_var(var, array)` | Bind a JAXPR constvar. Top-level graphs use initializers; Function bodies use `Constant` nodes. |
-| `ctx.bind_captured_arrays(vars, arrays)` | Bind the `consts` of a traced JAXPR. Every scope binds its captures here, so an array declared through `to_onnx(state=...)` cannot enter the graph as a constant unnoticed. |
-| `ctx.fresh_name(base)` | Create deterministic per-context names. |
-| `ctx.builder` | Emit ONNX IR nodes through the project builder wrapper. |
-| `ctx.try_evaluate_const(var)` | Evaluate a known constant producer when a lowering needs static data. |
-| `ctx.ensure_external_flag(name, var)` | Route dynamic call parameters into graph/function inputs where needed. |
+| `bind` | Adds the primitive to the JAXPR. Arrays are positional, options are keyword arguments. Options must be hashable. |
+| `def_impl` | Computes the result outside of an export, and defines the [gradient](#vmap-and-gradients) |
+| `def_abstract_eval` | Tells JAX the dtype and shape of the result |
+| `primitive_batchers` | Makes [`jax.vmap`](#vmap-and-gradients) work |
 
-Lowering guardrails:
+The plugins of jax2onnx define the primitive as `_PRIM` and the rule for dtype and
+shape as `abstract_eval` in the class. The effect is the same.
 
-- Emit normal nodes through `ctx.builder`.
-- Prefer typed `builder.op(..., output=value)` or
-  `builder.op_multi_out(..., outputs=[...])` when emitting into allocated values.
-  Existing dynamic shorthand must pass `_outputs=[...]`, never `_outputs="name"`.
-- Stamp or preserve dtype/shape metadata on produced values.
-- Reuse pre-allocated output values when identity matters.
-- Keep converter/plugins IR-only; do not import ONNX protobuf types in lowering
-  code.
-- Use shared shape/constant helpers when available instead of ad hoc tensor
-  construction.
+## Patch a public function
 
-The core validates both sides of the equation. `assert_eqn_inputs_bound` catches
-unbound inputs before the plugin runs. `assert_eqn_outputs_bound` catches missing
-or disconnected outputs after it runs. `finalize_eqn_lowering_outputs` remains a
-legacy compatibility helper for callers that supply returned values.
-For optimizer work, use the
-[graph rewrite reference](advanced_topics/ir_optimizer.md#graph-rewrite-reference)
-to preserve graph outputs, metadata, and ownership through public IR mutation APIs.
-
-### Lowering through JAX Operations
-
-A primitive that a JAX formula can express needs no ONNX nodes of its own.
-`lower_decomposition(ctx, eqn, formula, **params)` in
-`plugins/jax/core/_decomposition.py` traces the formula for the operands of the
-equation and lowers it with the registered plugins. It raises an error if the
-formula returns other shapes or types than the primitive.
-
-If a formula takes one step per row or column, write the steps as
-`jax.lax.scan`. The scan exports as a `Loop`, and the number of nodes stays the
-same for every size. `plugins/jax/lax/_matrix_formulas.py` does this for matrix
-factorizations.
-
-A formula can read `x[i]` at positions that are always valid. Lower it inside
-`with_valid_positions()` from `plugins/jax/lax/_positions.py` then. Without this context,
-the model moves every position into the array, as JAX does for `x[i]`.
-
-### Paddings and Unknown Sizes
-
-`pad_spatial_axes(...)` in `plugins/_paddings.py` translates the padding of a convolution
-or a pool. It returns the attributes of the ONNX operator. If no attribute can express the
-padding, or if a supported runtime calculates it wrongly, a `Pad` node adds the elements.
-Do not write `auto_pad` by hand: runtimes calculate it differently for dilated windows and
-for windows smaller than the stride (see the [kernel gaps](../about/dependencies.md)).
-
-`lower_pool(...)` in `plugins/_pooling.py` exports a pooling layer as one `MaxPool` or
-`AveragePool`. The layers of Flax and Equinox share it.
-
-`_lower_i64_vector(ctx, values, name)` in `plugins/jax/lax/_index_utils.py` turns a list
-of numbers and unknown sizes, such as `[3, H // 2]`, into one INT64 vector. Known numbers
-become a constant.
-
-### Primitives Owned by Another Library
-
-A primitive without a plugin is exported through its `def_impl`, if this function consists
-of JAX operations (`plugins/jax/core/_own_implementation.py`). Write a plugin only if the
-model needs other operators.
-
-A library can define its own JAX primitive, including abstract evaluation and
-batching, and leave only the ONNX lowering to jax2onnx. Register such a plugin
-under the primitive's name. It needs no binding specs and no tracing-time patch,
-and the lowering must not import the library: registration happens by name, so
-the plugin loads whether or not the library is installed. Only testcases need
-the library; leave them empty when its import fails. `plugins/lignax` is the
-reference implementation.
-
-For quantization, emit nodes through `plugins/_qdq_utils.py`. Its functions take
-IR values and ONNX parameters, check the target opset and know nothing about the
-library. A new binding only translates its operands:
-
-- `quantize_linear(...)` and `dequantize_linear(...)` emit the two nodes;
-- `zero_point_like(...)` builds the explicit zero point of a symmetric
-  quantization. It is required; see the
-  [kernel gaps](../about/dependencies.md#onnx-runtime-kernel-gaps).
-
-A layer plugin does not need to know the library either. When
-`is_dequantized(kernel)` holds, it lowers through
-`dense_on_dequantized_kernel(...)`, the dense form that ONNX Runtime turns into
-`QGemm` or `MatMulIntegerToFloat`. `eqx.nn.Linear` and Flax `nnx.Linear` do so.
-
-## Function Plugins and `@onnx_function`
-
-`@onnx_function` registers a `FunctionPlugin` under the primitive name
-`onnx_fn::<qualified-target-name>`. It is user-facing, but its implementation is
-part of the plugin system.
-
-During tracing, the function plugin patches the target callable or class
-`__call__` so a function primitive appears in JAXPR. During lowering, it:
-
-1. resolves the original callable or instance;
-2. builds a `FunctionKey` from target name, input avals, and capture signature;
-3. reuses a cached `ir.Function` when the key matches;
-4. otherwise creates a `FunctionScope` child `IRContext`;
-5. maps parent inputs and dynamic call parameters to function inputs;
-6. retraces and lowers the callable body inside the child context;
-7. emits constants as `Constant` nodes because ONNX Function bodies cannot own
-   initializers;
-8. attaches the resulting `onnx_ir.Function` to the parent model;
-9. emits a call-site node in the parent graph.
-
-`FunctionScope.end(outputs)` finalizes the graph once and returns the native
-function stored by the registry and attached to the enclosing context. Its
-graph owns the formal inputs, outputs, and nodes; there is no parallel
-`FunctionDef` snapshot. A native graph clone preserves ownership independently
-of the construction context, including names, metadata, and opset imports.
-
-The native entry point `_lower_in_context` reads as preparation, registry lookup,
-optional body construction, and call emission. `DynamicCapture` stores each
-parameter's name, tracing spec, and bound parent `ir.Value`; `FunctionCaptures`
-keeps these records in signature order beside static kwargs and fingerprints.
-No partially populated dictionaries are passed between phases. Dynamic keyword
-values travel as regular JAX primitive operands, with hashable index references
-preserving their keyword names. JAX can therefore track their dependencies
-through control flow, dead-code elimination, and batching. The shared argument
-decoder reconstructs positional arguments and keywords at each boundary;
-Function captures require no private tracer-frame lookup. Static Python
-configuration stays in primitive parameters.
-
-Static configuration uses value-based cache keys for supported scalars, arrays,
-and recursive containers. Mutable built-in containers and NumPy arrays are
-snapshotted when the primitive is bound. Array digests accelerate lookup;
-exact content comparison determines equality. Object-array addresses and
-`repr` strings do not establish equivalence. Opaque configuration values
-conservatively receive separate function definitions and must remain stable
-during conversion. Abstract evaluation decodes parameters inside its tracing
-closure: only regular operands become JAX abstract inputs, while static modes,
-booleans, and shape configuration remain Python values.
-
-The initial export trace may promote declared `input_params` to runtime flags.
-Function-body tracing already receives those flags as explicit operands, so
-explicit Python constants in that body remain constants. Control-flow children
-inherit this policy from their enclosing context. This prevents an inner call
-such as `deterministic=False` from selecting a same-named outer flag.
-Omitted keywords in Function bodies retain the callee's Python defaults;
-forward a flag explicitly when the callee should receive it.
-
-`IRContext.create_child_context(scope="function" | "control_flow")` owns the
-common settings and recording/registry inheritance. Function scopes mirror
-inputs into fresh formal values and remap symbolic origins; control-flow scopes
-retain lexical origins and publish local function definitions to the enclosing
-model. The child never receives the parent's parameter-to-IR-value dictionary.
-Function tracing uses `try/finally` to restore activation state even on failure.
-Only `If` permits lazy lexical capture of variables and external BOOL call
-parameters; Loop and scan keep their explicit carried-input contracts. See
-[control-flow body inputs](advanced_topics/subgraph_input_handling.md).
-
-`unique=True` changes the capture signature from object identity to a stable
-fingerprint of the callable/function state, so equivalent blocks can share one
-Function body while different state produces separate bodies. Namespace and type
-overrides are validated at registration time to avoid registry collisions.
-
-Keep user-facing usage details in [ONNX Functions](../user_guide/onnx_functions.md).
-Keep implementation details here and in tests under `tests/extra_tests/converter/`.
-
-## Example Metadata
-
-Use `register_example(...)` when you want generated tests and docs for a
-composition of existing primitives, without introducing a new primitive.
+A plugin can also translate an existing function such as `jnp.sin` or a layer such
+as `nnx.Linear` as a whole. For this, it replaces the function by one that binds
+the plugin's own primitive. The patch is active only during tracing, and only in the
+thread that exports:
 
 ```python
+from jax2onnx.plugins._patching import MonkeyPatchSpec
+
+
+def shrink_patches():
+    return [
+        MonkeyPatchSpec(
+            target="my_project.layers",
+            attr="shrink",
+            make_value=lambda original: shrink,
+        )
+    ]
+```
+
+The plugin returns this list from its class method `binding_specs()`.
+[`plugins/jax/numpy/sin.py`](https://github.com/enpasos/jax2onnx/blob/main/jax2onnx/plugins/jax/numpy/sin.py)
+is a complete example. For `jax.numpy`, the helper `jnp_binding_specs` creates the
+list.
+
+- **Keep the signature** of the original function, including positional and
+  keyword arguments and defaults.
+- **Call `original`** for arguments that the plugin does not support, or raise
+  `NotImplementedError`. The converter then traces the original function. It does the
+  same if a call has an argument that the patch does not declare, or if the patch
+  needs a number that the model calculates, as in `int(x)`.
+- **Weakly typed results need no code.** If the original function returns one, as
+  `jnp.full((4,), 2.0)` does, the converter makes the result of the patch weakly typed,
+  too.
+- **`def_impl` must accept exactly what the patch binds**, and compute the same as the
+  original function. JAX calls it when the inputs of a recorded primitive are known.
+- **Do not call the patched function** in `def_impl` or `def_abstract_eval`. It
+  would call itself. Use the original function.
+
+## `vmap` and gradients
+
+jax2onnx derives missing rules from `def_impl`. You do not have to write rules for
+gradients.
+
+**Batching rule.** Write one only to keep an ONNX operator such as `Gemm` under
+`jax.vmap`. Raise `NotImplementedError` for cases that the rule does not cover. The
+derived rule then handles them. A wrong rule can produce wrong numbers without an
+error.
+
+| Primitive | Rule |
+| --- | --- |
+| Elementwise with one operand | `bind` again and keep the axis, as above |
+| Elementwise with several operands | `broadcast_batcher_compat` from `plugins/jax/_batching_utils.py` |
+| Any other | Move the mapped axis to the front and adapt all axis parameters, or apply `jax.vmap` to the original function |
+
+`tests/extra_tests/test_vmap_consistency_guard.py` applies `jax.vmap` to the test
+cases of all primitives and compares the export with JAX.
+
+**Gradients.** If JAX cannot differentiate `def_impl`, register a rule with
+`register_jvp_rule` from `plugins/jax/_autodiff_utils.py`, as `lax.fori_loop` does.
+`tests/extra_tests/test_derivative_guard.py` compares the gradients with JAX.
+
+## Primitives owned by another library
+
+A primitive without a plugin is exported through its `def_impl`, if that function
+consists of JAX operations. It needs a plugin only if the model should contain other
+operators.
+
+A library can define its own primitives and leave only the translation to jax2onnx.
+Such a plugin needs no patches. Refer to the primitive by its name and do not
+import the library, so that the plugin also loads without it.
+[`plugins/lignax`](https://github.com/enpasos/jax2onnx/blob/main/jax2onnx/plugins/lignax/export_ops.py)
+is an example.
+
+For quantization, use the functions in `plugins/_qdq_utils.py`. They work for every
+library:
+
+| Function | Use |
+| --- | --- |
+| `quantize_linear`, `dequantize_linear` | Add the two ONNX operators and check the opset |
+| `zero_point_like` | Create the zero point of a symmetric quantization. It must [always be present](../about/dependencies.md#gaps-that-the-export-avoids). |
+| `is_dequantized(kernel)` | Check whether the kernel of a layer is quantized |
+| `dense_on_dequantized_kernel` | Compute a dense layer in a form that ONNX Runtime can run with integers |
+
+## Test cases
+
+Tests are generated from the `testcases` of all plugins and examples. A test
+exports the function, checks the graph, runs the model in ONNX Runtime and compares
+the result with JAX.
+
+```bash
+poetry run python scripts/generate_tests.py
+poetry run pytest -q tests/primitives/test_lax.py::Test_neg
+```
+
+Generate the tests again after you add a component. The generated files are not
+committed.
+
+One entry can create several tests:
+
+- one with `float32` and one with `float64` (its name ends in `_f64`),
+- if a shape contains `"B"`: one with a variable batch size (its name contains
+  `_dynamic`) and one with the fixed size 3.
+
+### Fields of the decorator
+
+| Field | Meaning |
+| --- | --- |
+| `jaxpr_primitive` | Name of the primitive |
+| `context`, `component` | Group and name, for example `primitives.lax` and `neg`. They determine the test file and the test class. |
+| `jax_doc`, `onnx` | Links for the generated coverage tables |
+| `since` | First version of jax2onnx with this component |
+| `description` | Short description |
+| `testcases` | List of test cases |
+
+### Fields of a test case
+
+| Field | Meaning |
+| --- | --- |
+| `testcase` | Name of the test and of the ONNX file |
+| `callable` | Function to export |
+| **Inputs** | |
+| `input_shapes` | Shapes. The test uses random numbers of these shapes. |
+| `input_dtypes` | Dtypes for `input_shapes`. The default is `float32`. |
+| `input_values` | Fixed arrays, used instead of `input_shapes` |
+| **Options of the export** | |
+| `opset_version`, `input_params`, `input_names`, `output_names`, `inputs_as_nchw`, `outputs_as_nchw`, `normalization_mode`, `prng_mode` | Passed to `to_onnx` |
+| **Selection of tests** | |
+| `run_only_f32_variant`, `disable_float64_test` | No test with `float64` |
+| `run_only_f64_variant` | Only the test with `float64` |
+| `run_only_dynamic` | Only the test with a variable batch size |
+| **Checks** | |
+| `post_check_onnx_graph` | Expected structure; see [expect_graph](advanced_topics/expect_graph_reference.md) |
+| `expected_output_shapes`, `expected_output_dtypes` | Expected outputs. `x64_expected_output_shapes` replaces the shapes in the test with `float64`. |
+| `rtol`, `atol` | Tolerances. The default is 1e-5 for `float32` and 1e-7 for `float64`. With the suffix `_f32` or `_f64`, they apply to one of both tests. |
+| `expected_number_of_function_instances` | Expected number of ONNX Functions |
+| `runtime_input_values`, `post_check_onnx_runtime` | Additional inputs, and a function that checks the outputs of ONNX Runtime |
+| `check_onnx_load`, `check_onnx_shape_inference`, `check_deployment_readiness_report` | Additional checks with the tools of ONNX |
+| `skip_numeric_validation` | No comparison with JAX. Allowed only for cases that are listed in `test_do_not_skip_numeric_validation.py`. |
+
+In a `callable`, write `lambda x: jnp.sin(x)` instead of `jnp.sin`. The second form
+keeps the function from before the patch, so the test would not use the plugin.
+
+### Modules with weights
+
+A test case must not create a module when the file is imported. Use
+`construct_and_call`, which creates it separately for each test:
+
+```python
+from flax import nnx
+
 from jax2onnx.plugins.plugin_system import (
     construct_and_call,
     register_example,
+    with_requested_dtype,
     with_rng_seed,
 )
 
-
-register_example(
-    component="CNN",
-    description="A simple convolutional neural network.",
-    context="examples.nnx",
-    children=["nnx.Conv", "nnx.Linear", "nnx.avg_pool", "nnx.relu"],
-    since="0.2.0",
-    testcases=[
-        {
-            "testcase": "simple_cnn",
-            "callable": construct_and_call(CNN, rngs=with_rng_seed(0)),
-            "input_shapes": [("B", 28, 28, 1)],
-            "expected_output_shapes": [("B", 10)],
-        }
-    ],
-)
+linear_test = {
+    "testcase": "small_linear",
+    "callable": construct_and_call(
+        nnx.Linear,
+        in_features=4,
+        out_features=8,
+        dtype=with_requested_dtype(),
+        rngs=with_rng_seed(0),
+    ),
+    "input_shapes": [("B", 4)],
+}
 ```
 
-Examples are stored in `EXAMPLE_REGISTRY`, then consumed by the same generated
-test and documentation tooling as primitive metadata.
-
-## Testcase Metadata
-
-Generated tests load all plugin and example metadata, expand dynamic/concrete
-variants, expand f32/f64 variants, convert via public `to_onnx(...)`, run
-optional structural checks, and run numeric validation when concrete
-`input_values` are available.
-
-Common testcase fields:
-
-| Field | Purpose |
+| Placeholder | Replaced by |
 | --- | --- |
-| `testcase` | Stable generated test/model name. |
-| `callable` | Function or `construct_and_call(...)` object. |
-| `input_shapes` | Shape specs; `"B"` triggers dynamic plus concrete variants unless restricted. |
-| `input_dtypes` | Dtypes paired with `input_shapes`. |
-| `input_values` | Concrete values used for tracing specs and numeric validation. |
-| `input_params` | Keyword parameters supplied to the callable and optionally materialized as graph inputs. |
-| `expected_output_shapes` | Output shape assertions after export. |
-| `expected_output_dtypes` | Output dtype assertions after export. |
-| `post_check_onnx_graph` | `expect_graph(...)` structural predicate. |
-| `runtime_input_values` | Additional concrete input sets for ONNX Runtime contract checks. |
-| `post_check_onnx_runtime` | Callable invoked with runtime inputs and ONNX outputs for per-example contracts. |
-| `run_only_dynamic` | Skip the concrete variant for symbolic-shape tests. |
-| `run_only_f32_variant` | Skip generated f64 variant. |
-| `run_only_f64_variant` | Generate only the f64 variant. |
-| `disable_float64_test` | Keep f32 only for tests that cannot safely run in f64. |
-| `opset_version` | Override the default opset for this testcase. |
-| `inputs_as_nchw` / `outputs_as_nchw` | Request public IO layout bridges. |
-| `input_names` / `output_names` | Public graph IO name overrides. |
-| `skip_numeric_validation` | Keep export/structure checks but skip runtime allclose. |
-| `check_onnx_load` | Run ONNX checker after serialization. |
-| `check_onnx_shape_inference` | Run ONNX shape inference after serialization. |
-| `check_deployment_readiness_report` | Build the internal deployment-readiness summary and require checker plus shape inference success. |
-| `expected_number_of_function_instances` | Assert expected FunctionProto count for ONNX Function tests. |
+| `with_requested_dtype()` | `float32` or `float64`, depending on the test |
+| `with_rng_seed(seed)` | `nnx.Rngs(seed)` |
+| `with_prng_key(seed)` | `jax.random.PRNGKey(seed)` |
 
-`callable_factory` is no longer supported. Use `construct_and_call(...)` so the
-test generator can instantiate a fresh callable under the requested dtype.
+### Examples
 
-## Deterministic Callable Helpers
-
-Use these helpers from `jax2onnx.plugins.plugin_system` in metadata:
-
-| Helper | Use |
-| --- | --- |
-| `construct_and_call(Constructor, *args, **kwargs)` | Store a module constructor and instantiate it per generated dtype. |
-| `with_requested_dtype()` | Placeholder argument resolved to the generated dtype. |
-| `with_rng_seed(seed)` | Placeholder that builds fresh `nnx.Rngs(seed)` per instantiation. |
-| `with_prng_key(seed)` | Placeholder that builds a fresh JAX PRNG key per instantiation. |
-
-Do not treat dtype/RNG placeholders as methods on the factory object; they are
-constructor arguments resolved later by the generated test harness.
-
-Pass placeholders as constructor arguments instead:
+A model that consists of supported parts needs no plugin. To test it and to list it
+among the [example models](../user_guide/examples.md), register it:
 
 ```python
-construct_and_call(
-    MyModule,
-    dtype=with_requested_dtype(),
-    rngs=with_rng_seed(0),
+register_example(
+    component="SmallLinear",
+    description="A single linear layer.",
+    context="examples.nnx",
+    children=["nnx.Linear"],
+    since="0.22.0",
+    testcases=[linear_test],
 )
 ```
 
-This keeps module construction deterministic across f32/f64 variants and avoids
-import-time RNG state.
+`children` names the components that the example uses. The test cases have the same
+fields as above.
 
-## Generated Coverage
+## Errors and their causes
 
-Primitive and example metadata is the source for:
-
-- generated pytest classes under `tests/primitives/` and `tests/examples/`;
-- `docs/user_guide/supported_components.md`;
-- `docs/user_guide/examples.md`;
-- `docs/user_guide/onnx_operator_coverage.md`.
-
-Keep metadata user-oriented. It should describe supported components, examples,
-ONNX operators, and durable tests. Release plans, temporary audits, and
-one-off migration notes belong outside generated user documentation.
-
-## Review Checklist
-
-Before adding or changing a plugin:
-
-- Verify the JAXPR primitive name.
-- Keep primitive semantics in the plugin, not in `conversion_api`.
-- Use `binding_specs()` only when tracing needs a custom primitive.
-- Implement abstract eval, batching, and AD support needed by the testcase.
-- Emit IR through `ctx.builder` with sequence-valued `_outputs`.
-- Preserve dtype/shape metadata on produced values.
-- Add focused `expect_graph(...)` checks for durable structure.
-- Use `construct_and_call(...)` and RNG/dtype placeholders for module examples.
-- Run the focused generated pytest target for the component.
-- Run builder/policy checks when touching lowering infrastructure.
-
-## Failure Modes
-
-| Symptom | Likely cause | Fix |
-| --- | --- | --- |
-| `No plugins registered for primitive ...` | Plugin module was not imported, wrong `jaxpr_primitive`, or binding did not emit the intended primitive. The primitive also has no `def_impl` that JAX can trace. | Check plugin import path, registry key, and `binding_specs()`. The cause of the error shows why `def_impl` was not used. |
-| JAX tracing recurses or hangs | `abstract_eval` or a patch wrapper calls the patched public function again. | Call a `lax.*` helper, the stored original implementation, or pure shape logic. |
-| `unbound input` before lowering | A nested body/function input was not mapped, or a literal/const was not bound. | Fix body input wiring or use `require_value_for_var` to expose the missing var. |
-| `did not bind output` | Lowering forgot to bind or return a produced value. | Bind every non-drop outvar or return the exact `ir.Value` sequence. |
-| `disconnected value` | Lowering bound a placeholder that is not produced by a graph node/input/initializer. | Emit the node with that value as output, or bind the actual produced value. |
-| Extra graph inputs remain | Lowering introduced unused inputs or function params. | Add focused structural checks and inspect pruning/signature rules. |
-| f64 variant fails unexpectedly | Callable construction or metadata ignores generated dtype. | Use `construct_and_call(...)` with `with_requested_dtype()` placeholders. |
+| Message or symptom | Cause |
+| --- | --- |
+| `No plugins registered for primitive '...'` | There is no plugin with this name, and JAX cannot trace the `def_impl` of the primitive. The name can differ from `jaxpr_primitive`, the file can fail to import (see the log), or a patch is missing. |
+| `... has unbound input` | The body of a loop or function uses a value that was not passed to it; see [Subgraph Inputs](advanced_topics/subgraph_input_handling.md) |
+| `... did not bind output` | `lower` does not call `bind_value_for_var` for an output |
+| `... to disconnected value` | The bound value is not the output of a node in this graph. Pass it as `output=`. |
+| Endless recursion during tracing | `def_abstract_eval`, `def_impl` or a patch calls the patched function |
+| Only the test with `float64` fails | The module is not created with `with_requested_dtype()`, or ONNX Runtime has [no kernel](../about/dependencies.md#onnx-runtime-kernel-gaps) |

@@ -1,29 +1,51 @@
 # ONNX Functions
 
-Use `@onnx_function` when a callable should appear as a named, reusable function
-boundary in the exported ONNX model. This keeps repeated subgraphs readable in
-tools such as Netron and lets you give important model blocks stable names.
+`@onnx_function` turns a Python function or module class into a named ONNX
+function. The exported graph then shows one node for each call instead of all
+operations inside it. This keeps large models readable in tools such as
+[Netron](https://netron.app/).
 
-## Goals and Defaults
-
-- `@onnx_function` marks a callable as an ONNX function boundary. Each invocation
-  emits a function call in the exported model, subject to the transformation
-  behavior described below.
-- By default, function definitions are cached per callable or module instance,
-  input shapes/dtypes and weak types, captured precision context, and capture
-  signature. Matching repeated calls reuse the
-  definition. The node's `op_type` mirrors the callable name, and the domain uses
-  the `"custom"` namespace.
-- `unique=True` also permits compatible module instances with equivalent state
-  to share a definition. `namespace=...` controls the domain prefix.
-
-## Minimal Example
+## Example
 
 ```python
-import jax
-import jax.numpy as jnp
+from flax import nnx
 
 from jax2onnx import onnx_function, to_onnx
+
+
+@onnx_function
+class MLPBlock(nnx.Module):
+    def __init__(self, dim, *, rngs):
+        self.linear1 = nnx.Linear(dim, dim, rngs=rngs)
+        self.linear2 = nnx.Linear(dim, dim, rngs=rngs)
+        self.batchnorm = nnx.BatchNorm(dim, use_running_average=True, rngs=rngs)
+
+    def __call__(self, x):
+        return nnx.gelu(self.linear2(self.batchnorm(nnx.gelu(self.linear1(x)))))
+
+
+class MyModel(nnx.Module):
+    def __init__(self, dim, *, rngs):
+        self.block1 = MLPBlock(dim, rngs=rngs)
+        self.block2 = MLPBlock(dim, rngs=rngs)
+
+    def __call__(self, x):
+        return self.block2(self.block1(x))
+
+
+model = to_onnx(MyModel(256, rngs=nnx.Rngs(0)), [(100, 256)])
+print([(node.op_type, node.domain) for node in model.graph.node])
+# [('MLPBlock', 'custom.MLPBlock.1'), ('MLPBlock', 'custom.MLPBlock.2')]
+```
+
+[Open this model in Netron](https://netron.app/?url=https://huggingface.co/enpasos/jax2onnx-models/resolve/main/model_with_function.onnx).
+The [example models](examples.md) contain further ones, such as the
+`onnx_functions_*` rows.
+
+A decorated function works in the same way:
+
+```python
+import jax.numpy as jnp
 
 
 @onnx_function
@@ -31,117 +53,47 @@ def block(x):
     return jnp.tanh(x) + 1.0
 
 
-def model(x):
-    return block(block(x))
-
-
-to_onnx(
-    model,
-    [jax.ShapeDtypeStruct((2, 4), jnp.float32)],
-    return_mode="file",
-    output_path="model_with_function.onnx",
-)
+two_calls = to_onnx(lambda x: block(block(x)), [("B", 4)])
+print(len(two_calls.functions))  # 1: both calls share one definition
 ```
 
-Open the exported model in Netron to inspect the function boundary.
+## Options
 
-## JAX Transformations
-
-The current `vmap` batching rule inlines the mapped callable's body. Its
-computations and dynamic keyword values are exported, but the mapped call does
-not retain a separate ONNX Function boundary. A model containing only such
-mapped calls can therefore have an empty `model.functions` collection.
-
-Function-boundary inspection and numerical validation answer different
-questions: check `model.functions` when a named boundary is required, and
-compare runtime outputs when validating transformed computations.
-
-## Flags
+| Option | Default | Effect |
+| --- | --- | --- |
+| `type` | Name of the class or function | Name of the ONNX function. `name` is an alias. |
+| `namespace` | `"custom"` | First part of the domain |
+| `unique` | `False` | Let modules with equal weights share one definition |
 
 ```python
-@onnx_function(unique=False, namespace="custom", type="MyFn")
-def my_fn(...):
-    ...
+@onnx_function(type="Scale", namespace="my.model", unique=True)
+def scale(x, factor):
+    return x * factor
 ```
 
-- `unique=True` uses callable/module state rather than instance identity when
-  deciding whether matching calls can share a function definition.
-- `namespace` overrides the domain prefix. When omitted, it defaults to `"custom"`.
-- `type` (preferred) or `name` (alias) overrides the human-readable base
-  name/op_type used for the function. When omitted, the callable’s Python name
-  is used. If both are supplied, `type` takes precedence.
+An ONNX function is identified by its name and its domain. jax2onnx numbers the
+domains, so that different definitions of one name can coexist:
 
-### Domain Naming Rules
+| `unique` | First definition | Second definition |
+| --- | --- | --- |
+| `False` | `custom.MLPBlock.1` | `custom.MLPBlock.2` |
+| `True` | `custom.MLPBlock.unique` | `custom.MLPBlock.unique.2` |
 
-- Non-unique functions use `{namespace}.{base}.{counter}`.
-- Unique functions use `{namespace}.{base}.unique` for the first instance and
-  `{namespace}.{base}.unique.{N}` for additional variants when the reuse key differs.
-- `op_type` equals the sanitized base name (`type`/`name` when provided,
-  otherwise the callable name) so node “types” stay human-friendly.
+## When calls share a definition
 
-Examples (default namespace):
+Two calls share one definition if they have the same
 
-| Setting          | First FunctionProto Domain        | Second Variant            |
-|------------------|-----------------------------------|---------------------------|
-| unique=False     | `custom.MyBlock.1`                | `custom.MyBlock.2`        |
-| unique=True      | `custom.MyBlock.unique`           | `custom.MyBlock.unique.2` |
+- function or module instance (with `unique=True`, an instance with equal weights
+  is enough),
+- input shapes and dtypes,
+- Python arguments, such as a mode or a flag,
+- JAX precision settings.
 
-Custom namespace:
+Otherwise, each call gets its own definition.
 
-```python
-@onnx_function(unique=True, namespace="my.model")
-def square(...):
-    ...
-```
+## Limits
 
-Produces `domain="my.model.square.unique"` for all reused call-sites.
-
-## Reuse Mechanics
-
-- Function identity considers:
-  - Qualified target name.
-  - Input shapes/dtypes and JAX weak-type promotion properties.
-  - Captured JAX precision settings, including x64 and matrix precision.
-  - Captured parameters. For classes, we fingerprint the module state via
-    `jax.tree_util.tree_flatten`.
-- With `unique=False`, reuse requires the same callable or module instance.
-- With `unique=True`, compatible instances with equivalent state can also reuse
-  the same `FunctionProto`. Different keys receive separate domain suffixes.
-
-Local JAX precision settings at the function call are preserved when the
-function body is traced later. Identical shapes and dtypes alone therefore do
-not guarantee reuse across different precision contexts.
-
-Static Python keywords specialize the function body. Built-in containers and
-NumPy arrays are snapshotted when each call is traced, so changing a dictionary
-between calls does not alter an earlier call. Configuration such as string
-modes, Python booleans, and transpose-axis tuples remains static during abstract
-evaluation as well. Opaque Python objects are passed through, must remain stable
-during conversion, and conservatively receive separate definitions.
-
-## Examples
-
-The [Examples](examples.md) reference table contains two kinds of ONNX
-Function exports:
-
-- Dedicated decorator examples in the `onnx_functions_*` rows. These cover
-  function boundaries, nested functions, call parameters, and `unique=True`
-  reuse.
-- Larger model-family examples that use `@onnx_function` internally. These rows
-  are named after their exported components, not after the decorator feature.
-  Look for GPT, ViT, DINOv3, GPT-OSS, `Flax*`, and `NnxDino*` examples.
-
-Those links open representative ONNX models in Netron.
-
-## Best Practices
-
-- Use `type="..."` when you want a stable display name that is independent of
-  the Python callable name.
-- Use `namespace="..."` when several model families or libraries may define
-  functions with similar names.
-- Use `unique=True` for repeated call-sites that should share one function body.
-- When migrating existing decorators, ensure no conflicting namespace choices are
-  applied to the same target; the decorator raises if mixed namespacing is detected.
-- Keep display-name overrides stable on repeated decoration. The decorator accepts
-  identical `type`/`name` overrides but raises when the same target is registered
-  with conflicting display names.
+- **`jax.vmap`** over a decorated function exports the operations without a
+  function node.
+- **`jax.grad`** through a decorated function raises an error.
+- **Decorating twice** with a different `type` or `namespace` raises an error.

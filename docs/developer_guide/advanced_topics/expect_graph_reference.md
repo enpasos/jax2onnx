@@ -1,203 +1,144 @@
-# `expect_graph` checklist for plugins
+# Expected Graph Reference
 
-`expect_graph` (from `jax2onnx.plugins._post_check_onnx_graph`) is the lightweight
-structural assertion helper used by plugin tests and examples. It lets a test
-express the operators, ordering, and shapes that should appear in a converted
-IR/ONNX graph without dumping the full model. This document captures the
-conventions we rely on when writing or reviewing `post_check_onnx_graph`
-expectations.
-
-> **Test metadata reminder:** when wiring new examples/tests, construct callables
-> with `construct_and_call(...)` and placeholder arguments such as
-> `with_requested_dtype()` / `with_rng_seed(...)` so the harness can rebuild
-> deterministic f32/f64 variants. See the builder guide for the full randomness
-> and dtype rules.
-
-## Import
+`expect_graph` checks the structure of an exported model: which operators follow
+each other, how often they occur, and which shapes they produce.
+[Test cases](../plugin_system.md#test-cases) use it as `post_check_onnx_graph`.
 
 ```python
+from flax import nnx
+
+from jax2onnx import to_onnx
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
+
+
+class MLP(nnx.Module):
+    def __init__(self, rngs):
+        self.first = nnx.Linear(4, 8, rngs=rngs)
+        self.second = nnx.Linear(8, 2, rngs=rngs)
+
+    def __call__(self, x):
+        return self.second(nnx.relu(self.first(x)))
+
+
+model = to_onnx(MLP(nnx.Rngs(0)), [("B", 4)])
+
+check = EG(["Gemm:Bx8 -> Relu:Bx8 -> Gemm:Bx2"], no_unused_inputs=True)
+assert check(model)
 ```
 
-Alias it to `EG` inside tests to keep callsites short.
+`expect_graph` returns a function that takes a model and returns `True` or
+`False`. If a check fails, it prints the reason.
 
-> **Builder reminder:** structural tests assume plugins emitted nodes via
-> `ctx.builder`. Review the [ONNX IR Builder Guide](onnx_ir_builder.md) if
-> `_outputs` naming or initializer wiring looks suspicious; policy tests now
-> enforce those contracts.
+## Patterns
 
-## Basic usage
+- **Order.** `Gemm -> Relu` means that `Relu` uses an output of `Gemm`. The pattern
+  can describe any part of the graph.
+- **Shapes.** `Gemm:Bx8` also checks the shape of the first output:
 
-Pass a list of patterns to `expect_graph`. Each pattern is either a string or a
-`(string, options)` tuple. Nodes are written in evaluation order with `->`
-separating them.
+| Size | Matches |
+| --- | --- |
+| `8` | Only this size |
+| `B` | Any known size. The same letter means the same size within the pattern. |
+| `?` | Everything, also an unknown size |
+
+- **Operators in between.** `Reshape`, `Squeeze`, `Unsqueeze`, `Flatten`, `Cast`,
+  `CastLike`, `Identity`, `Shape`, `Gather`, `Concat`, `Where` and `Add` can occur
+  between two operators of the pattern without being named.
+- **Numbers at the end** of an operator name are ignored: `block_1` matches `block`.
+
+## Options of a pattern
+
+A pattern can have options:
 
 ```python
-EG([
-    "Transpose -> Conv -> Relu -> AveragePool",
-])
+check = EG([("Gemm -> Relu", {"counts": {"Gemm": 2, "MatMul": 0}})])
+assert check(model)
 ```
 
-The pattern above requires the graph to contain that exact operator chain.
-Failing to find it raises an assertion with a summarized diff of the graph.
+| Option | Checks |
+| --- | --- |
+| `counts` | Exact number of nodes per operator |
+| `must_absent` | Operators that must not occur |
+| `attrs` | Attributes, for example `{"Softmax": {"axis": -1}}`. They must be set in all nodes of this operator. A default value that is not in the file does not match. |
+| `inputs` | Inputs of the **last** operator in the pattern, by position; see below |
+| `graph` | Search only in `"top"` (the main graph) or in one [function](#functions) |
+| `symbols` | Fix the size of a letter, for example `{"B": 3}` |
 
-## Encoding shapes
+Unknown options are ignored without a message, so check the spelling.
 
-Append `:shape` to a node name to assert the *output* shape of that node. Use
-`x` separators (e.g. `Bx32x28x28`). Leave dimensions symbolic by reusing the
-string symbol that the test harness passed as an input shape (for example
-`"B"`).
+| Condition in `inputs` | Meaning |
+| --- | --- |
+| `{1: {"const": 2.0}}` | Input 1 is a constant with this value |
+| `{1: {"const_bool": True}}` | Input 1 is a constant with this boolean value |
+| `{1: {"initializer_name": "ratio"}}` | Input 1 has this name |
+| `{1: {"absent": True}}` | Input 1 is not used |
+
+## Options of `expect_graph`
+
+| Option | Effect |
+| --- | --- |
+| `no_unused_inputs=True` | Every input of the model must be used |
+| `must_absent=["Not"]` | These operators must not occur |
+| `mode="any"` | One matching pattern is enough. `must_absent` and `no_unused_inputs` have no effect in this mode. |
+| `symbols={"B": 3}` | Fix the size of a letter in all patterns |
+| `search_functions=True` | Search ONNX Functions, too |
+| `no_unused_function_inputs=True` | Every input of a function must be used. Requires `search_functions=True`. |
+| `explain_on_fail=False` | Do not print the reason |
+
+## Functions
+
+To check a function, use its domain and its name, separated by a colon:
 
 ```python
-EG([
-    "Gemm:Bx256 -> Relu:Bx256 -> Gemm:Bx10",
-])
-```
+import jax.numpy as jnp
 
-Write concrete integers for known static sizes (`3x1x28x28`). Symbols and
-integers can be mixed (`B?x256` is not supported; prefer `symbols={"B": None}`
-if you need to unify multiple strings).
+from jax2onnx import onnx_function
 
-## Spec Forms and Match Options
 
-Use plain strings for simple paths. Use a mapping or `(path, options)` tuple when
-you need predicates:
+@onnx_function
+def block(x):
+    return jnp.tanh(x) * 2.0
 
-```python
-EG([
-    (
-        "Transpose:3x1x28x28 -> Conv:3x32x28x28 -> Relu:3x32x28x28 -> Gemm:3x256",
-        {
-            "counts": {"Transpose": 1, "Conv": 1, "Relu": 1, "Gemm": 1},
-            "inputs": {1: {"initializer_name": "kernel"}},
-        },
-    ),
-],
-no_unused_inputs=True,
-mode="all",
-must_absent=["Not"],
+
+model = to_onnx(lambda x: block(x) + 1.0, [("B", 4)])
+
+check = EG(
+    ["block -> Add", ("Tanh -> Mul", {"graph": "custom.block.1:block"})],
+    search_functions=True,
 )
+assert check(model)
 ```
 
-### Entry options (per pattern)
+## Different graphs for float64
 
-Use these in the options dictionary of a `(pattern, options)` tuple, or directly
-inside a mapping spec with a `path` key:
+ONNX Runtime has no `float64` kernel for some operators, so a model can have other
+nodes in `float64` than in `float32`:
 
-- `attrs`: Map of operator name to required attribute values (e.g. `{"Softmax": {"axis": -1}}`).
-  Every node of that operator must set each listed attribute explicitly; an
-  attribute left at its ONNX default does not match. Lists and tuples compare
-  alike, and floats compare in single precision.
-- `counts`: map of op type to the exact number of occurrences expected.
-- `graph`: graph/function selector. Use `"top"` for the top graph, a function
-  name/domain selector, or the `fn:<selector>` prefix when `search_functions=True`.
-- `inputs`: map of 0-based input index to constraints. Supported predicates are
-  `{"const": value}`, `{"const_bool": bool}`, `{"initializer_name": "name"}`,
-  and `{"absent": True}`.
-- `must_absent`: list of operator names that must not appear anywhere in the searched graph(s).
-- `symbols`: dictionary mapping symbolic dim labels to `None` (any value) or an integer.
+- `expect_by_precision(check32, check64)` selects one of two checks by the dtype of
+  the model inputs.
+- `float64_gelu(shape)` returns the pattern of the approximate `gelu` for the second
+  check.
+- A `float64` matrix product with a transposed operand is an `Einsum`. The pattern
+  `MatMul` matches it, too.
 
-### Global options (function arguments)
+## Limits
 
-Pass these as keyword arguments to `expect_graph`:
+- The search does not include the bodies of `If` and `Loop`; see
+  [Subgraph Inputs](subgraph_input_handling.md#tests).
+- Only the structure is checked. The comparison with the results of JAX is a
+  separate part of each test.
 
-- `mode`: one of `"all"` (default; all patterns must match) or `"any"` (at least one matches).
-- `must_absent`: global list of operator names that must not appear anywhere.
-- `no_unused_inputs`: when `True`, fail if the graph retains dangling inputs.
-- `no_unused_function_inputs`: extend the check to imported ONNX function bodies (requires `search_functions=True`).
-- `search_functions`: include imported ONNX Function bodies in the search. It
-  does not walk arbitrary `If`/`Loop` graph attributes.
-- `symbols`: dictionary mapping symbolic dim labels to `None` or an integer (unifies across all patterns).
-- `explain_on_fail`: print the compact graph diagnostic when a match fails
-  (enabled by default).
+## Write an expectation
 
-The matcher automatically walks through helper nodes that frequently sit on the
-main data edge (by default we skip `Reshape`, `Identity`, `Cast`, `CastLike`,
-`Squeeze`, `Unsqueeze`, `Flatten`, `Shape`, `Gather`, `Concat`, `Add`, and
-`Where`). This lets a single pattern cover sequential graphs where tensors fan
-out into shape-building side chains, such as the CNN dynamic example where the
-`Transpose` output feeds both `Reshape` and the shape-construction subgraph.
+This command prints a draft for a test case:
 
-### Float64 variants
+```bash
+poetry run python scripts/emit_expect_graph.py simple_cnn_dynamic
+```
 
-ONNX Runtime has no float64 kernel for some operators, so the float64 variant of
-a testcase can have other nodes than its float32 variant:
+Shorten the draft to what the plugin is responsible for: its operators, and the
+shapes where the layout or the number of dimensions changes. A pattern for the
+whole graph fails with every unrelated change.
 
-- A matrix product with a transposed operand is an `Einsum` in float64. The
-  matcher counts it as `MatMul`, so one expectation covers both variants.
-- `expect_by_precision(float32, float64)` chooses between two checks by the type
-  of the model's inputs. `float64_gelu(shape)` returns the path of the
-  approximate GELU for the second one.
-
-### Function naming compatibility
-
-Function exports now keep the original callable name as the node `op_type`
-(`TransformerBlock`, `MLPBlock`, …) and move the numeric suffix into
-`node.name`/`domain` (`TransformerBlock_2`, `custom.TransformerBlock_2`, …). To
-keep older expectations valid, `expect_graph` automatically strips trailing
-`_123` suffixes when comparing `op_type` and normalises graph filters such as
-`fn:custom.TransformerBlock_2`. Prefer matching on the base `op_type` unless a
-specific call-site needs to be distinguished by name.
-
-## Practical tips
-
-- Prefer a single path that covers the interesting operators rather than every
-  node in the graph. Keep counts strict if extra occurrences would signal a
-  regression.
-- Include shapes for layers where layout or dimension handling is important
-  (transposes, pooling, reshapes). Shape assertions catch missing
-  `_stamp_type_and_shape` calls and layout errors quickly.
-- Keep expectations small for dynamic tests; the static counterpart usually
-  asserts shapes, while a dynamic test covers symbolic behaviour or flags.
-- Use `mode="all"` with multiple patterns to check disjoint subgraphs. Use
-  `mode="any"` when an operator can lower through more than one valid shape or
-  opset path.
-- If the graph contains fused or optimizer-inserted elementwise ops, anchor the
-  pattern on the surrounding operators and rely on `counts` to constrain the
-  totals.
-
-
-## Maintaining Expectations
-
-- Every plugin/example should keep its `expect_graph(...)` snippet next to the
-  testcase metadata that owns the behavior.
-- Regenerate a candidate snippet with
-  `poetry run python scripts/emit_expect_graph.py <testcase>` when lowering
-  behavior changes, then simplify the output before committing it.
-- Keep expectations focused on durable structure. Do not paste a full generated
-  graph into metadata unless the complete graph shape is the contract.
-- Run the focused generated pytest target for the component you touched before
-  widening to the broader suite.
-
-## Guardrails
-
-- Converter/plugins must remain ONNX-IR only; do not import ONNX protobuf types
-  in lowering code.
-- Use `construct_and_call(...)` with `with_requested_dtype()` and
-  `with_rng_seed(...)` placeholders; split PRNG keys before reuse.
-- Attention plugins must retain masked-weight normalisation; structural checks
-  should reflect the normalised path when that path is part of the contract.
-- Run core tooling (`poetry run pytest -q`, `poetry run ruff check .`,
-  `./scripts/check_typing.sh`) for larger sweeps.
-
-## Where to Use It
-
-`post_check_onnx_graph` entries appear inside example/plugin test metadata (see
-`jax2onnx/plugins/examples/nnx/cnn.py` for a compact reference). The helper works
-with ONNX IR models and with ONNX `ModelProto`-like objects used by policy tests
-under `tests/extra_tests`.
-
-When adding new metadata entries, seed them with a minimal structural check, run
-the example once to capture the intended op sequence, and then layer on shape
-assertions, counts, attributes, or input predicates only where they prevent a
-real regression.
-
-## Known Boundaries
-
-- `search_functions=True` searches imported ONNX Function bodies. It is not a
-  general recursive control-flow graph walker.
-- Shape matching depends on available metadata. If a value has no stamped shape,
-  anchor the check on operator order or counts instead.
-- The helper is a structural assertion tool, not a semantic verifier. Keep
-  numeric correctness in the generated test comparison unless the structural
-  shape itself is the behavior under test.
+If the test runs with `JAX2ONNX_ENABLE_STACKTRACE_METADATA=1`, also set this
+variable for the command. The export then keeps unused nodes.

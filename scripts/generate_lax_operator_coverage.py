@@ -13,7 +13,10 @@ from pathlib import Path
 from typing import DefaultDict
 from urllib.request import Request, urlopen
 
-from scripts._coverage_generation import write_or_check_generated
+from scripts._coverage_generation import (
+    coverage_page_head,
+    write_or_check_generated,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_ROOT = REPO_ROOT / "jax2onnx" / "plugins"
@@ -291,18 +294,20 @@ def render_markdown(rows: list[CoverageRow], *, doc_url: str, title: str) -> str
     missing = sum(1 for r in rows if r.status == "missing")
     missing_linalg = sum(1 for r in rows if r.status == "missing_linalg")
 
-    lines: list[str] = []
-    lines.append(f"# {title}")
-    lines.append("")
-    lines.append("## Scope")
-    lines.append(
-        "- Source list: all operators linked on the official `jax.lax` docs page:"
-        f" `{doc_url}`"
+    lines = coverage_page_head(
+        title=title,
+        reference="`jax.lax`",
+        url=doc_url,
+        statuses=(
+            "covered",
+            "covered_indirect",
+            "composite",
+            "out_of_scope",
+            "missing",
+            "missing_linalg",
+        ),
+        out_of_scope="It concerns several devices or the platform. ONNX has no equivalent.",
     )
-    lines.append(
-        "- Coverage signal: `jax_doc` metadata + `jaxpr_primitive` registrations in `jax2onnx/plugins/**/*.py`."
-    )
-    lines.append("")
     lines.append("## Snapshot")
     lines.append(f"- Total docs operators: `{total}`")
     lines.append(f"- Covered (direct plugin): `{covered_direct}`")
@@ -314,7 +319,7 @@ def render_markdown(rows: list[CoverageRow], *, doc_url: str, title: str) -> str
     lines.append("")
     lines.append("## Full Checklist")
     lines.append(
-        "Legend: `covered`, `covered_indirect`, `composite`, `out_of_scope`, `missing`, `missing_linalg`."
+        "`[x]` means that no plugin is missing, `[ ]` means that one is missing."
     )
     lines.append("")
     lines.append(
@@ -355,7 +360,7 @@ def main() -> None:
     mkdocs_content = render_markdown(
         rows,
         doc_url=args.doc_url,
-        title="JAX LAX Coverage Checklist",
+        title="JAX LAX Coverage",
     )
     if args.check:
         write_or_check_generated(

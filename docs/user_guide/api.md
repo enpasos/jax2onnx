@@ -1,141 +1,17 @@
 # API Reference
 
-`jax2onnx` exposes four public entry points:
+The package exports six names:
 
-- `to_onnx(...)` for export
-- `@onnx_function` for reusable subgraphs
-- `allclose(...)` for JAX-vs-ONNX validation
-- `allclose_onnxruntime_web(...)` for ONNX Runtime Web/WASM parity checks
+| Name | Purpose |
+| --- | --- |
+| [`to_onnx`](#jax2onnx.user_interface.to_onnx) | Export a JAX function or model. |
+| [`onnx_function`](#jax2onnx.user_interface.onnx_function) | Keep a function or module as a named [ONNX function](onnx_functions.md). |
+| [`allclose`](#jax2onnx.user_interface.allclose) | Compare an ONNX file with JAX. |
+| [`allclose_onnxruntime_web`](#jax2onnx.user_interface.allclose_onnxruntime_web) | Compare ONNX Runtime Web with ONNX Runtime. |
+| [`StateInput`](state_inputs.md#reference) | Name a weight that becomes a [graph input](state_inputs.md). |
+| [`StateCaptureError`](state_inputs.md#reference) | Raised when a declared weight cannot be exported as an input. |
 
-## Common Export Flow
-
-```python
-from jax2onnx import to_onnx
-
-
-model_path = to_onnx(
-    fn,
-    inputs=[("B", 128)],
-    return_mode="file",
-    output_path="model.onnx",
-)
-```
-
-Use string dimensions such as `"B"` when you want symbolic dynamic axes. `None` and
-`-1` do not stand for an unknown size here and are refused. If a model accepts only some
-sizes, for example multiples of 4, see
-[Models that accept only some sizes](known_limitations.md#models-that-accept-only-some-sizes).
-
-For direct file export, set `return_mode="file"` and provide `output_path`. Weights of at
-least 1 MiB go to a second file beside the model, such as `model.onnx.data`. Keep both
-files together. Another export to the same path replaces them. The second file also allows
-models with more than 2 GB, the limit of a single ONNX file.
-
-For a full export validation checklist, see
-[Validation & Deployment Readiness](validation.md).
-
-To expose selected weights and buffers as named ONNX inputs with saved defaults
-and tensor metadata, pass `state=` to `to_onnx`; see
-[Model State as Inputs](state_inputs.md).
-
-For browser deployment with [`onnxruntime-web`](https://onnxruntime.ai/docs/tutorials/web/), use the Web export profile:
-
-```python
-model_path = to_onnx(
-    fn,
-    inputs=[("B", 128)],
-    return_mode="file",
-    output_path="model.web.onnx",
-    export_mode="web",
-)
-```
-
-`export_mode="web"` keeps the ONNX graph semantics unchanged, but serializes a
-single self-contained `.onnx` file instead of spilling large initializers into a
-`.onnx.data` sidecar. That is the easiest artifact shape to serve to
-`onnxruntime-web/wasm`.
-
-You can export in any thread, for example beside a training loop. Other threads use
-JAX as usual in the meantime. If two threads export, the second one waits for the first.
-A training step of Flax NNX changes the model in place, so export a copy that you make
-between two steps with `nnx.clone(model)`.
-
-## Parameters To Reach For First
-
-- `inputs`: Positional input specs, either concrete arrays, `ShapeDtypeStruct` values, or shape tuples like `("B", 128)`.
-- `input_params`: Keyword arguments supplied during tracing, normally fixed at
-  export. Values required dynamically by ONNX Functions may become graph inputs;
-  inspect the exported interface before treating a flag as a runtime input.
-- `return_mode`: `"proto"` for an `onnx.ModelProto`, `"ir"` for the intermediate `onnx_ir.Model`, or `"file"` to serialize directly to disk.
-- `export_mode`: `"standard"` for normal serialization, or `"web"` for single-file browser/WASM artifacts.
-- `normalization_mode`: Export representation for Flax NNX and Linen GroupNorm,
-  and Equinox, Flax NNX, and Linen RMSNorm and LayerNorm.
-  `"auto"` (default) follows the plugin's current accuracy selection;
-  `"prefer_native"` requests an eligible standard ONNX operator; and
-  `"force_decomposed"` emits the explicit primitive graph. See
-  [Normalization Representation](#normalization-representation) and
-  [Known Limitations](known_limitations.md) for the selection rules and tested
-  accuracy limits.
-- `prng_mode` selects how the model generates [random numbers](#random-numbers).
-  Choose `"threefry"` to reproduce JAX's random bits from a key. The default
-  `"onnx"` uses ONNX random operators that ignore the key.
-- `inputs_as_nchw` / `outputs_as_nchw`: Adapt the external ONNX interface to NCHW while keeping the traced JAX computation in its original layout.
-- `input_names` / `output_names`: Apply stable user-facing names after conversion.
-- `state` / `allow_unused_state`: Export chosen arrays of the model as named inputs
-  with saved defaults instead of anonymous constants. See
-  [Model State as Inputs](state_inputs.md).
-
-## Random Numbers
-
-To supply a different key at each inference call, expose the key's two
-`uint32` words as a model input. Use `jax.random.wrap_key_data` inside the
-function to reconstruct the typed key.
-
-```python
-import jax
-import jax.numpy as jnp
-import numpy as np
-import onnxruntime as ort
-
-from jax2onnx import to_onnx
-
-
-def sample(words):
-    key = jax.random.wrap_key_data(words)
-    return jax.random.normal(key, (4,), dtype=jnp.float32)
-
-
-model = to_onnx(
-    sample,
-    [jax.ShapeDtypeStruct((2,), jnp.uint32)],
-    input_names=["key"],
-    prng_mode="threefry",
-    opset=26,
-)
-session = ort.InferenceSession(
-    model.SerializeToString(), providers=["CPUExecutionProvider"]
-)
-words = np.asarray(jax.random.key_data(jax.random.key(42)))
-(draw,) = session.run(None, {"key": words})
-np.testing.assert_allclose(draw, sample(words), rtol=1e-6, atol=1e-6)
-```
-
-In Threefry mode, the same key gives the same random bits as JAX. Floating
-samples can differ slightly due to rounding. `bits`, `split` and `fold_in`
-need opset 18 or later, and so do samplers such as `normal` and `uniform`.
-Both modes use Threefry for `split`. See
-[Key-faithful random numbers](known_limitations.md#key-faithful-random-numbers)
-for generator, shape and runtime requirements.
-
-## Dtypes and Precision
-
-`to_onnx(...)` exports the computation prepared in JAX. Input types, parameters,
-explicit casts, and framework computation settings determine its precision.
-Shape-only inputs such as `("B", 128)` default to FP32, even when JAX x64 is
-enabled. Use arrays or `jax.ShapeDtypeStruct` to declare other input types.
-
-For FP64, configure the model and typed inputs in an effective JAX x64 context,
-and use the same context for `allclose(...)`:
+## Export a model
 
 ```python
 import jax
@@ -145,160 +21,183 @@ import numpy as np
 from jax2onnx import allclose, to_onnx
 
 
-def configured_model(x):
+def model(x):
     return jnp.sin(x)
 
 
+path = to_onnx(
+    model,
+    inputs=[("B", 128)],
+    return_mode="file",
+    output_path="model.onnx",
+)
+```
+
+### Inputs
+
+`inputs` holds one entry per positional argument of the function:
+
+| Entry | Meaning |
+| --- | --- |
+| `("B", 128)` | Shape of a `float32` input. A string names a variable dimension; the same name stands for the same size. |
+| `jax.ShapeDtypeStruct((2, 128), jnp.int32)` | Shape and dtype. |
+| A JAX or NumPy array | Its shape and dtype. The values are not stored. |
+
+`None` and `-1` are not accepted as sizes. Use a name instead. A name can also be
+part of an expression such as `"4*H"`, if a model
+[accepts only some sizes](known_limitations.md#models-that-accept-only-some-sizes).
+
+### Result
+
+`return_mode` selects what `to_onnx` returns:
+
+| `return_mode` | Result |
+| --- | --- |
+| `"proto"` (default) | An `onnx.ModelProto` |
+| `"ir"` | An `onnx_ir.Model` |
+| `"file"` | The path of the file written to `output_path` |
+
+With `return_mode="file"`, weights of 1 MiB or more go to a second file,
+`model.onnx.data`. Keep both files together. A new export to the same path replaces
+both. `export_mode="web"` writes a single file instead, which can hold at most 2 GB;
+see [Browser/WASM Deployment](browser_wasm.md).
+
+### Threads
+
+You can export in one thread while others use JAX, for example for training. If two
+threads export, the second one waits. A training step of Flax NNX changes the model
+in place, so export a copy made between two steps with `nnx.clone(model)`.
+
+### Options
+
+| Option | Effect |
+| --- | --- |
+| `opset` | Target ONNX opset, 23 by default. Some functions need a [newer opset](known_limitations.md#minimum-opsets). |
+| `input_params` | Keyword arguments for the function, such as `{"deterministic": True}`. They are fixed at export. If an ONNX function needs such a value at run time, it becomes a graph input. |
+| `input_names`, `output_names` | Names of the graph inputs and outputs. Without them, inputs are called `in_0`, `in_1`, … |
+| `inputs_as_nchw`, `outputs_as_nchw` | Use [NCHW layout](layout_optimization.md) for the listed inputs or outputs. |
+| `state`, `allow_unused_state` | Export weights as [named inputs](state_inputs.md). |
+| `prng_mode` | How [random numbers](#random-numbers) are generated. |
+| `normalization_mode` | Which form [normalization layers](#normalization-representation) take. |
+| `model_name` | Name of the ONNX graph. |
+| `record_primitive_calls_file` | Write each JAX primitive that the export meets to this file, for debugging. |
+
+## Dtypes and precision
+
+The export keeps the dtypes of the JAX computation. A shape tuple always means
+`float32`, also when JAX x64 mode is on.
+
+For `float64`, prepare the model and its inputs in x64 mode, and validate in the
+same mode:
+
+```python
 with jax.enable_x64():
-    model_path = to_onnx(
-        configured_model,
+    path = to_onnx(
+        model,
         inputs=[jax.ShapeDtypeStruct((2, 128), jnp.float64)],
         return_mode="file",
         output_path="model.f64.onnx",
     )
-    matches, message = allclose(
-        configured_model,
-        model_path,
-        inputs=[np.ones((2, 128), dtype=np.float64)],
-    )
+    x = np.linspace(-1.0, 1.0, 256).reshape(2, 128)
+    matches, message = allclose(model, path, inputs=[x])
     assert matches, message
 ```
 
-The x64 context permits FP64; it does not rewrite explicit FP32 operations or
-fixed framework dtype settings. Casting existing FP32 weights to FP64 preserves
-their already-rounded values. A declared input type that JAX tracing would
-narrow is rejected with a configuration diagnostic.
-
-`enable_double_precision` has been removed from both `to_onnx` and `allclose`.
-Passing it with any value, including `False` or `None`, raises `TypeError` before
-export or validation. Remove the argument and prepare the model, inputs, and JAX
-configuration explicitly.
-
-JAX inputs retain their `weak_type` promotion behaviour, including when passed
-through `@onnx_function` or captured by it. For example, a weak FP32 scalar can
-combine with an explicitly typed FP16 value in FP16; a strong FP32 operand
-instead requests FP32 promotion. NumPy inputs remain strongly typed.
-
-`lax.dot_general` with INT8 or UINT8 operands and an INT32 result uses integer
-accumulation through `MatMulInteger`. This also applies to ordinary JAX
-computations emitted by optional quantization libraries. Preparing or training
-a quantized model remains a separate step before `to_onnx`.
-Conversion from FP16, BF16, FP32 or FP64 to INT8 or UINT8 preserves saturation
-at the integer limits and maps NaN to zero; integer-to-integer conversions
-retain wrapping behaviour.
+- **x64 mode permits `float64`; it does not convert anything.** Weights and
+  operations with a fixed `float32` dtype stay `float32`. Casting such weights to
+  `float64` later does not restore the digits they lost.
+- **Inputs are never narrowed silently.** A `float64` input outside x64 mode
+  raises `ValueError`.
+- **Python scalars stay weakly typed.** As in JAX, `x * 2.0` keeps the dtype of a
+  `float16` array `x`, while multiplying by a `float32` array gives `float32`.
+- **8-bit matrix products add up in `int32`.** This applies to `lax.dot_general`
+  on `int8` or `uint8` operands with an `int32` result, which exports as
+  `MatMulInteger`.
+- **Conversion from a float type to `int8` or `uint8`** clamps to the integer
+  range and maps NaN to zero, as in JAX. Conversion between integer types wraps
+  around.
 
 ### Migration from v0.17.1
 
-In v0.17.1, omitting `enable_double_precision` or passing `False` disabled JAX
-x64 during export; `True` enabled exporter-wide promotion. Since 0.18.0, export
-preserves the caller's effective JAX configuration and the types chosen by the
-prepared model. Removing the old argument alone may therefore change results.
-To retain an explicitly FP32 computation, configure its parameters and inputs
-as FP32, and use a caller-owned `jax.enable_x64(False)` context where needed.
-For FP64, prepare the model and typed inputs in an enabled x64 context as above;
-enabling x64 alone does not widen fixed FP32 weights or arithmetic.
+Version 0.18.0 removed the argument `enable_double_precision` from `to_onnx` and
+`allclose`. Passing it raises `TypeError`. Since then, the export follows your
+JAX configuration instead of overriding it:
 
-`allclose` also preserves the caller's matrix-precision configuration instead
-of temporarily forcing `jax.default_matmul_precision("float32")`. Use matching
-JAX settings for model preparation, export and validation. NumPy reference
-inputs whose dtype JAX would narrow are rejected rather than silently changed.
-Validate representative inputs against your intended JAX computation when
-migrating; portable ONNX floating-point execution is not a bitwise guarantee.
+| Before | Now |
+| --- | --- |
+| `enable_double_precision=True` | Prepare the model and its inputs in `jax.enable_x64()`, as shown above. |
+| `enable_double_precision=False` or omitted | Use `float32` weights and inputs. If x64 mode is on globally, export inside `jax.enable_x64(False)`. |
 
-## Normalization Representation
+`allclose` no longer sets `jax.default_matmul_precision`; it uses your setting.
 
-For example, this opts a Fast-Variance GroupNorm into `GroupNormalization` with
-opset 21+, while retaining an explicit compatibility artifact for runtimes or
-inputs where the exported graph should retain the framework reduction layout:
+## Random numbers
+
+`prng_mode` selects how `jax.random` functions are exported:
+
+| `prng_mode` | Samples | Key |
+| --- | --- | --- |
+| `"onnx"` (default) | ONNX random operators | Ignored; each run can give new samples |
+| `"threefry"` | JAX's own generator | Same key, same random bits as in JAX |
+
+To supply a new key with each call, pass its two `uint32` words as an input and
+rebuild the key in the function:
 
 ```python
-prefer_native_model = to_onnx(
-    fn,
-    inputs,
-    opset=21,
-    normalization_mode="prefer_native",
+import onnxruntime as ort
+
+
+def sample(words):
+    key = jax.random.wrap_key_data(words)
+    return jax.random.normal(key, (4,), dtype=jnp.float32)
+
+
+sampler = to_onnx(
+    sample,
+    [jax.ShapeDtypeStruct((2,), jnp.uint32)],
+    input_names=["key"],
+    prng_mode="threefry",
 )
-force_decomposed_model = to_onnx(
-    fn,
-    inputs,
-    opset=21,
-    normalization_mode="force_decomposed",
+session = ort.InferenceSession(
+    sampler.SerializeToString(), providers=["CPUExecutionProvider"]
 )
+words = np.asarray(jax.random.key_data(jax.random.key(42)))
+(draw,) = session.run(None, {"key": words})
+np.testing.assert_allclose(draw, sample(words), rtol=1e-6, atol=1e-6)
 ```
 
-The `"auto"` policy has two steps: first, choose the implementation with the
-best reproducible accuracy in a defined test environment and fix its
-acceptance bounds; then prefer a native operator if it can replace that choice
-while meeting the same bounds. This is a release qualification policy;
-`to_onnx` does not benchmark each model. The current selection is an explicit
-graph for Flax NNX and Linen GroupNorm, and Equinox, Flax NNX, and Linen
-RMSNorm and LayerNorm. Fixed comparative bounds currently cover selected
-float32 LayerNorm cases on ONNX Runtime CPU; equivalent bounds for GroupNorm
-and RMSNorm have not yet been established.
+The random bits match JAX exactly. Floating-point samples can differ by
+rounding. [Random numbers](known_limitations.md#random-numbers) lists the
+requirements of both modes.
 
-`"prefer_native"` requests `LayerNormalization` at opset 17+, fast-variance
-`GroupNormalization` at opset 21+, or `RMSNormalization` at opset 23+ when the
-plugin can map the operation and the ONNX builder supports it. Ineligible
-cases use the explicit graph, including slow-variance GroupNorm, statically
-empty GroupNorm shapes, and requests below the relevant opset. Linen LayerNorm
-with `use_fast_variance=False` traces the original JAX computation in every
-mode. Native eligibility does not include a per-model accuracy check; The
-selected native LayerNorm cases are tested against separate, looser limits
-than `"auto"`, as documented in Known Limitations. Native operators can yield
-smaller graphs but may have different runtime precision.
+## Normalization representation
 
-`"force_decomposed"` explicitly chooses the primitive graph at export. Runtime
-graph optimization happens after export and may rewrite either graph; the
-tested ONNX Runtime configuration preserves the explicit LayerNorm and RMSNorm
-paths covered by the tests. See [Known
-Limitations](known_limitations.md#scope-of-the-fixed-layernorm-limits) for the
-fixed LayerNorm acceptance limits, test conditions, and deployment guidance.
+ONNX has operators for LayerNorm, GroupNorm and RMSNorm, but runtimes do not
+always compute them as accurately as the same formula written out in basic
+operators. `normalization_mode` selects the form:
 
-## Browser/WASM Validation
+| `normalization_mode` | Exported form |
+| --- | --- |
+| `"auto"` (default) | The form jax2onnx prefers for its accuracy, currently always the basic operators |
+| `"prefer_native"` | `LayerNormalization` from opset 17, `GroupNormalization` from opset 21, `RMSNormalization` from opset 23; basic operators where the native one does not fit |
+| `"force_decomposed"` | Always the basic operators |
 
-The generated test harness can optionally validate exported models with
-`onnxruntime-web/wasm` in Node.js or Chrome/Chromium:
+`"prefer_native"` gives smaller graphs and can be faster.
+[Normalization](numerical_accuracy.md#normalization) compares the accuracy and
+lists the cases without a native form.
 
-```bash
-npm install
-JAX2ONNX_VALIDATE_ONNXRUNTIME_WEB=1 poetry run pytest -q tests/primitives/test_nn.py
+```python
+from flax import nnx
+
+layer = nnx.LayerNorm(16, rngs=nnx.Rngs(0))
+small_graph = to_onnx(layer, [("B", 16)], normalization_mode="prefer_native")
 ```
 
-For the browser runner, add:
+## Function signatures
 
-```bash
-npx playwright install chromium
-JAX2ONNX_VALIDATE_ONNXRUNTIME_WEB=1 \
-JAX2ONNX_ONNXRUNTIME_WEB_RUNNER=chrome \
-poetry run pytest -q tests/primitives/test_nn.py
-```
+::: jax2onnx.user_interface.to_onnx
 
-When this flag is enabled, generated tests export with `export_mode="web"`, keep
-the existing JAX-vs-Python-ONNX-Runtime CPU check, then compare the same ONNX
-model and inputs against `onnxruntime-web/wasm`.
+::: jax2onnx.user_interface.onnx_function
 
-For a smaller local smoke run that covers the Quickstart Web model plus
-representative generated LAX/JAX NumPy examples, run the explicit smoke scripts:
+::: jax2onnx.user_interface.allclose
 
-```bash
-scripts/run_onnxruntime_web_smoke.sh
-scripts/run_onnxruntime_web_chrome_smoke.sh
-```
-
-When Web runtime validation is requested through the central repository check
-runner, it runs the full pytest suite with `export_mode="web"` and the selected
-runtime runner:
-
-```bash
-JAX2ONNX_RUN_ONNXRUNTIME_WEB=1 ./scripts/run_all_checks.sh
-JAX2ONNX_RUN_ONNXRUNTIME_WEB_CHROME=1 ./scripts/run_all_checks.sh
-```
-
-For browser loading code, validation helpers, CI usage, and troubleshooting, see
-[Browser/WASM Deployment](browser_wasm.md).
-
-Use [`@onnx_function`](onnx_functions.md) when repeated callables should become
-reusable ONNX functions, and `allclose(...)` when you want a quick numerical
-check against ONNX Runtime after export.
-
-::: jax2onnx.user_interface
+::: jax2onnx.user_interface.allclose_onnxruntime_web

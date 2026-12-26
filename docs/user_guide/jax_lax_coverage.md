@@ -1,8 +1,25 @@
-# JAX LAX Coverage Checklist
+---
+hide:
+  - toc
+---
 
-## Scope
-- Source list: all operators linked on the official `jax.lax` docs page: `https://docs.jax.dev/en/latest/jax.lax.html`
-- Coverage signal: `jax_doc` metadata + `jaxpr_primitive` registrations in `jax2onnx/plugins/**/*.py`.
+# JAX LAX Coverage
+
+This page compares the official [`jax.lax` reference](https://docs.jax.dev/en/latest/jax.lax.html)
+with the plugins of jax2onnx. A script creates it from the names in the plugins,
+without exporting a model. A covered function can therefore still lack support
+for some arguments or sizes; see [Known Limitations](known_limitations.md).
+Functions that were added to the reference after the last update of this page are
+not listed.
+
+| Status | Meaning |
+|:--|:--|
+| `covered` | jax2onnx has a plugin for it. |
+| `covered_indirect` | It uses the plugin of another function or primitive. |
+| `composite` | It is a helper, or it is built from other functions. It needs no plugin of its own. |
+| `out_of_scope` | It concerns several devices or the platform. ONNX has no equivalent. |
+| `missing` | There is no plugin. |
+| `missing_linalg` | There is no plugin. The function is part of `jax.lax.linalg`. |
 
 ## Snapshot
 - Total docs operators: `204`
@@ -14,7 +31,7 @@
 - Missing `lax.linalg` plugins: `0`
 
 ## Full Checklist
-Legend: `covered`, `covered_indirect`, `composite`, `out_of_scope`, `missing`, `missing_linalg`.
+`[x]` means that no plugin is missing, `[ ]` means that one is missing.
 
 | Checklist | jax.lax Operator | Status | Modules (signals) | Notes |
 |:--|:--|:--|:--|:--|

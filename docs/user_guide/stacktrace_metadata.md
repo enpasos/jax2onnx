@@ -1,96 +1,57 @@
-# Stacktrace Metadata Levels
+# Stacktrace Metadata
 
-When `JAX2ONNX_ENABLE_STACKTRACE_METADATA` is enabled, the converter emits provenance metadata on each ONNX node. The system has two tiers so you can choose between a lightweight overview and a full debug trace.
+jax2onnx can record for each ONNX node where it comes from. This helps to find
+the line of your model behind a node.
 
----
-
-## Level 1 — Lightweight
-
-- `pkg.jax2onnx.callsite` stores the originating user function and line (`function:line`).
-- `pkg.jax2onnx.plugin` stores the plugin (or lowering helper) and the line where it emitted the node (`Plugin.lower:line`).
-
-This is the default reduced payload surfaced in tools like Netron:
-
-![Level 1 metadata](https://github.com/user-attachments/assets/87201dae-d91b-45be-ab4c-610080a1acad)
-
-### How to enable
+Set an environment variable for the export:
 
 ```bash
-JAX2ONNX_ENABLE_STACKTRACE_METADATA=1 python -m your_export_script
+JAX2ONNX_ENABLE_STACKTRACE_METADATA=1 python export_model.py
 ```
 
-To convert a function inline:
+Netron then shows the origin among the properties of a node:
+
+![Origin of a node in Netron](https://github.com/user-attachments/assets/87201dae-d91b-45be-ab4c-610080a1acad)
+
+For complete call stacks, add `JAX2ONNX_STACKTRACE_DETAIL=full`:
 
 ```bash
-JAX2ONNX_ENABLE_STACKTRACE_METADATA=1 python - <<'PY'
-import jax
+JAX2ONNX_ENABLE_STACKTRACE_METADATA=1 JAX2ONNX_STACKTRACE_DETAIL=full \
+  python export_model.py
+```
+
+![Call stacks of a node in Netron](https://github.com/user-attachments/assets/5e6c027c-e063-4e8d-a541-8195af585562)
+
+| Key | Content | Detail |
+| --- | --- | --- |
+| `pkg.jax2onnx.callsite` | Function and line that called the JAX operation | Default |
+| `pkg.jax2onnx.plugin` | Plugin and line that created the node | Default |
+| `pkg.jax2onnx.jax_traceback` | Call stack in your model | `full` |
+| `pkg.jax2onnx.stacktrace` | Call stack in jax2onnx | `full` |
+
+Some JAX functions, such as `jnp.sin`, are replaced during the export. For them,
+`callsite` names the replacement in jax2onnx. Use `jax_traceback` to find the
+line in your model.
+
+To read the entries in Python:
+
+```python
+import os
+
 import jax.numpy as jnp
+
 from jax2onnx import to_onnx
 
-def fn(x):
-    return jnp.sin(x)
+os.environ["JAX2ONNX_ENABLE_STACKTRACE_METADATA"] = "1"
+os.environ["JAX2ONNX_STACKTRACE_DETAIL"] = "full"
 
-to_onnx(
-    fn,
-    [jax.ShapeDtypeStruct((2,), jnp.float32)],
-    return_mode="file",
-    output_path="fn.onnx",
-)
-PY
+
+def model(x):
+    return jnp.sin(x) + 1.0
+
+
+exported = to_onnx(model, [(2,)])
+for node in exported.graph.node:
+    metadata = {entry.key: entry.value for entry in node.metadata_props}
+    print(node.op_type, metadata["pkg.jax2onnx.jax_traceback"], sep="\n")
 ```
-
-Open the resulting ONNX in Netron to see the callsite/plugin metadata per node.
-
----
-
-## Level 2 — Verbose
-
-Set `JAX2ONNX_STACKTRACE_DETAIL=full` to capture the complete Python stack traces in addition to the Level 1 metadata:
-
-- `pkg.jax2onnx.stacktrace` holds the full Python call stack at the point the node was created.
-- `pkg.jax2onnx.jax_traceback` mirrors the JAX equation traceback.
-
-![Level 2 metadata](https://github.com/user-attachments/assets/5e6c027c-e063-4e8d-a541-8195af585562)
-
-### How to enable
-
-```bash
-JAX2ONNX_ENABLE_STACKTRACE_METADATA=1 \
-JAX2ONNX_STACKTRACE_DETAIL=full \
-python -m your_export_script
-```
-
-Or inline:
-
-```bash
-JAX2ONNX_ENABLE_STACKTRACE_METADATA=1 \
-JAX2ONNX_STACKTRACE_DETAIL=full \
-python - <<'PY'
-import jax
-import jax.numpy as jnp
-from jax2onnx import to_onnx
-
-def fn(x):
-    return jnp.sin(x)
-
-to_onnx(
-    fn,
-    [jax.ShapeDtypeStruct((2,), jnp.float32)],
-    return_mode="file",
-    output_path="fn_full.onnx",
-)
-PY
-```
-
-The ONNX nodes will now carry both the lightweight metadata and the full Python/JAX trace strings for deep debugging.
-
-Use Level 1 for routine debugging, and switch to Level 2 when you need to drill into the full call flow across user code and plugin lowerings.
-
----
-
-## Background & Implementation Notes
-
-- Originated from [issue #109](https://github.com/enpasos/jax2onnx/issues/109), requesting stacktrace metadata to help debug exported ONNX graphs.
-- Metadata keys live under the `pkg.jax2onnx.*` namespace and are attached per ONNX node during lowering.
-- Level 1 keeps exports lightweight (`callsite` + `plugin`), while Level 2 adds full Python/JAX stack dumps.
-- Maintainer fixture refreshes are covered in the [coverage generation notes](../developer_guide/maintainer/coverage_generation.md).
