@@ -79,6 +79,27 @@ their names and dtypes.
 - **Errors about [declared state](../user_guide/state_inputs.md)** name the exported
   function, no longer an internal one.
 
+### Fewer nodes
+
+Exported models need fewer nodes, mainly to read parts of an array:
+
+| Program | Nodes in 0.22.0 | Nodes in 0.23.0 |
+| --- | ---: | ---: |
+| `x[i]` with an integer `i`, also under `jax.vmap` | 10 | 2 |
+| `jax.vmap(lambda s, n: s[n - 1])(x, lengths)`, the last token of every sequence | 13 | 5 |
+| `jnp.take_along_axis(x, i, axis=1)` | 11 | 4 |
+| `x[:, ::2]`, if the size of the axis is unknown | 13 | 1 |
+| `x[:, 3]`, if the size of the axis is unknown | 9 | 2 |
+| `i % 4` of integers | 12 | 1 |
+| `i // 4` of integers | 12 | 5 |
+
+- **The graph optimizations also work in loops and branches,** that is in the bodies of
+  `lax.scan`, `lax.while_loop` and `lax.cond`.
+- **One `Reshape` replaces several that follow each other,** and `Identity` nodes are left
+  out.
+- **A calculated size has its formula as name.** If an image of unknown size becomes a
+  sequence, the length of the sequence is called `H*W` instead of `dynamic_0`.
+
 <a id="upcoming-version-0220"></a>
 
 ## Current version: 0.22.0
