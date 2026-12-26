@@ -28,7 +28,7 @@ ONNX_EXTRA_ROW_RE: Final = re.compile(
     r"(?P<lowering>[^|]+) \| (?P<modules>[^|]+) \| "
     r"(?P<candidates>[^|]+) \| (?P<next_action>[^|]+) \|$"
 )
-ONNX_ACTION_BUCKET_RE: Final = re.compile(r"^  - (?P<label>[^:]+): `(?P<count>\d+)`$")
+ONNX_ACTION_BUCKET_RE: Final = re.compile(r"^ {4}- (?P<label>[^:]+): `(?P<count>\d+)`$")
 ONNX_CHECK: Final = "\u2705"
 ONNX_EMPTY: Final = "\u2796"
 COMPONENT_COVERAGE_MISSING_STATUSES: Final = {

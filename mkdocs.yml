@@ -14,12 +14,15 @@ theme:
     - scheme: default
       primary: teal
       accent: purple
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
     - scheme: slate
       primary: teal
       accent: purple
       toggle:
         icon: material/brightness-4
-        name: Switch to dark mode
+        name: Switch to light mode
 
 extra_css:
   - stylesheets/extra.css
@@ -50,61 +53,80 @@ plugins:
         python:
           paths: [.]
           options:
+            docstring_section_style: list
+            heading_level: 3
+            separate_signature: true
+            show_overloads: false
+            show_root_full_path: false
             show_root_heading: true
-            show_source: true
+            show_source: false
+
+# With `mkdocs build --strict`, these warnings fail the build.
+validation:
+  nav:
+    omitted_files: warn
+  links:
+    anchors: warn
+    absolute_links: warn
+    unrecognized_links: warn
+
+# Moved pages that only link to their new place.
+not_in_nav: |
+  /developer_guide/advanced_topics/ir_reflection_guidelines.md
+  /developer_guide/advanced_topics/typing_improvements.md
 
 nav:
   - Home: index.md
   - User Guide:
       - Getting Started: user_guide/getting_started.md
-      - Validation & Deployment Readiness: user_guide/validation.md
-      - RL Policy Deployment: user_guide/rl_policy_deployment.md
-      - Quantized Models (Q/DQ): user_guide/quantization_qdq.md
-      - Quantized MNIST: user_guide/quantized_mnist.md
-      - Known Limitations: user_guide/known_limitations.md
-      - Browser/WASM Deployment: user_guide/browser_wasm.md
-      - API Reference: user_guide/api.md
+      - Validation: user_guide/validation.md
       - ONNX Functions: user_guide/onnx_functions.md
       - Model State as Inputs: user_guide/state_inputs.md
       - State Inputs Walkthrough: user_guide/state_inputs_walkthrough.md
+      - Quantized Models: user_guide/quantization_qdq.md
       - Layout Optimization: user_guide/layout_optimization.md
+      - Browser/WASM Deployment: user_guide/browser_wasm.md
+      - RL Policy Deployment: user_guide/rl_policy_deployment.md
       - Stacktrace Metadata: user_guide/stacktrace_metadata.md
-      - SotA Examples:
-          - GPT-OSS: user_guide/sota_examples/gpt_oss/getting_weights.md
-          - MaxText: user_guide/sota_examples/maxtext.md
-          - MaxDiffusion: user_guide/sota_examples/maxdiffusion.md
-          - DINOv3:
-              - Weights Workflow: user_guide/sota_examples/dinov3/getting_weights.md
-              - Compare Meta vs ONNX: user_guide/sota_examples/dinov3/compare_meta_vs_jax2onnx.md
-              - Flax/NNX Exports: user_guide/sota_examples/dinov3/nnx_exports.md
   - Reference:
+      - API Reference: user_guide/api.md
+      - Known Limitations: user_guide/known_limitations.md
+      - Numerical Accuracy: user_guide/numerical_accuracy.md
+      - Dependencies: about/dependencies.md
       - Supported Components: user_guide/supported_components.md
-      - Examples: user_guide/examples.md
       - ONNX Operator Coverage: user_guide/onnx_operator_coverage.md
       - JAX LAX Coverage: user_guide/jax_lax_coverage.md
       - JAX NumPy Coverage: user_guide/jax_numpy_coverage.md
       - Flax API Coverage: user_guide/flax_api_coverage.md
       - Equinox NN Coverage: user_guide/equinox_nn_coverage.md
+  - Examples:
+      - Example Models: user_guide/examples.md
+      - Quantized MNIST: user_guide/quantized_mnist.md
+      - GPT-OSS: user_guide/sota_examples/gpt_oss/getting_weights.md
+      - MaxText: user_guide/sota_examples/maxtext.md
+      - MaxDiffusion: user_guide/sota_examples/maxdiffusion.md
+      - DINOv3:
+          - Weights Workflow: user_guide/sota_examples/dinov3/getting_weights.md
+          - Comparison with Meta: user_guide/sota_examples/dinov3/compare_meta_vs_jax2onnx.md
+          - Flax NNX Exports: user_guide/sota_examples/dinov3/nnx_exports.md
   - Developer Guide:
       - Architecture: developer_guide/architecture.md
       - Plugin System: developer_guide/plugin_system.md
       - Advanced Topics:
-          - Complex Numbers: developer_guide/advanced_topics/complex_numbers.md
-          - Expected Graph Reference: developer_guide/advanced_topics/expect_graph_reference.md
-          - IR Optimizer: developer_guide/advanced_topics/ir_optimizer.md
-          - IR Reflection: developer_guide/advanced_topics/ir_reflection_guidelines.md
           - ONNX IR Builder: developer_guide/advanced_topics/onnx_ir_builder.md
+          - Expected Graph Reference: developer_guide/advanced_topics/expect_graph_reference.md
+          - Subgraph Inputs: developer_guide/advanced_topics/subgraph_input_handling.md
+          - Complex Numbers: developer_guide/advanced_topics/complex_numbers.md
+          - IR Optimizer: developer_guide/advanced_topics/ir_optimizer.md
           - ONNX IR Typing: developer_guide/advanced_topics/onnx_ir_typing_how_to.md
-          - Subgraph Input Handling: developer_guide/advanced_topics/subgraph_input_handling.md
-          - Typing Guardrails: developer_guide/advanced_topics/typing_improvements.md
       - Maintainer Notes:
           - Coverage Generation: developer_guide/maintainer/coverage_generation.md
-          - Artifact Publishing: developer_guide/maintainer/artifact_publishing.md
+          - Normalization Accuracy: developer_guide/maintainer/normalization_accuracy.md
           - SotA Example Maintenance: developer_guide/maintainer/sota_example_maintenance.md
+          - Artifact Publishing: developer_guide/maintainer/artifact_publishing.md
   - About:
       - Roadmap: about/roadmap.md
       - Past Versions: about/past_versions.md
       - Contributing: about/contributing.md
-      - Dependencies: about/dependencies.md
-      - License: about/license.md
       - Acknowledgements: about/acknowledgements.md
+      - License: about/license.md

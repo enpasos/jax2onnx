@@ -13,7 +13,10 @@ from pathlib import Path
 from typing import DefaultDict
 from urllib.request import Request, urlopen
 
-from scripts._coverage_generation import write_or_check_generated
+from scripts._coverage_generation import (
+    coverage_page_head,
+    write_or_check_generated,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_ROOT = REPO_ROOT / "jax2onnx" / "plugins"
@@ -498,18 +501,18 @@ def render_markdown(rows: list[CoverageRow], *, doc_url: str, title: str) -> str
     non_functional = sum(1 for r in rows if r.status == "non_functional")
     missing = sum(1 for r in rows if r.status == "missing")
 
-    lines: list[str] = []
-    lines.append(f"# {title}")
-    lines.append("")
-    lines.append("## Scope")
-    lines.append(
-        "- Source list: all autosummary entries linked on the official `jax.numpy` page:"
-        f" `{doc_url}`"
+    lines = coverage_page_head(
+        title=title,
+        reference="`jax.numpy`",
+        url=doc_url,
+        statuses=(
+            "covered",
+            "covered_indirect",
+            "composite",
+            "non_functional",
+            "missing",
+        ),
     )
-    lines.append(
-        "- Coverage signal: `jax_doc`/`component` metadata + `jaxpr_primitive` registrations in `jax2onnx/plugins/**/*.py`."
-    )
-    lines.append("")
     lines.append("## Snapshot")
     lines.append(f"- Total docs entries: `{total}`")
     lines.append(f"- Covered (direct plugin): `{covered}`")
@@ -520,7 +523,7 @@ def render_markdown(rows: list[CoverageRow], *, doc_url: str, title: str) -> str
     lines.append("")
     lines.append("## Full Checklist")
     lines.append(
-        "Legend: `covered`, `covered_indirect`, `composite`, `non_functional`, `missing`."
+        "`[x]` means that no plugin is missing, `[ ]` means that one is missing."
     )
     lines.append("")
     lines.append("| Checklist | jax.numpy Entry | Status | Modules (signals) | Notes |")
@@ -565,7 +568,7 @@ def main() -> None:
     mkdocs_content = render_markdown(
         rows,
         doc_url=args.doc_url,
-        title="JAX NumPy Coverage Checklist",
+        title="JAX NumPy Coverage",
     )
     if args.check:
         write_or_check_generated(

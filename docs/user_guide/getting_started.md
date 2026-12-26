@@ -1,159 +1,139 @@
 # Getting Started
 
-## Quickstart
+This page takes you from the installation to a checked ONNX file.
 
-Install and export your first model in minutes:
+## Install
 
 ```bash
 pip install jax2onnx
 ```
 
-Convert your JAX callable to ONNX in just a few lines:
+jax2onnx needs Python 3.11 or newer. The installation includes JAX, Flax,
+Equinox, ONNX and ONNX Runtime; [Dependencies](../about/dependencies.md) lists
+the tested versions.
+
+## Export a function
+
+```python
+import jax.numpy as jnp
+
+from jax2onnx import to_onnx
+
+
+def scale_and_shift(x):
+    return 2.0 * jnp.tanh(x) + 1.0
+
+
+to_onnx(
+    scale_and_shift,
+    [("B", 32)],
+    return_mode="file",
+    output_path="function.onnx",
+)
+```
+
+The second argument lists one entry per function argument. A tuple is the shape
+of a `float32` input. A name such as `"B"` keeps that dimension variable, so the
+exported model accepts any batch size.
+
+## Export a model
+
+A model is exported like a function. This is a small Flax NNX network:
 
 ```python
 from flax import nnx
-from jax2onnx import to_onnx
 
-# Define a simple inference MLP
+
 class MLP(nnx.Module):
     def __init__(self, din, dmid, dout, *, rngs):
         self.linear1 = nnx.Linear(din, dmid, rngs=rngs)
-        self.dropout = nnx.Dropout(rate=0.1, deterministic=True, rngs=rngs)
         self.bn = nnx.BatchNorm(dmid, use_running_average=True, rngs=rngs)
+        self.dropout = nnx.Dropout(rate=0.1, deterministic=True, rngs=rngs)
         self.linear2 = nnx.Linear(dmid, dout, rngs=rngs)
 
     def __call__(self, x):
-        x = self.bn(self.linear1(x))
-        x = self.dropout(x, deterministic=True)
-        x = nnx.gelu(x)
+        x = nnx.gelu(self.dropout(self.bn(self.linear1(x))))
         return self.linear2(x)
 
-# Instantiate model
-my_callable = MLP(din=30, dmid=20, dout=10, rngs=nnx.Rngs(0))
 
-# Export to disk; file mode returns the saved path
+model = MLP(din=30, dmid=20, dout=10, rngs=nnx.Rngs(0))
+to_onnx(model, [("B", 30)], return_mode="file", output_path="mlp.onnx")
+```
+
+The file records what the model computes at the time of the export. Select
+inference behavior first, as `use_running_average=True` and
+`deterministic=True` do here.
+
+[Open this model in Netron](https://netron.app/?url=https://huggingface.co/enpasos/jax2onnx-models/resolve/main/my_callable.onnx)
+to see the resulting graph.
+
+For **Equinox**, pass the model, or `jax.vmap(model)` if it handles one sample at
+a time. For **Flax Linen**, pass a function that applies the module to its
+variables:
+
+```python
+import jax
+from flax import linen as nn
+
+module = nn.Dense(4)
+variables = module.init(jax.random.key(0), jnp.ones((1, 30)))
 to_onnx(
-    my_callable,
+    lambda x: module.apply(variables, x),
     [("B", 30)],
     return_mode="file",
-    output_path="my_callable.onnx",
+    output_path="dense.onnx",
 )
 ```
 
-For a basic structural and numerical validation workflow, see
-[Validation & Deployment Readiness](validation.md).
+## Check the result
 
-For modules with dropout, batch normalization, mutable state, or RNG-dependent
-behavior, make the intended inference behavior explicit before export.
-
-🔎 See it visualized:  [`my_callable.onnx`](https://netron.app/?url=https://huggingface.co/enpasos/jax2onnx-models/resolve/main/my_callable.onnx)
-
-## Browser/WASM Export
-
-For browser deployment with `onnxruntime-web/wasm`, export a self-contained ONNX
-file with `export_mode="web"`:
+`allclose` runs the JAX model and the ONNX file on the same input and compares
+the outputs:
 
 ```python
-from jax2onnx import to_onnx
-from jax2onnx.quickstart import build_quickstart_web_model
+import numpy as np
 
-model = build_quickstart_web_model()
-to_onnx(
-    model,
-    [("B", 8)],
-    return_mode="file",
-    output_path="web_mlp.onnx",
-    export_mode="web",
-)
+from jax2onnx import allclose
+
+x = np.random.default_rng(0).normal(size=(4, 30)).astype(np.float32)
+matches, message = allclose(model, "mlp.onnx", inputs=[x])
+assert matches, message
 ```
 
-Generated test runs can validate the same model with Python ONNX Runtime CPU and
-`onnxruntime-web/wasm`:
+[Validation](validation.md) describes the full check before a deployment.
 
-```bash
-npm install
-JAX2ONNX_VALIDATE_ONNXRUNTIME_WEB=1 poetry run pytest -q tests/extra_tests/test_quickstart.py
-```
+## Next steps
 
-For a broader but still lightweight smoke run, use the explicit smoke scripts:
-
-```bash
-scripts/run_onnxruntime_web_smoke.sh
-scripts/run_onnxruntime_web_chrome_smoke.sh
-```
-
-The central repository check runner performs full pytest Web runtime validation
-when either Web runtime flag is enabled:
-
-```bash
-JAX2ONNX_RUN_ONNXRUNTIME_WEB=1 ./scripts/run_all_checks.sh
-JAX2ONNX_RUN_ONNXRUNTIME_WEB_CHROME=1 ./scripts/run_all_checks.sh
-```
-
-See [Browser/WASM Deployment](browser_wasm.md) for browser loading code,
-Node.js/Chrome validation, CI usage, and troubleshooting.
-
-## ONNX Functions — Minimal Example
-
-ONNX functions help encapsulate reusable subgraphs. Simply use the `@onnx_function` decorator to make your callable an ONNX function.
-
-```python
-from flax import nnx
-from jax2onnx import onnx_function, to_onnx
-
-# just an @onnx_function decorator to make your callable an ONNX function
-@onnx_function
-class MLPBlock(nnx.Module):
-  def __init__(self, dim, *, rngs):
-    self.linear1 = nnx.Linear(dim, dim, rngs=rngs)
-    self.linear2 = nnx.Linear(dim, dim, rngs=rngs)
-    self.batchnorm = nnx.BatchNorm(dim, use_running_average=True, rngs=rngs)
-  def __call__(self, x):
-    return nnx.gelu(self.linear2(self.batchnorm(nnx.gelu(self.linear1(x)))))
-
-# Use it inside another module
-class MyModel(nnx.Module):
-  def __init__(self, dim, *, rngs):
-    self.block1 = MLPBlock(dim, rngs=rngs)
-    self.block2 = MLPBlock(dim, rngs=rngs)
-  def __call__(self, x):
-    return self.block2(self.block1(x))
-
-callable = MyModel(256, rngs=nnx.Rngs(0))
-to_onnx(
-    callable,
-    [(100, 256)],
-    return_mode="file",
-    output_path="model_with_function.onnx",
-)
-```
-
-🔎 See it visualized: [`model_with_function.onnx`](https://netron.app/?url=https://huggingface.co/enpasos/jax2onnx-models/resolve/main/model_with_function.onnx)
-
-See [ONNX Functions](onnx_functions.md) for naming, namespaces, and reuse
-options.
+- [ONNX Functions](onnx_functions.md) keep the module structure visible in the
+  exported graph.
+- [Model State as Inputs](state_inputs.md) gives weights stable names.
+- [Browser/WASM Deployment](browser_wasm.md) runs a model in the browser.
+- [API Reference](api.md) lists all options of `to_onnx`.
 
 ## Troubleshooting
 
-If conversion doesn't work out of the box, it could be due to:
+**`No plugins registered for primitive '...'`.** The function uses a JAX
+primitive that jax2onnx does not support. Check
+[Supported Components](supported_components.md), then
+[open an issue](https://github.com/enpasos/jax2onnx/issues) with a minimal
+example or write a [plugin](../developer_guide/plugin_system.md).
 
-- **A high-level plugin is not reached:**
-  Some plugins temporarily replace JAX API attributes during tracing. A function
-  reference captured earlier may trace JAX's decomposition instead. Where you
-  control the callable, look up the API through its module at call time:
-  ```python
-  import jax.numpy as jnp
+**`NotImplementedError` that names an opset.** Export with that opset, for
+example `to_onnx(..., opset=26)`, if your runtime supports it. See
+[Known Limitations](known_limitations.md#minimum-opsets).
 
-  my_callable = lambda x: jnp.expm1(x)
-  ```
-  Wrapping an already captured reference does not change which function it
-  calls. Ordinary JAX callables do not generally require a lambda wrapper.
+**A function such as `jax.nn.gelu` exports as many small nodes.** During the
+export, jax2onnx replaces some JAX functions by versions it recognizes. A
+reference that was stored earlier, also by `from jax.nn import gelu`, still
+points to the original, so the export contains JAX's decomposition. The result
+is the same, but the graph is larger. Look the function up when it is called:
 
-- **Unsupported primitives:**  
-  The callable may use a primitive not yet or not fully supported by `jax2onnx`.  
-  **Solution:** Check the [supported components](supported_components.md), report
-  a minimal reproduction, or add a [plugin](../developer_guide/plugin_system.md).
+```python
+fn = lambda x: jax.nn.gelu(x)  # exports as one Gelu node
+stored = jax.nn.gelu  # to_onnx(stored, ...) exports the decomposition
+```
 
-For broader support boundaries, see [Known Limitations](known_limitations.md).
-
-Looking for provenance details while debugging? Check out the new [Stacktrace Metadata guide](stacktrace_metadata.md).
+**The file does not load in ONNX Runtime.** See
+[limits of ONNX Runtime](known_limitations.md#limits-of-onnx-runtime). To see
+which line of the model produced a node, use
+[Stacktrace Metadata](stacktrace_metadata.md).

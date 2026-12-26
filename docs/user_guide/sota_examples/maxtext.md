@@ -1,63 +1,48 @@
-# MaxText Support 🚀
+# MaxText
 
-[MaxText](https://github.com/AI-Hypercomputer/maxtext) is a high-performance, arbitrary-scale, open-source LLM framework written in pure Python/JAX. `jax2onnx` provides a self-contained example stack to export these models to ONNX.
+[MaxText](https://github.com/AI-Hypercomputer/maxtext) is a library for large
+language models in JAX. jax2onnx contains example exports for these model
+families:
 
-- MaxText (DeepSeek, Gemma, GPT-3, Kimi, Llama, Mistral, Qwen) - https://github.com/AI-Hypercomputer/maxtext
+- DeepSeek 2 and 3
+- Gemma 1, 2 and 3
+- GPT-3
+- Kimi K2
+- Llama 2, 3, 3.1 and 3.3
+- Mistral 7B
+- OLMo 3
+- Qwen 3, Qwen 3 Next and Qwen 3 Omni (text only)
 
-## Related Examples
+The [example models](../examples.md) list one export for each configuration, with
+a link to Netron.
 
-All supported MaxText model families (`DeepSeek`, `Gemma`, `Llama`,
-`Mistral`, `Qwen`, etc.) are listed with their validation status in the
-[Examples](../examples.md) reference table.
+## What the examples show
 
-## Supported Families
+The examples export the architecture of each family in a small size: two layers,
+an embedding size of 64, random weights and 32 input tokens. The tests check that
+the export succeeds. They do not compare the outputs with JAX. If you export a
+full model, [validate it](../validation.md) yourself.
 
-We support exporting the following model families from the MaxText model zoo:
+## Run the examples
 
-*   **DeepSeek** (v2 / v3)
-*   **Gemma** (2 / 3)
-*   **GPT-3**
-*   **Kimi** (K2)
-*   **Llama** (2 / 3 / 3.1 / 4)
-*   **Mistral**
-*   **Qwen** (3 / 3-Next / Omni)
-
-## Usage
-
-### Dependencies
-
-To run the MaxText examples, you need to install the following additional dependencies:
-
-```bash
-poetry install --with maxtext
-```
-
-> **Note:** This installs `omegaconf`, `transformers`, `sentencepiece`, `tensorflow-cpu`, and `tensorboardX`. `tensorflow-cpu` is required because MaxText uses `tensorboard` and some TF utilities.
-> It does **not** install the MaxText source tree itself; use `JAX2ONNX_MAXTEXT_SRC` (recommended) or install a `MaxText` package separately.
-
-### Environment Configuration
-
-*   **`JAX2ONNX_MAXTEXT_SRC`** (Optional): Path to a local clone of the MaxText repository. If not set, the system attempts to resolve it from an installed `MaxText` package.
-*   **`JAX2ONNX_MAXTEXT_MODELS`** (Optional): A comma-separated list of model config names to test (e.g., `llama2-7b.yml`). If unset, it defaults to a standard set of representative models.
-
-If auto-discovery finds an incompatible `MaxText` package, `jax2onnx` now skips `examples.maxtext` registration (instead of generating placeholder failing tests).  
-Set `JAX2ONNX_MAXTEXT_SRC` to a known compatible checkout to force and validate MaxText integration.
-
-## Validation
-
-Use the [Examples](../examples.md) reference table to inspect the currently
-published MaxText ONNX exports and their validation status. Testcase links open
-the model directly in Netron.
-
-For local validation, use a compatible MaxText checkout and select the configs
-you want to exercise:
+You need Python 3.12 or newer, a
+[checkout of jax2onnx](../../about/contributing.md), and a checkout of MaxText:
 
 ```bash
-git clone https://github.com/AI-Hypercomputer/maxtext.git
-export JAX2ONNX_MAXTEXT_SRC=maxtext
-export JAX2ONNX_MAXTEXT_MODELS=all  # or "gemma-2b,llama2-7b"
+git clone https://github.com/AI-Hypercomputer/maxtext.git tmp/maxtext
+export JAX2ONNX_MAXTEXT_SRC="$PWD/tmp/maxtext"
+export JAX2ONNX_MAXTEXT_MODELS=gemma-2b,llama2-7b
+
 poetry install --with maxtext
+poetry run python scripts/generate_tests.py
+poetry run pytest -q tests/examples/test_maxtext.py
 ```
 
-Maintainer workflows for generated tests and sample-model publishing are
-documented in [SotA Example Maintenance](../../developer_guide/maintainer/sota_example_maintenance.md).
+| Variable | Meaning |
+| --- | --- |
+| `JAX2ONNX_MAXTEXT_SRC` | Path of the MaxText checkout. Without it, an installed `MaxText` package is used if it is compatible. |
+| `JAX2ONNX_MAXTEXT_MODELS` | Names of the configurations, separated by commas, or `all`. The default is a selection of Llama 2, Gemma and Mistral. |
+
+MaxText changes often.
+[SotA Example Maintenance](../../developer_guide/maintainer/sota_example_maintenance.md#maxtext)
+names a version that is known to work.
