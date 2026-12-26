@@ -296,6 +296,21 @@ def test_the_nodes_of_a_layer_are_numbered_from_zero() -> None:
     assert names | {"CumSum_0"} <= set(nodes)
 
 
+def test_another_operator_keeps_the_scope() -> None:
+    """The optimizer changes the operator of these nodes and adds a constant."""
+
+    def function(x: jax.Array) -> jax.Array:
+        with jax.named_scope("Multiplier"):
+            x = jax.nn.silu(x)
+        with jax.named_scope("ReshapeLayer"):
+            return x.reshape(x.shape[0], 1, x.shape[1])
+
+    model = to_onnx(function, [("B", "T")], opset=24)
+    names = [node.name for node in model.graph.node]
+    assert names == ["Multiplier/Swish_0", "ReshapeLayer/Unsqueeze_0"]
+    assert [weight.name for weight in model.graph.initializer] == ["ReshapeLayer/axes"]
+
+
 class _Noisy(nnx.Module):
     def __init__(self) -> None:
         self.net = _Net()

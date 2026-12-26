@@ -648,8 +648,8 @@ class LinearGeneralPlugin(PrimitiveLeafPlugin):
         # Values
         x_val = ctx.get_value_for_var(x_var, name_hint=ctx.fresh_name("x"))
         k_val = ctx.get_value_for_var(k_var, name_hint=ctx.fresh_name("kernel"))
-        out_spec = ctx.get_value_for_var(y_var, name_hint=ctx.fresh_name("out"))
-        out_name = getattr(out_spec, "name", None) or ctx.fresh_name("out")
+        out_spec = ctx.get_value_for_var(y_var, name_hint=ctx.fresh_name("linear_out"))
+        out_name = getattr(out_spec, "name", None) or ctx.fresh_name("linear_out")
         builder = ctx.builder
 
         # ---------- ensure graph.input shows the original, unfused shape ----------
