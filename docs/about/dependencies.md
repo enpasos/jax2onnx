@@ -38,7 +38,7 @@ pip install --upgrade "jax2onnx" "jax<0.12.2"
 ```
 
 Flax has [fixed the import](https://github.com/google/flax/commit/b3243f77a), but
-has not released the fix as of 2026-12-22.
+has not released the fix as of 2026-12-26.
 
 ### Exports without Flax, Equinox or dm-pix
 
