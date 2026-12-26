@@ -125,7 +125,7 @@ For arrays that do not change during a call, such as weights, use
 
 ## A flag that selects the mode at run time
 
-An argument in `input_params` becomes an input of the model if a dropout layer reads it:
+A flag in `input_params` becomes an input of the model if a dropout layer reads it:
 
 ```python
 dropout = nnx.Dropout(0.1, rngs=nnx.Rngs(0))
@@ -139,7 +139,8 @@ switchable = to_onnx(drop, [("B", 30)], input_params={"deterministic": True})
 print([value.name for value in switchable.graph.input])  # ['in_0', 'deterministic']
 ```
 
-If the flag is false, the model draws its own mask with the same rate.
+If the flag is false, the model draws its own mask with the same rate. A flag that Python
+code needs, as in `if deterministic:`, keeps the value that it has during the export.
 
 ## Compare with JAX
 
