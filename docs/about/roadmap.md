@@ -1,7 +1,7 @@
 # Roadmap
 
 This page describes the goals for version 1.0.0, what is already done for it, and the
-changes in the current version.
+changes in the upcoming and the current version.
 
 <a id="towards-jax2onnx-100"></a>
 
@@ -48,7 +48,7 @@ without surprises.
 
 ## Version 1.0.0 (in development)
 
-Version 1.0.0 contains all corrections of [version 0.22.0](#current-version-0220). This
+Version 1.0.0 contains all changes of [version 0.23.0](#upcoming-version-0230). This
 section lists what else changes.
 
 ### Before you upgrade
@@ -118,16 +118,6 @@ happens. It computes what JAX computes at that moment.
 - **Inputs and outputs can be pytrees.** Every array gets a name such as
   `state.norm.mean`.
 - **Exports are repeatable.** Exporting a model twice gives the same graph.
-- **Models have fewer nodes, also in loops.** `x[:, 0]` takes one node instead of two, and
-  `x[i]` with one position `i` two instead of ten, also under `jax.vmap`. Reading the last
-  token of every sequence with `jax.vmap` takes five instead of 13, `i % 4` one instead of
-  twelve, and `jnp.take_along_axis` four instead of eleven. One `Reshape` replaces several
-  that follow each other. The graph optimizations now also work in the bodies of `lax.scan`,
-  `lax.while_loop` and `lax.cond`. A loop that generates 200 tokens became 20 % faster.
-- **Axes of unknown size need fewer calculations.** `x[:, ::2]` takes one node instead of
-  13, and `x[:, 3]` two instead of nine. A calculated size of an output has its formula as
-  name: an image of unknown size that becomes a sequence has `H*W` entries, not
-  `dynamic_0`.
 - **Errors name the source line** of the operation that cannot be exported.
 
 ### Predictable upgrades
@@ -155,6 +145,32 @@ happens. It computes what JAX computes at that moment.
 - **`allclose(..., optimize=True)`** turns on the graph optimizations of the runtime.
 - **`allclose` compares the dtypes.** Before, a model that returned integers instead of
   floats could pass.
+
+## Upcoming version: 0.23.0
+
+Existing calls of `to_onnx` keep working. The inputs and outputs of an exported model keep
+their names and dtypes.
+
+### Fewer nodes
+
+Exported models need fewer nodes, mainly to read parts of an array:
+
+| Program | Nodes in 0.22.0 | Nodes in 0.23.0 |
+| --- | ---: | ---: |
+| `x[i]` with an integer `i`, also under `jax.vmap` | 10 | 2 |
+| `jax.vmap(lambda s, n: s[n - 1])(x, lengths)`, the last token of every sequence | 13 | 5 |
+| `jnp.take_along_axis(x, i, axis=1)` | 11 | 4 |
+| `x[:, ::2]`, if the size of the axis is unknown | 13 | 1 |
+| `x[:, 3]`, if the size of the axis is unknown | 9 | 2 |
+| `i % 4` of integers | 12 | 1 |
+| `i // 4` of integers | 12 | 5 |
+
+- **The graph optimizations also work in loops and branches,** that is in the bodies of
+  `lax.scan`, `lax.while_loop` and `lax.cond`.
+- **One `Reshape` replaces several that follow each other,** and `Identity` nodes are left
+  out.
+- **A calculated size has its formula as name.** If an image of unknown size becomes a
+  sequence, the length of the sequence is called `H*W` instead of `dynamic_0`.
 
 <a id="upcoming-version-0220"></a>
 
