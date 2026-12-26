@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 from jax2onnx import onnx_function, to_onnx
-from jax2onnx.converter.announcements import Change
+from jax2onnx.plugins._announcements import Change
 
 _KEY = np.asarray([0, 7], dtype=np.uint32)
 Program = Callable[[jax.Array], jax.Array]
@@ -50,23 +50,34 @@ def _linen_batch_norm(training: bool) -> Program:
 
 @pytest.mark.parametrize("prng_mode", ["onnx", "threefry"])
 @pytest.mark.parametrize(
-    "layer",
+    "create",
     [
-        _nnx_batch_norm(training=True),
-        _nnx_batch_norm(training=False, use_running_average=False),
-        _linen_batch_norm(training=True),
+        lambda: _nnx_batch_norm(training=True),
+        lambda: _nnx_batch_norm(training=False, use_running_average=False),
+        lambda: _linen_batch_norm(training=True),
     ],
 )
-def test_batch_norm_in_training_mode(layer: Program, prng_mode: Any) -> None:
-    assert _announced(layer, prng_mode=prng_mode) == [Change.BATCH_NORM]
+def test_batch_norm_in_training_mode(
+    create: Callable[[], Program], prng_mode: Any
+) -> None:
+    assert _announced(create(), prng_mode=prng_mode) == [Change.BATCH_NORM]
+
+
+@pytest.mark.parametrize(
+    "create",
+    [
+        lambda: _nnx_batch_norm(training=False),
+        lambda: _nnx_batch_norm(training=True, use_running_average=True),
+        lambda: _linen_batch_norm(training=False),
+    ],
+)
+def test_batch_norm_in_inference_mode(create: Callable[[], Program]) -> None:
+    assert _announced(create()) == []
 
 
 @pytest.mark.parametrize(
     "layer",
     [
-        _nnx_batch_norm(training=False),
-        _nnx_batch_norm(training=True, use_running_average=True),
-        _linen_batch_norm(training=False),
         lambda x: nnx.Dropout(0.5)(x, deterministic=True),
         lambda x: nnx.Dropout(0.0)(x, deterministic=False),
         lambda x: x + jax.lax.rng_uniform(0.0, 1.0, x.shape),

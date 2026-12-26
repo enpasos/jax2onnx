@@ -90,7 +90,7 @@ from jax2onnx._comparison import (
 )
 from jax2onnx._compat.jax import preserve_precision_globals
 from jax2onnx._web import WebRuntimeError
-from jax2onnx.converter.announcements import announcements
+from jax2onnx.plugins._announcements import announcements
 from jax2onnx.converter.conversion_api import (
     InputSpec,
     ShapeDimSpec,

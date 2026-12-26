@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Final, Iterator, Literal, cast
 
-from jax2onnx.converter.announcements import Change, announce
+from jax2onnx.plugins._announcements import Change, announce
 
 PrngMode = Literal["onnx", "threefry"]
 

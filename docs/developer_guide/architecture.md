@@ -57,7 +57,6 @@ These rules keep both parts separate and the exports correct:
 | `converter/pytree_io.py` | Turns arguments and results that are pytrees into inputs and outputs |
 | `converter/interface_names.py`, `source_names.py`, `name_scopes.py` | Names inputs and outputs, weights, nodes and values |
 | `converter/faithfulness.py` | Contains `UnfaithfulExportError`, for exports that would change the behavior of the program |
-| `converter/announcements.py` | Collects warnings about what version 1.0 will do differently |
 | `converter/lowering_dispatch.py` | Calls the plugin of each equation |
 | `converter/lowering_registry.py` | Stores the registered plugins |
 | `converter/output_binding.py` | Checks that the inputs and outputs of an equation are bound |
@@ -73,6 +72,7 @@ These rules keep both parts separate and the exports correct:
 | `converter/ir_postprocess.py` | Removes shape details that could be wrong at run time |
 | `plugins/plugin_system.py` | Registers plugins, activates their patches, implements `@onnx_function` |
 | `plugins/_function_calls.py` | Records the calls of decorated functions |
+| `plugins/_announcements.py` | Contains the warnings about what version 1.0 will do differently |
 | `_comparison.py`, `validation/` | Compares exported models with JAX |
 | `_web/` | Runs models with ONNX Runtime Web |
 | `_compat/jax.py` | Contains everything that differs between JAX versions |

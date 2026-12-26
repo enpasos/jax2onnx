@@ -8,7 +8,7 @@ from flax import nnx
 from flax.nnx.nn import dtypes as nnx_dtypes
 import onnx_ir as ir
 
-from jax2onnx.converter.announcements import Change, announce
+from jax2onnx.plugins._announcements import Change, announce
 from jax2onnx.converter.typing_support import (
     IRBuilderProtocol,
     LoweringContextProtocol,

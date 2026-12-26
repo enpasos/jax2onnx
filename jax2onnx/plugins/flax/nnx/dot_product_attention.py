@@ -10,7 +10,7 @@ from flax.nnx.nn import dtypes as nnx_dtypes
 import jax.numpy as jnp
 import onnx_ir as ir
 
-from jax2onnx.converter.announcements import Change, announce
+from jax2onnx.plugins._announcements import Change, announce
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx._compat.jax import AbstractValue, JaxprEqn, Primitive, ShapedArray

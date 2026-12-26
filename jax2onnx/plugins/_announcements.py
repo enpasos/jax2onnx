@@ -1,4 +1,4 @@
-# jax2onnx/converter/announcements.py
+# jax2onnx/plugins/_announcements.py
 
 """Announce during an export what version 1.0 will do differently."""
 

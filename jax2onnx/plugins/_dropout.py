@@ -13,7 +13,7 @@ import numpy as np
 import onnx_ir as ir
 
 from jax2onnx._compat.jax import JaxprEqn, Primitive, Tracer
-from jax2onnx.converter.announcements import Change
+from jax2onnx.plugins._announcements import Change
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins.jax.lax._index_utils import _builder_op, _lower_i64_vector
