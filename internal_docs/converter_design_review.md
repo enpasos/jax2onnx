@@ -29,7 +29,7 @@ serialization; that remains in `jax2onnx/user_interface.py`.
 | `lowering_dispatch.py` | Shared plugin lookup, metadata identification, primitive/function invocation, equation finalization, and nested JAXPR lowering helpers. |
 | `output_binding.py` | Shared post-dispatch guardrails that bind returned `ir.Value` objects and verify every non-drop equation output is graph-connected. |
 | `lower_dimexpr.py` | Lowers JAX symbolic dimension expressions to runtime ONNX shape arithmetic using registered dimension origins. |
-| `ir_constants.py` | Minimal recursive constant evaluator used by plugins that can fold primitive outputs from known inputs. |
+| `source_names.py`, `name_scopes.py` | Names from the program: paths of weights and modules, and the scopes that name nodes and values. |
 | `ir_optimizations.py` | Destructive, IR-only graph cleanup passes and their top-level `optimize_graph` orchestrator. |
 | `ir_postprocess.py` | Export-time model postprocessing: loosen intermediate shapes and promote constant payloads for double-precision exports. |
 | `typing_support.py` | Runtime-checkable protocols and small data classes shared between converter and plugins. |
@@ -328,6 +328,8 @@ multi-output handler results are validated against outvar arity, and each output
 array is cached under the matching outvar. Nested lowering uses a scoped producer
 map so entering an inner JAXPR does not permanently discard the parent JAXPR's
 constant-producer state.
+
+Version 0.23.0 removes `ConstantFolder`, because no plugin uses it any more.
 
 ### 10. Normalize function container handling
 
