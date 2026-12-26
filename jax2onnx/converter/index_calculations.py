@@ -224,8 +224,9 @@ def calculate_sizes(
     is_kept = name in _KEEP_SIZES or name == "concatenate"
     if not is_kept and name not in _SIZE_CALCULATIONS:
         return None
+    # A size can overflow in smaller types.
     atoms = (*eqn.invars, *eqn.outvars)
-    if not all(jnp.issubdtype(atom.aval.dtype, np.signedinteger) for atom in atoms):
+    if not all(atom.aval.dtype in (np.int32, np.int64) for atom in atoms):
         return None
     operands = []
     for atom in eqn.invars:

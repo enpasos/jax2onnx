@@ -41,6 +41,7 @@ from jax2onnx.plugins.jax.lax._reducers import identity
 from jax2onnx.plugins.jax.lax.gather_utils import (
     offsets_in_window,
     positions_on_axis,
+    signed_positions,
     sizes_as_array,
 )
 
@@ -135,8 +136,7 @@ def _starts(
     numbers: lax.ScatterDimensionNumbers,
 ) -> tuple[jax.Array, list[int]]:
     """Where the windows start, with one column for each axis in the second result."""
-    if indices.dtype not in (jnp.int32, jnp.int64):
-        indices = indices.astype(jnp.int32)
+    indices = signed_positions(indices)
     batch, last = indices.shape[:-1], indices.ndim - 1
     named = [*numbers.operand_batching_dims, *numbers.scatter_dims_to_operand_dims]
     others = [
