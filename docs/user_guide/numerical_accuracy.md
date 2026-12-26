@@ -127,7 +127,7 @@ group are equal, the variance is 0, and the layer amplifies rounding errors.
 
 | Case | JAX | Exported model |
 | --- | --- | --- |
-| NaN in `max`, `min`, `argmax`, `argmin` and max pooling | NaN, or its position | Can ignore a NaN that is not the first number |
+| NaN in `max`, `min`, `argmax`, `argmin` and max pooling | NaN, or its position | Can ignore the NaN |
 | Conversion of NaN or of a number outside the range to an integer dtype other than `int8` and `uint8` | 0 for NaN, otherwise the nearest integer of the range | Another integer, which depends on the CPU |
 | `jnp.sum` and `jnp.mean` of more than about 100,000 `float32` numbers | Relative error near 1e-7, because JAX adds the numbers in groups | Up to 1e-4 for 100,000 numbers and 1 % for ten million. Sum over one axis after the other to keep it small. |
 | `jax.nn.sigmoid(x)` in `float32` below about -10 | Correct to 7 digits | Absolute error near 1e-7, and 0 below about -18. The logarithm is then `-inf`. Use `jax.nn.log_sigmoid(x)` instead. |

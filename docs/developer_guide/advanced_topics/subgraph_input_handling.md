@@ -32,9 +32,8 @@ The inputs and outputs of a body have a fixed order:
   at the end of the body for the next one. The nodes of the condition therefore
   occur twice.
 - After the conversion, a value in a loop body has a number of dimensions, but no
-  sizes. Tests cannot check the sizes there. Only the inputs and outputs of the body
-  keep them. ONNX Runtime needs them for the shape of a stacked result if the loop
-  runs no step.
+  sizes. Tests cannot check the sizes there. Only the result of a step keeps them.
+  ONNX Runtime needs them for the shape of the stacked result if the loop runs no step.
 
 ## Build a body
 
