@@ -74,12 +74,12 @@ _INLINE_PRIMITIVES: Final[frozenset[str]] = frozenset(
         "pjit",
         "jit",
         "closed_call",
+        "eval_jaxpr",  # the name of closed_call since JAX 0.12
         "core_call",
         "custom_jvp_call",
         "custom_vjp_call",
         "custom_vjp_call_jaxpr",
-        "remat",
-        "checkpoint",
+        "remat2",
     }
 )
 

@@ -108,6 +108,8 @@ happens. It computes what JAX computes at that moment.
   the ways to proceed.
 - **Random keys can be inputs,** as in `to_onnx(sample, [jax.random.key(0)])`. In the
   model, a key consists of its two `uint32` words.
+- **`jax.checkpoint` works with more programs:** with a loop or branch that uses a random
+  key, and under `jax.grad` with JAX versions before 0.12.
 - **Every export uses its own `prng_mode`.** If a function with `jax.jit` was exported
   again with another mode, the new model still used the first one.
 
