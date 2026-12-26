@@ -399,7 +399,10 @@ def _trace(
         jax.enable_x64(True),
     ):
         body, state = trace_call_state(
-            call, partial(function, *arguments[0], **arguments[1]), *specs
+            call,
+            partial(function, *arguments[0], **arguments[1]),
+            *specs,
+            flags=len(flags),
         )
     return body, state, returned[0]
 
