@@ -280,6 +280,62 @@ def test_a_linen_model_with_a_single_part(transform: Callable[[Any], Any]) -> No
                 assert all(function in functions for function in names[2])
 
 
+def _call_each(layers: list[Any], x: jax.Array) -> jax.Array:
+    for layer in layers:
+        x = layer(x)
+    return x
+
+
+class _LayersInLists(linen.Module):
+    """Its layers do not belong to the sequences that ``call`` can create for them."""
+
+    call: Callable[[list[Any], jax.Array], jax.Array]
+
+    @linen.compact
+    def __call__(self, x: jax.Array) -> jax.Array:
+        x = self.call([linen.Dense(4), linen.relu, _LinenBlock()], x)
+        return self.call([linen.LayerNorm(), _LinenBlock(), linen.tanh], x)
+
+
+@pytest.mark.parametrize("transform", [lambda target: target, linen.jit, linen.remat])
+def test_a_linen_sequence_adds_no_name(transform: Callable[[Any], Any]) -> None:
+    sequence = transform(linen.Sequential)
+    plain = _LayersInLists(_call_each)
+    variables = plain.init(jax.random.key(0), _X)
+    nodes, weights, _ = _names(to_onnx(plain.bind(variables), [_SHAPE]))
+    assert {"Dense_0/Gemm_0", "Relu_0", "_LinenBlock_1/second/Gemm_0"} <= set(nodes)
+    for call in (
+        lambda layers, x: sequence(layers)(x),
+        lambda layers, x: linen.Sequential([sequence(layers[:2]), layers[2]])(x),
+    ):
+        model = _LayersInLists(call)
+        names = _names(to_onnx(model.bind(variables), [_SHAPE]))
+        assert names[0] == nodes and names[1] >= weights
+
+
+def test_a_linen_sequence_with_a_name_or_weights_of_its_own() -> None:
+    class Model(linen.Module):
+        @linen.compact
+        def __call__(self, x: jax.Array) -> jax.Array:
+            x = linen.Sequential([linen.Dense(4), linen.tanh], name="mlp")(x)
+            return linen.Sequential([lambda x: linen.Dense(4)(x), linen.relu])(x)
+
+    model = Model()
+    variables = model.init(jax.random.key(0), _X)
+    nodes, weights, _ = _names(to_onnx(model.bind(variables), [_SHAPE]))
+    own = ["Sequential_0/Dense_0/Gemm_0", "Sequential_0/Relu_0"]
+    assert nodes == ["mlp/Dense_0/Gemm_0", "mlp/Tanh_0", *own]
+    assert {"Dense_0.kernel", "Sequential_0.Dense_0.kernel"} <= weights
+
+
+def test_flax_linen_without_the_scopes_for_profiles() -> None:
+    model = _LinenNet(lambda module: module)
+    variables = model.init(jax.random.key(0), _X)
+    names = _names(to_onnx(model.bind(variables), [_SHAPE]))
+    with linen.override_named_call(False):
+        assert _names(to_onnx(model.bind(variables), [_SHAPE])) == names
+
+
 def test_a_layer_has_its_name_once() -> None:
     """Its class can call a layer of Flax, and a plugin can leave the call to Flax."""
 
