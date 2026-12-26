@@ -55,6 +55,7 @@ from .bfloat16_legalization import legalize_bfloat16_operators
 from .branch_outputs import separate_outputs
 from .ir_versions import raise_ir_version_for_dtypes
 from .ir_optimizations import optimize_graph
+from .interface_names import default_output_names, name_interface
 from .runtime_types import use_supported_types
 from .int64_extrema import compare_int64_exactly
 from .random_seeds import seed_nested_random_operators
@@ -95,6 +96,7 @@ class _TraceResult:
     frozen_params: dict[str, object]
     inputs_as_nchw: tuple[int, ...]
     outputs_as_nchw: tuple[int, ...]
+    output_names: list[str]
 
 
 # ---------------------------
@@ -686,7 +688,7 @@ def _trace_to_jaxpr(
     input_params: Optional[Mapping[str, object]],
     inputs_as_nchw: Optional[Sequence[int]],
     outputs_as_nchw: Optional[Sequence[int]],
-    input_names: Optional[Sequence[str]],
+    input_names: Optional[Sequence[Optional[str]]],
     output_names: Optional[Sequence[str]],
 ) -> _TraceResult:
     sds_list = _as_sds_list(inputs)
@@ -699,9 +701,12 @@ def _trace_to_jaxpr(
                 "configure JAX first, for example with jax.enable_x64()."
             )
     frozen_params: Dict[str, object] = dict(input_params or {})
+    default_names: list[str] = []
 
     def _wrapped(*xs: Any) -> Any:
-        return fn(*xs, **frozen_params)
+        result = fn(*xs, **frozen_params)
+        default_names[:] = default_output_names(result)
+        return result
 
     # JAX then names the function of the user, not this one, in its errors.
     setattr(_wrapped, "__wrapped__", _function_for_messages(fn))
@@ -741,6 +746,7 @@ def _trace_to_jaxpr(
         frozen_params=frozen_params,
         inputs_as_nchw=validated_inputs_as_nchw,
         outputs_as_nchw=validated_outputs_as_nchw,
+        output_names=default_names if output_names is None else list(output_names),
     )
 
 
@@ -764,7 +770,7 @@ def to_onnx(
     protective_clone: bool = True,
     inputs_as_nchw: Optional[Sequence[int]] = None,
     outputs_as_nchw: Optional[Sequence[int]] = None,
-    input_names: Optional[Sequence[str]] = None,
+    input_names: Optional[Sequence[Optional[str]]] = None,
     output_names: Optional[Sequence[str]] = None,
     normalization_mode: str = "auto",
     strict_optimizer_failures: Optional[bool] = None,
@@ -804,9 +810,16 @@ def to_onnx(
     _lower_jaxpr_equations(ctx, trace.jaxpr)
     _bind_jaxpr_outputs(ctx, trace.jaxpr, outputs_as_nchw=trace.outputs_as_nchw)
 
-    return _build_and_finalize_ir_model(
+    model = _build_and_finalize_ir_model(
         ctx,
         model_name=model_name,
         protective_clone=protective_clone,
         strict_optimizer_failures=strict_optimizer_failures,
     )
+    name_interface(
+        model,
+        input_names=input_names,
+        output_names=trace.output_names,
+        outputs_given=output_names is not None,
+    )
+    return model

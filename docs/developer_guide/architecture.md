@@ -33,7 +33,7 @@ These rules keep both parts separate and the exports correct:
 
 | Module in `jax2onnx/` | Task |
 | --- | --- |
-| `user_interface.py` | Public functions: checks the arguments, names inputs and outputs, saves the file |
+| `user_interface.py` | Public functions: checks the arguments, saves the file |
 | `converter/conversion_api.py` | Runs the steps of a conversion |
 | `converter/lowering_dispatch.py` | Calls the plugin of each equation |
 | `converter/lowering_registry.py` | Stores the registered plugins |
@@ -41,6 +41,7 @@ These rules keep both parts separate and the exports correct:
 | `converter/ir_context.py` | State of a conversion: values of the JAX variables, constants, origins of variable dimensions |
 | `converter/ir_builder.py` | Adds nodes and constants to a graph |
 | `converter/function_scope.py` | Builds the bodies of ONNX Functions |
+| `converter/interface_names.py` | Names the inputs and outputs of the model |
 | `converter/state_inputs.py` | Turns weights into inputs for `state=` |
 | `converter/ir_optimizations.py` | Lists and runs the optimizer passes |
 | `converter/bfloat16_legalization.py` | Computes in `float32` where the opset does not allow `bfloat16` |
@@ -98,6 +99,8 @@ describes how values get into such a graph.
    modules.
 5. The [IR version](../about/dependencies.md#ir-version-of-exported-models) is
    raised if a dtype requires it.
+6. The inputs and outputs get their final names. An internal value with such a name is
+   renamed.
 
 An error in the optimizer does not stop the export. It is logged, and the graph
 keeps the changes made before the error. An error in step 3 or 4 stops the export,
@@ -107,7 +110,7 @@ because the model could be invalid or wrong.
 
 1. Shapes of intermediate values are relaxed. In the body of a loop, only the
    number of dimensions remains.
-2. Inputs and outputs get their final names, state inputs their default values.
+2. State inputs get their default values.
 3. 4-bit weights are reordered, if the user allows it.
 4. The model is converted to protobuf and saved, depending on `return_mode`.
 
@@ -120,7 +123,8 @@ because the model could be invalid or wrong.
 | Simplify a pattern that several plugins produce | An [optimizer pass](advanced_topics/ir_optimizer.md) |
 | Adapt to a new JAX version | `_compat/jax.py` |
 | Work around a missing kernel of ONNX Runtime | The plugin, or a module of step 4 above if many plugins are affected, with a new row in the [list of gaps](../about/dependencies.md#gaps-that-the-export-avoids) |
-| Change arguments, names or the file format | `user_interface.py` |
+| Change the names of inputs or outputs | `converter/interface_names.py` |
+| Change arguments or the file format | `user_interface.py` |
 
 ## Debugging
 
