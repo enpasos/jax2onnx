@@ -174,6 +174,10 @@ to avoid rewriting tracked `site/` files or another session's build:
 poetry run mkdocs build --strict --site-dir "$(mktemp -d)"
 ```
 
+Examples in the documentation must run. After a change to one, run
+`poetry run python scripts/check_documentation_examples.py path/to/page.md`; the
+CI job for the installed package runs them all.
+
 Optional SotA and [Web-runtime checks](docs/user_guide/browser_wasm.md) require
 additional setup. A default local run does not cover every CI job. Report the
 checks actually completed, failures, and any untested stacks or integrations.

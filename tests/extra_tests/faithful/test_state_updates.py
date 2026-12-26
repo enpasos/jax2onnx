@@ -1,0 +1,167 @@
+# tests/extra_tests/faithful/test_state_updates.py
+
+"""Models that update their own state while they run."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from typing import Any
+
+import equinox as eqx
+from flax import nnx
+import jax
+import jax.numpy as jnp
+import numpy as np
+import onnxruntime as ort
+import pytest
+
+from jax2onnx import allclose, to_onnx
+
+_STEPS = 3
+
+
+def _batches(features: int) -> list[np.ndarray]:
+    generator = np.random.default_rng(0)
+    # Different batch sizes exercise the symbolic batch axis.
+    return [
+        generator.normal(size=(size, features)).astype(np.float32)
+        for size in (4, 7, 2)[:_STEPS]
+    ]
+
+
+def _words(value: Any) -> np.ndarray:
+    if jnp.issubdtype(value.dtype, jax.dtypes.prng_key):
+        value = jax.random.key_data(value)
+    return np.asarray(value)
+
+
+def _assert_steps_match(
+    step: Callable[[Any, Any], tuple[Any, Any]],
+    state: Any,
+    batches: Sequence[np.ndarray],
+    **options: Any,
+) -> list[np.ndarray]:
+    """Run several steps, feeding the state of each step to the next one."""
+    model = to_onnx(
+        step, [state, ("B", batches[0].shape[1])], input_names=["state", "x"], **options
+    )
+    session = ort.InferenceSession(
+        model.SerializeToString(), providers=["CPUExecutionProvider"]
+    )
+    names = [entry.name for entry in session.get_inputs()]
+    leaves = [_words(leaf) for leaf in jax.tree.leaves(state)]
+    results = []
+    for batch in batches:
+        expected, state = step(state, batch)
+        actual, *leaves = session.run(
+            None, dict(zip(names, [*leaves, batch], strict=True))
+        )
+        np.testing.assert_allclose(actual, np.asarray(expected), rtol=2e-5, atol=2e-5)
+        for got, want in zip(leaves, jax.tree.leaves(state), strict=True):
+            np.testing.assert_allclose(got, _words(want), rtol=2e-5, atol=2e-5)
+        results.append(actual)
+    return results
+
+
+class _Block(nnx.Module):
+    def __init__(self, rngs: nnx.Rngs) -> None:
+        self.linear = nnx.Linear(6, 4, rngs=rngs)
+        self.norm = nnx.BatchNorm(4, momentum=0.8, rngs=rngs)
+        self.dropout = nnx.Dropout(0.5, rngs=rngs)
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return self.dropout(self.norm(self.linear(x)))
+
+
+class _Model(nnx.Module):
+    def __init__(self, rngs: nnx.Rngs) -> None:
+        self.blocks = nnx.List([_Block(rngs)])
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        for block in self.blocks:
+            x = block(x)
+        return x
+
+
+class _Counter(nnx.Module):
+    def __init__(self) -> None:
+        self.calls = nnx.Variable(jnp.zeros((), jnp.int32))
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        self.calls.value += 1
+        return x * self.calls.value
+
+
+def test_a_flax_nnx_variable_is_input_and_output() -> None:
+    graphdef, state = nnx.split(_Counter())
+
+    def step(state: nnx.State, x: jax.Array) -> tuple[jax.Array, nnx.State]:
+        counter = nnx.merge(graphdef, state)
+        return counter(x), nnx.state(counter)
+
+    _assert_steps_match(step, state, _batches(3))
+
+
+def test_nnx_state_names_follow_the_module_paths() -> None:
+    graphdef, params, state = nnx.split(_Model(nnx.Rngs(0)), nnx.Param, ...)
+
+    def step(state: nnx.State, x: jax.Array) -> jax.Array:
+        return nnx.merge(graphdef, params, state)(x)
+
+    model = to_onnx(step, [state, ("B", 6)])
+    assert [value.name for value in model.graph.input] == [
+        "in_0.blocks.0.dropout.rngs.count",
+        "in_0.blocks.0.dropout.rngs.key",
+        "in_0.blocks.0.norm.mean",
+        "in_0.blocks.0.norm.var",
+        "in_1",
+    ]
+
+
+@pytest.mark.parametrize("mode", ["ema", "batch"])
+def test_equinox_state_is_input_and_output(mode: str) -> None:
+    norm, state = eqx.nn.make_with_state(eqx.nn.BatchNorm)(
+        4, axis_name="batch", momentum=0.8, mode=mode
+    )
+
+    def step(state: Any, x: jax.Array) -> tuple[jax.Array, Any]:
+        return jax.vmap(norm, axis_name="batch", in_axes=(0, None), out_axes=(0, None))(
+            x, state
+        )
+
+    _assert_steps_match(step, state, _batches(4))
+
+
+def test_allclose_accepts_a_pytree_and_typed_keys(tmp_path: Any) -> None:
+    def fn(state: dict[str, Any], x: jax.Array) -> dict[str, Any]:
+        key, sample_key = jax.random.split(state["key"])
+        noise = jax.random.normal(sample_key, x.shape)
+        return {"key": key, "y": state["scale"] * x + noise}
+
+    state = {"key": jax.random.key(3), "scale": np.float32([1.0, 2.0])}
+    path = to_onnx(
+        fn,
+        [state, ("B", 2)],
+        return_mode="file",
+        output_path=tmp_path / "model.onnx",
+        prng_mode="threefry",
+    )
+    for batch in (1, 5):
+        matches, message = allclose(fn, path, [state, np.ones((batch, 2), np.float32)])
+        assert matches, message
+
+
+def test_layouts_refer_to_arguments() -> None:
+    def fn(state: dict[str, jax.Array], image: jax.Array) -> jax.Array:
+        return image * state["scale"]
+
+    model = to_onnx(
+        fn, [{"offset": (3,), "scale": (3,)}, (1, 8, 6, 3)], inputs_as_nchw=[1]
+    )
+    shapes = {
+        value.name: [dim.dim_value for dim in value.type.tensor_type.shape.dim]
+        for value in model.graph.input
+    }
+    assert shapes == {"in_0.offset": [3], "in_0.scale": [3], "in_1": [1, 3, 8, 6]}
+    with pytest.raises(ValueError, match="Input 0 is a pytree"):
+        to_onnx(fn, [{"scale": (3,)}, (1, 8, 6, 3)], inputs_as_nchw=[0])
