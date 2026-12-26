@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 import functools
 import itertools
 import os
+import re
 from types import FunctionType
 from typing import (
     Any,
@@ -53,6 +54,11 @@ _SHARED: Final[str] = "\x1d"
 # Follows the scope of a Flax Linen module that has the name of the module around it.
 # Without it, the same name again is a call of the module's own method.
 _PART: Final[str] = "\x1c"
+# Follows the scope of an ``nn.Sequential`` whose layers belong to other modules. This
+# scope adds nothing to the names.
+_CONTAINER: Final[str] = "\x1a"
+# Flax Linen gives such a name to a sequence without one, also after ``nn.jit``.
+_UNNAMED_SEQUENCE: Final[re.Pattern[str]] = re.compile(r"\w*Sequential_\d+")
 # Stands for the model, or a part of it that contains all layers. Neither adds
 # anything to the names.
 _MODEL: Final[str] = "\x1b"
@@ -153,11 +159,28 @@ def linen_scope(module: Any) -> str | None:
     return module.name or next(kinds).__name__
 
 
+def _is_container(module: Any) -> bool:
+    """Whether a Flax Linen module only calls layers that belong to other modules.
+
+    So does the sequence in a module with ``nn.Sequential([nn.Dense(4), nn.relu])(x)``.
+    """
+    from flax import linen
+
+    return (
+        type(module) is linen.Sequential
+        and module.scope is not None
+        and _UNNAMED_SEQUENCE.fullmatch(module.name or "") is not None
+        and not jax.tree.leaves(module.variables)
+    )
+
+
 def linen_scopes(module: Any) -> tuple[str, ...]:
     """The scopes for a call of ``module``, if it is a Flax Linen module."""
     scope = linen_scope(module)
     if scope is None:
         return ()
+    if _is_container(module):
+        return (scope, _CONTAINER)
     caller, called = _RUNNING.get().linen, (*_linen_path(module), scope)
     is_part = called != caller and called[-1:] == caller[-1:]
     return (scope, _PART) if is_part else (scope,)
@@ -165,8 +188,10 @@ def linen_scopes(module: Any) -> tuple[str, ...]:
 
 @contextmanager
 def _linen_call(module: Any, scopes: tuple[str, ...]) -> Iterator[None]:
-    called = (*_linen_path(module), linen_scope(module) or "")
-    running = replace(_RUNNING.get(), linen=called)
+    running = _RUNNING.get()
+    if not _is_container(module):
+        called = (*_linen_path(module), linen_scope(module) or "")
+        running = replace(running, linen=called)
     with ExitStack() as contexts:
         contexts.enter_context(_running(running))
         for scope in scopes:
@@ -295,15 +320,16 @@ def module_call_scopes() -> Iterator[None]:
         if "__call__" in vars(owner)
     }
     originals = [(owner, vars(owner)["__call__"]) for owner in owners]
-    linen_calls: ContextManager[None] = nullcontext()
-    if is_usable("flax"):
-        from flax import linen
-
-        linen_calls = linen.intercept_methods(_call_linen)
     try:
         for owner, original in originals:
             setattr(owner, "__call__", _scoped_call(original))
-        with linen_calls:
+        with ExitStack() as contexts:
+            if is_usable("flax"):
+                from flax import linen
+
+                # A program can turn off the scopes that Flax Linen modules enter.
+                contexts.enter_context(linen.override_named_call(True))
+                contexts.enter_context(linen.intercept_methods(_call_linen))
             yield
     finally:
         for owner, original in originals:
@@ -315,6 +341,13 @@ def _scopes(eqn: JaxprEqn) -> tuple[str, ...]:
     return (*named_scopes(eqn), *body_scopes(eqn, id(eqn)))
 
 
+def _without_marks(scopes: Iterable[str]) -> Iterator[tuple[str, bool]]:
+    """The ``scopes`` that can add to a name, each with whether ``_PART`` follows."""
+    for scope, following in itertools.pairwise((*scopes, "")):
+        if scope not in (_PART, _CONTAINER) and following != _CONTAINER:
+            yield scope, following == _PART
+
+
 def body_scopes(eqn: JaxprEqn, number: int | None = None) -> tuple[str, ...]:
     """The scope that ``eqn`` adds around its body, for example that of a function.
 
@@ -323,8 +356,8 @@ def body_scopes(eqn: JaxprEqn, number: int | None = None) -> tuple[str, ...]:
     if not (module := _module_of_body(eqn)):
         return called_function(eqn)
     number = next(_COPY_NUMBERS) if number is None else number
-    around = (scope for scope in reversed(named_scopes(eqn)) if scope != _PART)
-    caller = next(around, "").partition(".")[0]
+    around = [scope for scope, _ in _without_marks(named_scopes(eqn))]
+    caller = "".join(around[-1:]).partition(".")[0]
     return (_SEPARATOR.join((f"{_SHARED}{number}", caller, module)),)
 
 
@@ -495,9 +528,8 @@ class NameScope:
     def inside(self, scopes: Iterable[str]) -> NameScope:
         """Return the last one of ``scopes``, which follow each other inside this one."""
         scope = self
-        for name, following in itertools.pairwise((*scopes, "")):
-            if name != _PART:
-                scope = scope._inside(name, following == _PART)
+        for name, is_part in _without_marks(scopes):
+            scope = scope._inside(name, is_part)
         return scope
 
     def _enter(self, name: str, own: str) -> NameScope:
