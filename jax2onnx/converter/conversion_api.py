@@ -45,6 +45,7 @@ from jax2onnx.plugins.jax._autodiff_utils import derive_missing_rules
 from jax2onnx.plugins._ir_shapes import _as_ir_dim_label
 from jax2onnx.plugins._module_state import name_in_errors, trace_module_state
 from jax2onnx.plugins._function_calls import drop_unused_state
+from jax2onnx.plugins._runtime_flags import runtime_flag_scope
 from jax2onnx.plugins.jax.random._physicalize import physicalize_closed_jaxpr
 
 from .ir_context import IRContext
@@ -610,7 +611,11 @@ def _trace_to_jaxpr(
     if source is not None and source is not fn:
         # Declared state follows the arguments of ``source``.
         setattr(_wrapped, "__signature__", inspect.signature(fn))
-    with _activate_plugin_worlds(), _explain_undecided_sizes(sds_list):
+    with (
+        _activate_plugin_worlds(),
+        _explain_undecided_sizes(sds_list),
+        runtime_flag_scope(frozen_params),
+    ):
         closed = trace_module_state(_wrapped, *assemble(sds_list))
     if os.environ.get("J2O_PRINT_JAXPR", "0") == "1":
         try:
@@ -685,7 +690,6 @@ def to_onnx(
     caller exports; ``fn`` may be a wrapper around it.
     """
     source_names = SourceNames(fn if source is None else source)
-    # Function bodies are traced while lowering, so the scopes cover both.
     with source_names_scope(source_names):
         trace = _trace_to_jaxpr(
             fn=fn,
@@ -698,25 +702,25 @@ def to_onnx(
             source=source,
             assemble=assemble,
         )
-        # Typed PRNG keys have no ONNX dtype; in every prng_mode they travel as
-        # their uint32 key data.
-        physical = drop_unused_state(physicalize_closed_jaxpr(trace.closed_jaxpr))
-        if physical is not trace.closed_jaxpr:
-            trace = replace(trace, closed_jaxpr=physical, jaxpr=physical.jaxpr)
-        ctx = _create_ir_context(
-            opset=opset,
-            normalization_mode=normalization_mode,
-            input_specs=trace.sds_list,
-            frozen_params=trace.frozen_params,
-            record_primitive_calls_file=record_primitive_calls_file,
-            state=state,
-            source_names=source_names,
-        )
-        _bind_closed_jaxpr_constants(ctx, trace.jaxpr, trace.closed_jaxpr.consts)
-        _bind_jaxpr_inputs(ctx, trace.jaxpr, inputs_as_nchw=trace.inputs_as_nchw)
+    # Typed PRNG keys have no ONNX dtype; in every prng_mode they travel as
+    # their uint32 key data.
+    physical = drop_unused_state(physicalize_closed_jaxpr(trace.closed_jaxpr))
+    if physical is not trace.closed_jaxpr:
+        trace = replace(trace, closed_jaxpr=physical, jaxpr=physical.jaxpr)
+    ctx = _create_ir_context(
+        opset=opset,
+        normalization_mode=normalization_mode,
+        input_specs=trace.sds_list,
+        frozen_params=trace.frozen_params,
+        record_primitive_calls_file=record_primitive_calls_file,
+        state=state,
+        source_names=source_names,
+    )
+    _bind_closed_jaxpr_constants(ctx, trace.jaxpr, trace.closed_jaxpr.consts)
+    _bind_jaxpr_inputs(ctx, trace.jaxpr, inputs_as_nchw=trace.inputs_as_nchw)
 
-        _lower_jaxpr_equations(ctx, trace.jaxpr)
-        _bind_jaxpr_outputs(ctx, trace.jaxpr, outputs_as_nchw=trace.outputs_as_nchw)
+    _lower_jaxpr_equations(ctx, trace.jaxpr)
+    _bind_jaxpr_outputs(ctx, trace.jaxpr, outputs_as_nchw=trace.outputs_as_nchw)
 
     model = _build_and_finalize_ir_model(
         ctx,
