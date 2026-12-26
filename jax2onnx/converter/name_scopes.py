@@ -337,6 +337,8 @@ class NameScope:
     # The scope that the innermost Flax Linen module enters itself, or _CALL if the
     # innermost scope is a function.
     own: str = ""
+    # The parts up to this module. The method that runs can follow in ``parts``.
+    module: tuple[str, ...] = ()
     # Paths of the modules that the scopes of copies stand for. The functions that
     # read weights are here, too: the places of the weights replace their names.
     places: Mapping[str, str] = field(default_factory=dict)
@@ -361,33 +363,39 @@ class NameScope:
             scope = scope._inside(name, model)
         return scope
 
+    def _enter(self, name: str, own: str) -> NameScope:
+        parts = (*self.parts, name) if name else self.parts
+        return replace(self, parts=parts, own=own, module=parts)
+
     def _inside(self, name: str, model: str) -> NameScope:
         # Equinox enters a scope with the type of a layer, which names no layer.
         if not name or name.startswith("eqx."):
             return self
         path, is_module, inner = name.partition(_SEPARATOR)
         if path.startswith(_COPY):
-            return replace(self.at(self.places.get(path, "")), own=inner)
+            return self.at(self.places.get(path, ""))._enter("", inner)
         if is_module:
-            parts = (*self.parts, path) if path else self.parts
-            return replace(self, parts=parts, own=inner)
+            return self._enter(path, inner)
         # The private helpers of a function or module add nothing to its name.
         if name.endswith(_CALL):
             is_helper = name.startswith("_") and self.own == _CALL
             if is_helper or name == model or name in self.places:
-                return replace(self, own=_CALL)
-            function = name.removesuffix(_CALL).strip("_")
-            return replace(self, parts=(*self.parts, function), own=_CALL)
-        name = name.removesuffix(".<lambda>")
-        # A Linen module ``encoder`` enters ``encoder.attend`` for its own method and
-        # once more ``encoder`` for the method of its base class.
-        for own in (self.own, model):
-            method = _relative(name, own)
-            if not method or (method != name and method.startswith("_")):
-                return replace(self, own=own)
-            if method != name:
-                return replace(self, parts=(*self.parts, method), own=own)
-        return replace(self, parts=(*self.parts, name), own=name)
+                return self._enter("", _CALL)
+            return self._enter(name.removesuffix(_CALL).strip("_"), _CALL)
+        # A Linen module ``encoder`` enters ``encoder.attend`` for its method. If the
+        # method calls the module itself, ``encoder`` follows once more.
+        module, _, method = name.removesuffix(".<lambda>").partition(".")
+        if module == self.own:
+            scope = self
+        else:
+            scope = self._enter("" if module == model else module, module)
+        if not method:
+            return replace(scope, parts=scope.module)
+        if method.startswith("_"):
+            return scope
+        if module in (self.own, model):
+            return replace(scope, parts=(*scope.parts, method))
+        return replace(scope, parts=(*self.parts, f"{module}.{method}"))
 
     def at(self, module: str) -> NameScope:
         """Return the scope of a module or function, which this one may contain."""
@@ -400,16 +408,17 @@ class NameScope:
         # The path of a Linen variable can start with the name of a dictionary.
         if name in ("", self.own):
             return self
-        return replace(self, parts=(*self.parts, rest), own=name)
+        return self._enter(rest, name)
 
     def call(self, path: str) -> NameScope:
         """Return the scope for a call of the module or function at ``path``."""
-        rest = path
-        for end, part in enumerate(self.parts, 1):
-            if rest == part:
-                # What follows comes from arrays, which are parts of the module.
-                return replace(self, parts=self.parts[:end])
-            rest = _relative(rest, part)
+        for scopes in (self.parts, self.module):
+            rest = path
+            for end, part in enumerate(scopes, 1):
+                if rest == part:
+                    # What follows comes from arrays, which are parts of the module.
+                    return replace(self, parts=scopes[:end])
+                rest = _relative(rest, part)
         return self.at(path)
 
     def with_places(
@@ -459,7 +468,8 @@ class NameScope:
 
     def body(self, name: str) -> NameScope:
         """Return the scope ``name`` for the body of a loop or branch in this scope."""
-        return replace(self, parts=tuple(name.split("/")))
+        parts = tuple(name.split("/"))
+        return replace(self, parts=parts, module=parts)
 
     @property
     def prefix(self) -> str:
