@@ -627,21 +627,43 @@ def trace_call_state(
         return _trace_call(function, [active_source_names(), reachable], *specs)
 
 
+def _copy_counters(counters: dict[Any, Any]) -> dict[Any, Any]:
+    """Copy the counters of a Flax Linen scope, which contain those of its children."""
+    return {
+        key: _copy_counters(value) if isinstance(value, dict) else value
+        for key, value in counters.items()
+    }
+
+
+def _reset_counters(counters: dict[Any, Any], saved: dict[Any, Any]) -> None:
+    """Put ``saved`` back. The scopes hold the dictionaries, so these stay the same."""
+    for key in counters.keys() - saved.keys():
+        del counters[key]
+    for key, value in saved.items():
+        if isinstance(value, dict):
+            _reset_counters(counters[key], value)
+        else:
+            counters[key] = value
+
+
 @contextmanager
 def _rewound_after_an_error(modules: Sequence[SourceNames | None]) -> Iterator[None]:
     """Let Flax Linen draw the same random numbers if a call is traced once more."""
-    counters = [
-        module.scope.rng_counters
+    scopes = {
+        id(module.scope.root): module.scope.root
         for names in modules
         for module in (() if names is None else names.objects)
         if isinstance(module, linen.Module) and module.scope is not None
+    }
+    saved = [
+        (scope.rng_counters, _copy_counters(scope.rng_counters))
+        for scope in scopes.values()
     ]
-    before = [dict(counter) for counter in counters]
     try:
         yield
     except Exception:
-        for counter, values in zip(counters, before):
-            counter.update(values)
+        for counters, before in saved:
+            _reset_counters(counters, before)
         raise
 
 
