@@ -36,10 +36,12 @@ A model with large weights consists of two files, `<name>.onnx` and
 `onnx/`. It needs Git LFS and a clone of `jax2onnx-models` next to the
 `jax2onnx` folder.
 
+First create all models: a complete test run, including
+[MaxText and MaxDiffusion](sota_example_maintenance.md), writes most of them, and
+`python -m jax2onnx.quickstart` the other ones. The script stops if a model that the
+documentation links to is missing.
+
 !!! warning
     The script deletes all `.onnx` and `.onnx.data` files in the clone, commits
     the new models and pushes with `--force`, without asking. It does not copy
-    `.onnx.data` files. Run it only after a complete test run, including
-    [MaxText and MaxDiffusion](sota_example_maintenance.md). Otherwise, the
-    models of the missing tests disappear. Then add the `.onnx.data` files by
-    hand.
+    `.onnx.data` files. Add them by hand afterwards.

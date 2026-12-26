@@ -12,6 +12,17 @@ echo "🔄 Syncing ONNX files from:"
 echo "   $SRC_DIR"
 echo "   → $DST_DIR"
 
+# 0. Stop before anything is deleted if a model that the documentation links to is missing
+MISSING=$(grep -rhoE 'jax2onnx-models/resolve/main/[^)" ]+\.onnx' --include='*.md' \
+    "$JAX2ONNX_DIR/README.md" "$JAX2ONNX_DIR/docs" \
+  | sed 's#.*/resolve/main/##' | sort -u \
+  | while read -r model; do [ -f "$SRC_DIR/$model" ] || echo "$model"; done)
+if [ -n "$MISSING" ]; then
+  echo "$SRC_DIR is incomplete. The documentation links to $(wc -l <<< "$MISSING") models that are missing, such as:" >&2
+  head -n 5 <<< "$MISSING" >&2
+  exit 1
+fi
+
 # 1. Ensure destination exists and pull latest
 mkdir -p "$DST_DIR"
 cd "$DST_DIR"
