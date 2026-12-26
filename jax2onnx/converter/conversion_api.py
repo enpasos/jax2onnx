@@ -59,6 +59,7 @@ from .interface_names import (
     name_interface,
 )
 from .name_scopes import module_call_scopes, program_scope
+from .pytree_io import keep_order
 from .runtime_types import use_supported_types
 from .int64_extrema import compare_int64_exactly
 from .random_seeds import seed_nested_random_operators
@@ -553,9 +554,10 @@ def _trace_to_jaxpr(
             )
     frozen_params: Dict[str, object] = dict(input_params or {})
     traced_output_names: list[str] = []
+    arguments = assemble(sds_list)
 
     def _wrapped(*xs: Any) -> Any:
-        result = fn(*xs, **frozen_params)
+        result = fn(*map(keep_order, arguments, xs), **frozen_params)
         traced_output_names[:] = (
             default_output_names(result)
             if output_names is None
@@ -572,7 +574,7 @@ def _trace_to_jaxpr(
         _explain_undecided_sizes(sds_list),
         runtime_flag_scope(frozen_params),
     ):
-        closed = trace_module_state(_wrapped, *assemble(sds_list))
+        closed = trace_module_state(_wrapped, *arguments)
     if os.environ.get("J2O_PRINT_JAXPR", "0") == "1":
         try:
             print(f"JAXPR: {closed.jaxpr.pretty_print()}")

@@ -78,6 +78,9 @@ section lists what else changes.
   now decides about it, too.
 - **`jax.checkpoint` works with more programs:** with a loop or branch that uses a random
   key, and under `jax.grad` with JAX versions before 0.12.
+- **Layers in a dictionary keep their order with `state=`.** If a model runs over
+  `layers.values()`, the exported model called the layers in alphabetical order and gave
+  wrong results. This happened with a `dict` and with `nnx.Dict`.
 - **Every export uses its own `prng_mode`.** If a function with `jax.jit` was exported
   again with another mode, the new model still used the first one.
 - **Flax transformations keep their variables.** Models can use `nnx.jit`, `nnx.remat`,
