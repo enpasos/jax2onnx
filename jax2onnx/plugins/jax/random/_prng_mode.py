@@ -15,8 +15,16 @@ from typing import Final, Iterator, Literal, cast
 
 import jax
 
+from jax2onnx.plugins._announcements import Change, announce
+
 PrngMode = Literal["onnx", "threefry"]
-DEFAULT_PRNG_MODE: Final[PrngMode] = "onnx"
+
+
+class _Default(str):
+    """Tells the default of an argument from an equal value that the caller passed."""
+
+
+DEFAULT_PRNG_MODE: Final[PrngMode] = cast(PrngMode, _Default("onnx"))
 _NATIVE_RANDOM_CHOICE: Final[str] = (
     'pass prng_mode="onnx" to sample with ONNX random operators, which ignore the key'
 )
@@ -27,6 +35,8 @@ _PRNG_MODE: Final = jax.make_user_context(default_value=DEFAULT_PRNG_MODE)
 
 
 def normalize_prng_mode(value: str) -> PrngMode:
+    if value is DEFAULT_PRNG_MODE:
+        return DEFAULT_PRNG_MODE
     mode = value.lower().strip()
     if mode not in VALID_PRNG_MODES:
         raise ValueError(
@@ -42,6 +52,13 @@ def current_prng_mode() -> PrngMode:
 
 def threefry_enabled() -> bool:
     return current_prng_mode() == "threefry"
+
+
+def announce_random_numbers(change: Change = Change.RANDOM_NUMBERS) -> None:
+    """Announce ``change``, unless the caller chose the random operators of ONNX."""
+    mode = current_prng_mode()
+    if mode is DEFAULT_PRNG_MODE or mode != "onnx":
+        announce(change)
 
 
 def random_choices(*choices: str) -> list[str]:

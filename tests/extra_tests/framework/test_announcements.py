@@ -1,0 +1,152 @@
+# tests/extra_tests/framework/test_announcements.py
+
+"""Warnings about what version 1.0 will do differently."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+import warnings
+
+import equinox as eqx
+from flax import linen as nn
+from flax import nnx
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from jax2onnx import onnx_function, to_onnx
+from jax2onnx.plugins._announcements import Change
+
+_KEY = np.asarray([0, 7], dtype=np.uint32)
+Program = Callable[[jax.Array], jax.Array]
+
+
+def _announced(function: Program, shape: tuple[int, ...] = (4, 3), **options: Any):
+    """The changes that an export announces, each with the file of the caller."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        to_onnx(function, [shape], **options)
+    announced = [entry for entry in caught if entry.category is FutureWarning]
+    assert all(entry.filename == __file__ for entry in announced)
+    return [Change(str(entry.message)) for entry in announced]
+
+
+def _key() -> jax.Array:
+    return jax.random.wrap_key_data(_KEY)
+
+
+def _nnx_batch_norm(training: bool, **arguments: Any) -> Program:
+    layer = nnx.BatchNorm(3, use_running_average=not training, rngs=nnx.Rngs(0))
+    return lambda x: layer(x, **arguments)
+
+
+def _linen_batch_norm(training: bool) -> Program:
+    layer = nn.BatchNorm(use_running_average=not training)
+    variables = layer.init(jax.random.key(0), jnp.ones((4, 3)))
+    return lambda x: layer.apply(variables, x, mutable=["batch_stats"])[0]
+
+
+@pytest.mark.parametrize("prng_mode", ["onnx", "threefry"])
+@pytest.mark.parametrize(
+    "create",
+    [
+        lambda: _nnx_batch_norm(training=True),
+        lambda: _nnx_batch_norm(training=False, use_running_average=False),
+        lambda: _linen_batch_norm(training=True),
+    ],
+)
+def test_batch_norm_in_training_mode(
+    create: Callable[[], Program], prng_mode: Any
+) -> None:
+    assert _announced(create(), prng_mode=prng_mode) == [Change.BATCH_NORM]
+
+
+@pytest.mark.parametrize(
+    "create",
+    [
+        lambda: _nnx_batch_norm(training=False),
+        lambda: _nnx_batch_norm(training=True, use_running_average=True),
+        lambda: _linen_batch_norm(training=False),
+    ],
+)
+def test_batch_norm_in_inference_mode(create: Callable[[], Program]) -> None:
+    assert _announced(create()) == []
+
+
+@pytest.mark.parametrize(
+    "layer",
+    [
+        lambda x: nnx.Dropout(0.5)(x, deterministic=True),
+        lambda x: nnx.Dropout(0.0)(x, deterministic=False),
+        lambda x: x + jax.lax.rng_uniform(0.0, 1.0, x.shape),
+        lambda x: x + jax.random.key_data(jax.random.split(_key()))[0, 0],
+    ],
+)
+def test_programs_that_do_not_change(layer: Program) -> None:
+    assert _announced(layer) == []
+
+
+@pytest.mark.parametrize(
+    "dropout",
+    [
+        lambda x: nnx.Dropout(0.5)(x, deterministic=False),
+        lambda x: nn.Dropout(0.5).apply({}, x, deterministic=False),
+        lambda x: eqx.nn.Dropout(0.5)(x, key=_key(), inference=False),
+    ],
+)
+def test_active_dropout(dropout: Program) -> None:
+    assert _announced(dropout) == [Change.DROPOUT]
+    assert _announced(dropout, prng_mode="threefry") == [Change.DROPOUT]
+    assert _announced(dropout, prng_mode="onnx") == []
+
+
+def test_a_flag_that_is_an_input_stays_an_input() -> None:
+    def dropout(x: jax.Array, *, deterministic: bool) -> jax.Array:
+        return nnx.Dropout(0.5)(x, deterministic=deterministic)
+
+    assert _announced(dropout, input_params={"deterministic": False}) == []
+
+
+@pytest.mark.parametrize("deterministic", [True, False])
+def test_dropout_of_the_attention_function(deterministic: bool) -> None:
+    def attend(x: jax.Array) -> jax.Array:
+        return nnx.dot_product_attention(
+            x, x, x, dropout_rate=0.5, deterministic=deterministic, dropout_rng=_key()
+        )
+
+    expected = [] if deterministic else [Change.ATTENTION_DROPOUT]
+    assert _announced(attend, (1, 4, 1, 3)) == expected
+
+
+@pytest.mark.parametrize(
+    "sample",
+    [
+        lambda key, x: jax.random.uniform(key, x.shape),
+        lambda key, x: jax.random.normal(key, x.shape),
+        lambda key, x: jax.random.bernoulli(key, 0.5, x.shape),
+        lambda key, x: jax.random.categorical(key, x)[:, None],
+        lambda key, x: jax.random.permutation(key, x),
+    ],
+)
+def test_random_numbers_of_the_default_mode(
+    sample: Callable[[jax.Array, jax.Array], jax.Array],
+) -> None:
+    def program(x: jax.Array) -> jax.Array:
+        return x + sample(_key(), x)
+
+    assert _announced(program) == [Change.RANDOM_NUMBERS]
+    for mode in ("onnx", "threefry", "ONNX"):
+        assert _announced(program, prng_mode=mode) == []
+
+
+def test_every_change_is_announced_once() -> None:
+    dropout = nnx.Dropout(0.5)
+
+    @onnx_function
+    def block(x: jax.Array) -> jax.Array:
+        return dropout(x, deterministic=False) + jax.random.normal(_key(), x.shape)
+
+    announced = _announced(lambda x: block(block(x)) + block(x * 2))
+    assert sorted(change.name for change in announced) == ["DROPOUT", "RANDOM_NUMBERS"]

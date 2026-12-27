@@ -72,6 +72,7 @@ These rules keep both parts separate and the exports correct:
 | `converter/ir_postprocess.py` | Removes shape details that could be wrong at run time |
 | `plugins/plugin_system.py` | Registers plugins, activates their patches, implements `@onnx_function` |
 | `plugins/_function_calls.py` | Records the calls of decorated functions |
+| `plugins/_announcements.py` | Contains the warnings about what version 1.0 will do differently |
 | `_comparison.py`, `validation/` | Compares exported models with JAX |
 | `_web/` | Runs models with ONNX Runtime Web |
 | `_compat/jax.py` | Contains everything that differs between JAX versions |

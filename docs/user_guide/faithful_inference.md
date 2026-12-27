@@ -19,10 +19,12 @@ In training mode, these layers can differ from JAX:
 
 | Layer in training mode | Exported model |
 | --- | --- |
-| BatchNorm of Flax | Uses the stored statistics, as in inference. The export logs a warning. |
+| BatchNorm of Flax | Uses the stored statistics, as in inference mode |
 | Dropout | Draws its own mask in each run and ignores the key |
+| `nnx.dot_product_attention` with dropout | Leaves the dropout out |
 
-From version 1.0, they compute the same as in JAX.
+From version 1.0, they compute the same as in JAX. Until then, a `FutureWarning` names the
+layers that are affected.
 
 ## State that changes
 

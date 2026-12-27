@@ -22,7 +22,10 @@ from jax2onnx._compat.jax import (
 )
 from jax2onnx.plugins.jax.lax._index_utils import _builder_op
 from jax2onnx.plugins.jax.random._onnx_random import uniform_numbers
-from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
+from jax2onnx.plugins.jax.random._prng_mode import (
+    announce_random_numbers,
+    threefry_enabled,
+)
 from jax2onnx.plugins.jax.random._threefry import normalized_shape
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -101,6 +104,7 @@ class RandomBernoulliPlugin(PrimitiveLeafPlugin):
         return ShapedArray(p.shape if shape is None else shape, np.dtype(np.bool_))
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
+        announce_random_numbers()
         (_, p_var), (out_var,) = eqn.invars, eqn.outvars
         dtype = (
             ir.DataType.DOUBLE if p_var.aval.dtype == np.float64 else ir.DataType.FLOAT

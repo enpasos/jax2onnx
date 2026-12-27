@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 from typing import Any, Callable, ClassVar, Final, cast
-import logging
 import numpy as np
 import jax.numpy as jnp
 from flax import nnx
 from flax.nnx.nn import dtypes as nnx_dtypes
 import onnx_ir as ir
 
+from jax2onnx.plugins._announcements import Change, announce
 from jax2onnx.converter.typing_support import (
     IRBuilderProtocol,
     LoweringContextProtocol,
 )
 from jax2onnx.ir_utils import numpy_dtype_to_ir
-from jax2onnx._compat.jax import JaxprEqn, Primitive, ShapedArray
+from jax2onnx._compat.jax import JaxprEqn, Primitive, ShapedArray, Tracer
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     construct_and_call,
@@ -497,12 +497,11 @@ class BatchNormPlugin(PrimitiveLeafPlugin):
             x, mean, var, scale, bias = self.promote_dtype(
                 (x, mean, var, scale, bias), dtype=self.dtype
             )
-            del use_running_average, mask
-            # Force inference behavior; warn if training mode was requested
-            if not self.use_running_average:
-                logging.warning(
-                    "BatchNorm exported with use_running_average=False; converting to inference mode."
-                )
+            del mask  # selects the statistics of the batch, which are not used here
+            if use_running_average is None:
+                use_running_average = self.use_running_average
+            if not isinstance(use_running_average, Tracer) and not use_running_average:
+                announce(Change.BATCH_NORM)
 
             # IMPORTANT: build defaults with NumPy so they become initializers
             # (no traced ops like Concat/Expand).

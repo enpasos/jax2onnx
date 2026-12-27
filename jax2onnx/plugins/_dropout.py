@@ -13,9 +13,11 @@ import numpy as np
 import onnx_ir as ir
 
 from jax2onnx._compat.jax import JaxprEqn, Primitive, Tracer
+from jax2onnx.plugins._announcements import Change
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import _ensure_value_metadata, _stamp_type_and_shape
 from jax2onnx.plugins.jax.lax._index_utils import _builder_op, _lower_i64_vector
+from jax2onnx.plugins.jax.random._prng_mode import announce_random_numbers
 
 
 def _evaluate(x: jax.Array, inference: Any, *, rate: float, **params: Any) -> jax.Array:
@@ -70,6 +72,8 @@ def lower_dropout(
     else:
         flag = None
     if flag is None:
+        if rate and not constant:
+            announce_random_numbers(Change.DROPOUT)
         training = ctx.builder.add_initializer_from_scalar(
             name=ctx.fresh_name("training"),
             value=np.asarray(not constant, dtype=np.bool_),
