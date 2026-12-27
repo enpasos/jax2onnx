@@ -167,6 +167,8 @@ happens. It computes what JAX computes at that moment.
 
 ### Type information and errors
 
+- **Warnings announce version 1.0.** If it will export a layer in training mode or random
+  numbers differently, a `FutureWarning` says how to keep the current behavior.
 - **Editors and type checkers know the public interface.** The package contains its type
   information. The return type of `to_onnx` follows from `return_mode`, and
   `@onnx_function` keeps the type of a function or class.

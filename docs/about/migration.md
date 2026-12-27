@@ -26,11 +26,11 @@ model = nnx.Sequential(
 
 ## Models in training mode
 
-BatchNorm layers in training mode were exported in inference mode, with a warning in the
-log. Active Dropout layers drew random numbers of their own, and
-`nnx.dot_product_attention` left out its dropout. Now the model computes what JAX computes.
-If a Flax NNX model would lose its new statistics or random state, the export raises
-`UnfaithfulExportError`.
+BatchNorm layers in training mode were exported in inference mode. Active Dropout layers
+drew random numbers of their own, and `nnx.dot_product_attention` left out its dropout.
+Version 0.23 gave a `FutureWarning` in these cases. Now the model computes what JAX
+computes. If a Flax NNX model would lose its new statistics or random state, the export
+raises `UnfaithfulExportError`.
 
 Switch to inference mode before the export:
 
