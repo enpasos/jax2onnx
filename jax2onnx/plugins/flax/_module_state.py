@@ -610,7 +610,9 @@ def _full_name(
     names: SourceNames, owner: nnx.Variable[Any] | nnx.Pytree, attribute: str = ""
 ) -> str:
     """The path of a variable, or of an attribute of a module."""
-    return ".".join(filter(None, (names.path(owner), attribute))) or "state"
+    # The attributes of ``nnx.List`` have numbers as names.
+    parts = [names.path(owner), str(attribute)]
+    return ".".join(part for part in parts if part) or "state"
 
 
 def _owner_of(value: nnx.Variable[Any] | nnx.Pytree, names: SourceNames) -> str:

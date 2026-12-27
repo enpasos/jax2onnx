@@ -232,6 +232,18 @@ class _FunctionContainers(_Containers):
 
 
 @onnx_function
+class _FunctionList(nnx.Module):
+    """Replaces an entry in a list of Flax."""
+
+    def __init__(self, rngs: nnx.Rngs) -> None:
+        self.values = nnx.List([nnx.data(jnp.ones(3)), nnx.data(jnp.zeros(3))])
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        self.values[1] = self.values[0] + x[0]
+        return x * self.values[1]
+
+
+@onnx_function
 def _values(model: nnx.Module, x: jax.Array) -> Any:
     return model(x), nnx.to_pure_dict(nnx.state(model))
 
@@ -276,6 +288,7 @@ def test_an_export_leaks_no_traced_values(
         ),
         ((_Containers, _FunctionContainers), lambda model, x: (model(x), model)),
         ((_Cache, _FunctionCache, _Containers, _FunctionContainers), _values),
+        ((_FunctionList,), lambda model, x: (model(x), nnx.state(model))),
         ((_FunctionSow,), _sown),
     ],
 )
