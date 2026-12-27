@@ -209,6 +209,12 @@ happens. It computes what JAX computes at that moment.
   [declared state](../user_guide/state_inputs.md) name the exported function, no longer an
   internal one.
 
+### Installation
+
+- **Fewer packages.** `pip install jax2onnx` no longer installs `netron`, `einops` and
+  `huggingface-hub`, because jax2onnx does not use them. If your program uses one of them,
+  add it to your own requirements.
+
 ### Fewer nodes
 
 Exported models need fewer nodes, mainly to read parts of an array:
