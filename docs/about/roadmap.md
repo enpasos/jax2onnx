@@ -62,9 +62,9 @@ your code.
 - **Random numbers follow the key by default.** `prng_mode` is now `"threefry"`. Use
   `prng_mode="onnx"` for the ONNX random operators, which ignore the key.
 - **Dropout masks match JAX.** With `prng_mode="onnx"`, a layer draws a mask of its own.
-- **Flags reach the dropout of attention layers.** If such a layer reads a flag from
-  `input_params`, the flag becomes an
-  [input of the model](migration.md#flags-for-attention-layers). Before, its value was
+- **Flags reach every dropout.** A flag from `input_params` becomes an
+  [input of the model](migration.md#flags-for-dropout) also for the dropout of an attention
+  layer, and for an `nnx.Dropout` layer whose call passes `rngs`. Before, its value was
   fixed during the export.
 - **`nnx.dot_product_attention` applies its dropout.** The export left it out before.
 
