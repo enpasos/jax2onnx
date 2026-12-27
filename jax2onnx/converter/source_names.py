@@ -10,6 +10,10 @@ through a global variable or a class attribute starts with its name.
 
 A name leaves out the objects around a model. If two wrappers hold the array at
 ``model.model.encoder.kernel``, its name is still ``encoder.kernel``.
+
+The program can hold any object, such as an open file, an endless iterator or the proxy
+of a server. The search therefore reads what an object stores, and leaves out what it
+would compute.
 """
 
 from __future__ import annotations
@@ -18,7 +22,6 @@ from collections import deque
 from collections.abc import (
     Callable,
     Collection,
-    Iterable,
     Iterator,
     Mapping,
     Sequence,
@@ -37,6 +40,7 @@ import numpy as np
 from jax.tree_util import tree_flatten_with_path
 
 from jax2onnx._compat.jax import Tracer
+from jax2onnx.ir_utils import holds_numbers
 from jax2onnx.plugins._optional_libraries import is_usable
 
 from .pytree_io import path_name
@@ -46,6 +50,7 @@ _Child: TypeAlias = tuple[str | None, object]
 _Path: TypeAlias = tuple[str, ...]
 _Memory: TypeAlias = tuple[int, tuple[int, ...], tuple[int, ...], str]
 _Pending: TypeAlias = tuple[_Path | None, object, bool]
+_NumpyArrays: TypeAlias = list[tuple[np.ndarray, _Path]]
 
 # Functions and objects of these packages do not hold the arrays of a model.
 _LIBRARIES: Final[frozenset[str]] = frozenset(
@@ -83,8 +88,10 @@ def _memory(array: np.ndarray) -> _Memory:
     return address, array.shape, array.strides, array.dtype.str
 
 
-def _is_conversion(array: np.ndarray, converted: np.ndarray) -> bool:
-    return np.array_equal(array.astype(converted.dtype), converted)
+def _converted(array: np.ndarray, like: np.ndarray) -> np.ndarray:
+    """Convert ``array`` to the type of ``like``. A number that does not fit is lost."""
+    with np.errstate(all="ignore"):
+        return array.astype(like.dtype)
 
 
 def _in_library(owner: object) -> bool:
@@ -148,7 +155,8 @@ def _class_attributes(cls: type) -> Iterator[_Child]:
     for name, stored in list(vars(cls).items()):
         if name.startswith("__") and name != "__call__" and not callable(stored):
             continue  # For example the annotations, which can fail to evaluate.
-        part = getattr(cls, name)
+        # Another descriptor, such as a class property, can compute its value.
+        part = getattr(cls, name) if _in_library(type(stored)) else stored
         if isinstance(part, property):
             part = part.fget
         yield ("" if hasattr(type(part), "__get__") else name), part
@@ -186,12 +194,27 @@ def _bound_arguments(call: functools.partial[Any]) -> Iterator[_Child]:
 
 
 def _items(value: object) -> Iterator[_Child]:
-    """The entries of a dictionary, a list or a similar container."""
-    if isinstance(value, (list, tuple, dict, deque)) and len(value) <= _MAX_ITEMS:
-        pairs: Iterable[tuple[object, object]] = (
-            value.items() if isinstance(value, dict) else enumerate(value)
-        )
-        yield from ((str(key), part) for key, part in pairs)
+    """The entries of a dictionary, a list or a similar container.
+
+    The methods of a subclass are not used.
+    """
+    kinds: tuple[Any, ...] = (list, tuple, dict, deque)
+    for kind in kinds:
+        if isinstance(value, kind) and kind.__len__(value) <= _MAX_ITEMS:
+            is_dictionary = kind is dict
+            pairs = (
+                kind.items(value) if is_dictionary else enumerate(kind.__iter__(value))
+            )
+            yield from ((str(key), part) for key, part in pairs)
+
+
+def _keys(value: object) -> frozenset[object]:
+    """The keys of a dictionary of Python or Flax."""
+    if isinstance(value, dict):
+        return frozenset(dict.keys(value))
+    if isinstance(value, Mapping) and _in_library(type(value)):
+        return frozenset(value)
+    return frozenset()
 
 
 def _attributes(value: object) -> Iterator[tuple[str, object]]:
@@ -212,12 +235,17 @@ def _stored(value: object) -> Mapping[str, object]:
 
 
 def wrapped_function(value: object) -> object:
-    """The function inside of, for example, the result of jax.vmap or jax.jit."""
+    """The function inside of, for example, the result of jax.vmap or jax.jit.
+
+    ``__getattr__`` is not asked: a Flax Linen module would run ``setup``.
+    """
     if not callable(value):
+        return None
+    if inspect.getattr_static(value, "__wrapped__", None) is None:
         return None
     try:
         return getattr(value, "__wrapped__", None)
-    except Exception:  # Some classes answer an unknown name with another error.
+    except Exception:  # A property can raise any error.
         return None
 
 
@@ -288,7 +316,7 @@ def _children(value: object) -> Iterator[_Child]:
 
 def _named_children(value: object) -> Iterator[_Child]:
     """The parts that ``value`` holds; collections of Flax Linen are marked."""
-    keys = set(value) if isinstance(value, Mapping) else set()
+    keys = _keys(value)
     in_collections = "params" in keys and keys <= _LINEN_COLLECTIONS
     for name, part in _children(value):
         yield (_Collection(name) if in_collections and name else name), part
@@ -324,6 +352,8 @@ def _is_weight(value: object, holder: object) -> bool:
     A single number, such as the counter of a random stream, does not tell where the
     model is.
     """
+    if isinstance(value, np.ndarray) and not holds_numbers(value):
+        return False
     return (
         isinstance(value, (np.ndarray, jax.Array))
         and value.ndim > 0
@@ -360,10 +390,13 @@ class SourceNames:
     """Paths from an exported callable to its arrays and modules."""
 
     def __init__(self, function: Callable[..., Any]) -> None:
+        self._function = function
         # The first path is the shortest one, because the search goes level by level.
         self._paths: dict[int, _Path | None] = {id(function): ()}
         self._memory: dict[_Memory, _Path] = {}
-        self._numpy_arrays: list[tuple[np.ndarray, _Path]] = []
+        self._numpy_arrays: dict[tuple[int, ...], _NumpyArrays] = {}
+        # The arrays of a shape by their first entries, after a conversion to a type.
+        self._similar: dict[tuple[Any, ...], dict[bytes, _NumpyArrays]] = {}
         self._alive: list[object] = [function]
         # The objects with weights: those of the callable, and those that it shares
         # with other code, for example through a global variable.
@@ -399,9 +432,9 @@ class SourceNames:
         if not known:
             self._alive.append(part)
         if isinstance(part, np.ndarray):
-            if path:
+            if path and holds_numbers(part):
                 self._memory.setdefault(_memory(part), path)
-                self._numpy_arrays.append((part, path))
+                self._numpy_arrays.setdefault(part.shape, []).append((part, path))
         elif not isinstance(part, jax.Array):
             pending.append((path, part, is_shared))
 
@@ -414,6 +447,15 @@ class SourceNames:
     def objects(self) -> Sequence[object]:
         """The callable and the modules, variables and arrays that it holds."""
         return self._alive
+
+    def search_again(self) -> None:
+        """Also know the arrays that the objects have received since the search."""
+        later = SourceNames(self._function)
+        self._paths = {**later._paths, **self._paths}
+        self._memory = {**later._memory, **self._memory}
+        self._numpy_arrays, self._similar = later._numpy_arrays, {}
+        self._alive.extend(later._alive)
+        self._model = self._model or later._model
 
     @contextmanager
     def including(self, copy: Callable[..., Any]) -> Iterator[None]:
@@ -457,25 +499,29 @@ class SourceNames:
         Without x64, JAX turns a captured float64 array into a new float32 one,
         and JAX before 0.9 copies every NumPy array.
         """
-        if isinstance(value, Tracer):
+        if isinstance(value, Tracer) or value.shape not in self._numpy_arrays:
             return None
-        candidates = [
-            (array, path)
-            for array, path in self._numpy_arrays
-            if array.shape == value.shape
-        ]
-        if not candidates:
-            return None
-        converted = np.asarray(value)
-        if converted.size < 2 or (converted == converted.flat[0]).all():
+        array = np.asarray(value)
+        if array.size < 2 or (array == array.flat[0]).all():
             return None  # Such an array can just as well come from somewhere else.
         matches = {
             path
-            for array, path in candidates
-            if _is_conversion(array.reshape(-1)[:16], converted.reshape(-1)[:16])
-            and _is_conversion(array, converted)
+            for original, path in self._with_first_entries(array)
+            if np.array_equal(_converted(original, array), array)
         }
         return matches.pop() if len(matches) == 1 else None
+
+    def _with_first_entries(self, array: np.ndarray) -> _NumpyArrays:
+        """The NumPy arrays that begin like ``array`` after a conversion to its type."""
+        kind = array.shape, array.dtype
+        if kind not in self._similar:
+            similar = self._similar[kind] = {}
+            for original, path in self._numpy_arrays[array.shape]:
+                if np.iscomplexobj(original) and not np.iscomplexobj(array):
+                    continue
+                first = _converted(original.flat[:16], array).tobytes()
+                similar.setdefault(first, []).append((original, path))
+        return self._similar[kind].get(array.flat[:16].tobytes(), [])
 
 
 _ACTIVE: ContextVar[SourceNames | None] = ContextVar(

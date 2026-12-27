@@ -48,7 +48,6 @@ from jax2onnx.plugins._function_calls import (
     FunctionSettings,
     RecordedBody,
     drop_unused_state,
-    is_module,
     record_batched_call,
     record_call,
     without_unused_state,
@@ -490,9 +489,9 @@ class FunctionPlugin(PrimitivePlugin):
         # When unset, we fall back to the underlying callable name.
         self.display_name: str | None = None
         self.primitive = _function_primitive(primitive_name)
-        key = id(target)
+        # At the end of a program, Python can clear this module before the target.
         self._target = _weak_reference(
-            target, lambda: _DECORATED_TARGETS.pop(key, None)
+            target, functools.partial(_DECORATED_TARGETS.pop, id(target), None)
         )
         self._wrapper: Callable[[], Callable[..., Any] | None] = lambda: None
 
@@ -612,7 +611,7 @@ class FunctionPlugin(PrimitivePlugin):
         """Lower directly in the context and bind every function-call output."""
         call = eqn.params["call"]
         assert isinstance(call, FunctionCall)
-        if call.path is None and is_module(call.owner):
+        if call.path is None and call.is_module:
             call = replace(call, path=ctx.path_of_copy(eqn))
         registry = ctx.get_function_registry()
         if registry is None:

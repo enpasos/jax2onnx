@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 import importlib
 from pathlib import Path
 import re
@@ -24,6 +24,7 @@ import onnxruntime as ort  # type: ignore[import-untyped]
 import pytest
 
 from jax2onnx import StateInput, onnx_function, to_onnx
+from jax2onnx.converter import source_names
 
 
 class _Block(nnx.Module):
@@ -465,6 +466,47 @@ def test_weights_in_python_objects() -> None:
     assert _weights(model)[:3] == ["_policy.kernel", "_policy.bias", "options.bias"]
 
 
+@pytest.mark.parametrize(
+    "labels",
+    [
+        np.asarray(["cat", "dog"]),
+        np.asarray(["cat", None], dtype=object),
+        np.asarray(["2026-01-01", "2026-01-02"], dtype="datetime64[D]"),
+        np.asarray([(1, 0.5), (2, 1.5)], dtype=[("id", int), ("size", float)]),
+    ],
+    ids=["texts", "objects", "dates", "records"],
+)
+def test_an_array_without_numbers_is_not_a_weight(labels: np.ndarray) -> None:
+    # The scale is an array of the same shape that JAX converts to float32.
+    classifier = SimpleNamespace(labels=labels, scale=np.asarray([1.5, 2.5]))
+    model = to_onnx(lambda x: x * classifier.scale, [("B", 2)])
+    assert _weights(model)[0] == "classifier.scale"
+
+
+def test_the_names_of_converted_weights_need_one_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conversions = []
+    convert = source_names._converted
+
+    def counted(array: np.ndarray, like: np.ndarray) -> np.ndarray:
+        conversions.append(array)
+        return convert(array, like)
+
+    monkeypatch.setattr(source_names, "_converted", counted)
+    table = np.random.default_rng(0).normal(size=(50, 4))
+    weights = [row.copy() for row in table]
+
+    def program(x: jax.Array) -> jax.Array:
+        for weight in weights:
+            x = x * weight
+        return x
+
+    names = _weights(to_onnx(program, [("B", 4)]))
+    assert names[:50] == [f"weights.{index}" for index in range(50)]
+    assert len(conversions) <= 4 * len(weights)
+
+
 class _Double:
     def __call__(self, x: jax.Array) -> jax.Array:
         return x * 2
@@ -553,6 +595,48 @@ def test_objects_that_cannot_be_inspected() -> None:
     unloaded = options.unloaded
     model = to_onnx(lambda x: (unloaded, x @ options.weight)[1], [("B", 4)])
     assert _weights(model)[0] == "options.weight"
+
+
+def test_the_search_runs_no_code_of_the_program() -> None:
+    calls: list[str] = []
+
+    class ClassProperty:
+        def __get__(self, instance: object, owner: type) -> Any:
+            calls.append("class property")
+
+    class Settings(dict[str, Any]):
+        def items(self) -> Any:
+            calls.append("items")
+            return super().items()
+
+        def __len__(self) -> int:
+            calls.append("len")
+            return super().__len__()
+
+    class Remote(Mapping[str, Any]):
+        table = ClassProperty()
+
+        def __getattr__(self, name: str) -> Any:
+            calls.append(name)
+
+        def __getitem__(self, key: str) -> Any:
+            calls.append(key)
+
+        def __iter__(self) -> Iterator[str]:
+            calls.append("iter")
+            return iter(["weight"])
+
+        def __len__(self) -> int:
+            return 1
+
+        def __call__(self) -> None:
+            pass
+
+    remote, settings = Remote(), Settings(weight=jnp.arange(4.0))
+    weight = settings["weight"]
+    model = to_onnx(lambda x: (remote, settings, x @ weight)[2], [("B", 4)])
+    assert _weights(model)[0] in {"weight", "settings.weight"}
+    assert calls == []
 
 
 def test_internal_names_of_packages_are_not_used(

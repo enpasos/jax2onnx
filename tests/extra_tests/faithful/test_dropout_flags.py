@@ -377,6 +377,48 @@ def test_a_flag_does_not_change_the_random_numbers(
     np.testing.assert_allclose(_run(model, _X), expected, rtol=1e-5, atol=1e-6)
 
 
+class _TwoFlags(nn.Module):
+    def setup(self) -> None:
+        self.draw = _LinenDraw()
+
+    def __call__(self, x: jax.Array, negate: bool, halve: bool) -> jax.Array:
+        x = self.draw(x) + jax.random.normal(self.make_rng("noise"), x.shape)
+        x = jnp.where(negate, -x, x)
+        return self.draw(jnp.where(halve, x / 2, x))
+
+
+def test_two_flags_do_not_change_the_random_numbers() -> None:
+    # The first recording of a call has only one of the flags as an input.
+    def program(block: type, x: jax.Array, negate: bool, halve: bool) -> jax.Array:
+        class Model(nn.Module):
+            @nn.compact
+            def __call__(self, x: jax.Array) -> jax.Array:
+                layer = block()
+                return layer(layer(x, negate, halve), negate, halve)
+
+        return Model().apply({}, x, rngs={"noise": jax.random.key(1)})
+
+    # The random numbers of Flax Linen depend on the name of the class.
+    decorated = onnx_function(type(_TwoFlags.__name__, (_TwoFlags,), {}))
+    model = to_onnx(
+        lambda x, negate, halve: program(decorated, x, negate, halve),
+        [_X],
+        input_params={"negate": False, "halve": False},
+        prng_mode="threefry",
+    )
+    for negate, halve in [(False, False), (True, False), (True, True)]:
+        expected = program(_TwoFlags, jnp.asarray(_X), negate, halve)
+        actual = _run(model, _X, negate, halve)
+        np.testing.assert_allclose(actual, expected, atol=1e-4)
+
+
+def test_an_export_leaves_the_random_numbers_of_a_bound_module() -> None:
+    bound = _LinenDraw().bind({}, rngs={"noise": jax.random.key(1)})
+    model = to_onnx(bound, [_X], prng_mode="threefry")
+    expected = bound(jnp.asarray(_X))
+    np.testing.assert_allclose(_run(model, _X), expected, rtol=1e-5, atol=1e-6)
+
+
 @pytest.mark.parametrize("dropout", [_equinox, _nnx, _nnx_shared_mask, _linen])
 def test_always_active_dropout_of_the_runtime(dropout: Dropout) -> None:
     model = to_onnx(

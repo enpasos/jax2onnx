@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Literal
 import onnx_ir as ir
 
-from .interface_names import name_interface
+from .interface_names import name_results
 from .typing_support import ConverterContext
 
 
@@ -96,13 +96,7 @@ class FunctionScope:
         body_graph = self.ctx.builder.graph.clone(allow_outer_scope_values=True)
         body_graph.name = self.name
         if names is not None:
-            # A function has its own names, so its body is like a model here.
-            name_interface(
-                ir.Model(body_graph, ir_version=10),
-                input_names=None,
-                output_names=names,
-                outputs_given=False,
-            )
+            name_results(body_graph, names)
         body_opset = int(self.ctx.builder.opset)
         fn_domain = (self.domain or "").strip()
         if fn_domain:

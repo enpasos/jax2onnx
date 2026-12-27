@@ -132,6 +132,9 @@ happens. It computes what JAX computes at that moment.
   later export in the process fail.
 - **Arguments and results can be any pytree.** Functions can take dictionaries, `None` and
   strings, and return several arrays, a new Flax variable or a changed Equinox module.
+- **Flax Linen modules can compute arrays with JAX in `setup`,** such as a table of
+  positions. If a decorated module or a module in one of its attributes did this, the
+  export failed.
 - **A Python number stays a number,** so a function can use it in an `if`. It is no longer
   an input of the ONNX function, and calls with different numbers have different
   functions. Pass an array to keep one function with an input.
@@ -163,7 +166,8 @@ happens. It computes what JAX computes at that moment.
 - **Random keys can be inputs,** as in `to_onnx(sample, [jax.random.key(0)])`. In the
   model, a key consists of its two `uint32` words.
 - **`jax.checkpoint` works with more programs:** with a loop or branch that uses a random
-  key, and under `jax.grad` with JAX versions before 0.12.
+  key, and under `jax.grad` with JAX versions before 0.12 or in a branch that creates a
+  random key.
 - **Layers in a dictionary keep their order with `state=`.** If a model runs over
   `layers.values()`, the exported model called the layers in alphabetical order and gave
   wrong results. This happened with a `dict` and with `nnx.Dict`.
@@ -182,7 +186,7 @@ happens. It computes what JAX computes at that moment.
 
 ### Type information and errors
 
-- **Warnings announce version 1.0.** If it will export a layer in training mode or random
+- **Warnings announce version 1.0.** If it will treat a layer in training mode or random
   numbers differently, a `FutureWarning` says how to keep the current behavior.
 - **Editors and type checkers know the public interface.** The package contains its type
   information. The return type of `to_onnx` follows from `return_mode`, and

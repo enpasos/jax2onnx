@@ -109,6 +109,18 @@ def name_interface(
     ir.convenience.rename_values(list(names), list(names.values()))
 
 
+def name_results(function: ir.Graph, names: Sequence[str]) -> None:
+    """Name the outputs in the body of a function, and give each a value of its own.
+
+    ONNX does not allow a function to return a value twice, and ONNX Runtime cannot load
+    one that returns an input. Optimizations can bring about both, so this is also a step
+    after them.
+    """
+    # A function has its own names, so its body is like a model here.
+    model = ir.Model(function, ir_version=10)
+    name_interface(model, input_names=None, output_names=names, outputs_given=False)
+
+
 def number_nodes(model: ir.Model) -> None:
     """Name every node after its scope and operator, for example ``encoder/Gemm_0``.
 

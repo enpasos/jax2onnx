@@ -24,9 +24,8 @@ def name_in_errors(wrapper: Callable[..., Any], function: Callable[..., Any]) ->
     such as ``jax.jit`` wraps. For another object, that function is its ``__call__``.
     """
     functions = (FunctionType, MethodType, BuiltinFunctionType, partial)
-    if not isinstance(function, functions) and not inspect.getattr_static(
-        function, "__wrapped__", None
-    ):
+    wraps = inspect.getattr_static(function, "__wrapped__", None) is not None
+    if not isinstance(function, functions) and not wraps:
         function = getattr(function, "__call__")
     setattr(wrapper, "__wrapped__", function)
 
@@ -74,6 +73,9 @@ class CallState(Protocol):
     ) -> tuple[ClosedJaxpr, list[str]]:
         """Keep only the new arrays that the function has to return, and name them."""
 
+    def after_call(self) -> AbstractContextManager[None]:
+        """Let Flax Linen modules hold the arrays that their ``setup`` computed."""
+
     def assign(self, arrays: Sequence[Any]) -> None:
         """Write the new contents; ``arrays`` are the additional results."""
 
@@ -83,6 +85,9 @@ class _NoState:
         self, closed: ClosedJaxpr, operands: Sequence[Any]
     ) -> tuple[ClosedJaxpr, list[str]]:
         return closed, []
+
+    def after_call(self) -> AbstractContextManager[None]:
+        return nullcontext()
 
     def assign(self, arrays: Sequence[Any]) -> None:
         pass
@@ -103,4 +108,13 @@ def trace_call_state(
         from jax2onnx.plugins.flax import _module_state
 
         return _module_state.trace_call_state(function, objects, *specs, flags=flags)
-    return jax.make_jaxpr(function)(*specs), _NoState()
+    return make_call_jaxpr(function, *specs), _NoState()
+
+
+def make_call_jaxpr(function: Callable[..., Any], *specs: Any) -> ClosedJaxpr:
+    """Trace a call that sets the precision of its operations itself.
+
+    A double precision operand keeps its type, also if the call turns it off.
+    """
+    with jax.enable_x64(True):
+        return jax.make_jaxpr(function)(*specs)

@@ -12,7 +12,7 @@ exported model would lose, and restores the modules.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -24,21 +24,31 @@ from flax.errors import TraceContextError
 import jax
 import numpy as np
 
-from jax2onnx._compat.flax import SavedModule, SavedVariable, current_trace_level
+from jax2onnx._compat.flax import (
+    SavedLinenModule,
+    SavedLinenScope,
+    SavedModule,
+    SavedVariable,
+    current_trace_level,
+    is_adopted,
+    running_modules,
+)
 from jax2onnx._compat.jax import (
     ClosedJaxpr,
     Primitive,
     Tracer,
     computed_constant,
     constant_atom,
+    current_trace,
     forwarded_atom,
+    in_trace,
     live_equations,
 )
 from jax2onnx.converter.faithfulness import UnfaithfulExportError
 from jax2onnx.converter.pytree_io import keep_order
 from jax2onnx.converter.source_names import SourceNames, active_source_names
 from jax2onnx.plugins._module_state import CallState as CallStateProtocol
-from jax2onnx.plugins._module_state import name_in_errors
+from jax2onnx.plugins._module_state import make_call_jaxpr, name_in_errors
 from jax2onnx.plugins.jax.random._prng_mode import (
     random_choices,
     threefry_enabled,
@@ -152,15 +162,40 @@ def _same_constant(first: Any, second: Any) -> bool:
     return bool(np.array_equal(np.asarray(first), np.asarray(second)))
 
 
+def _number_of_draws(counters: dict[Any, Any]) -> int:
+    """How often the scopes of Flax Linen have drawn random numbers."""
+    return sum(
+        _number_of_draws(value) if isinstance(value, dict) else value
+        for value in counters.values()
+    )
+
+
+def _contains(value: object, module: linen.Module) -> bool:
+    """Whether an attribute is ``module`` or a collection with it."""
+    if isinstance(value, Mapping):
+        value = tuple(value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_contains(part, module) for part in value)
+    return value is module
+
+
 class StateChanges:
     """Compare the modules of a callable before and after one trace of it."""
 
-    def __init__(self, surrounding: StateChanges | None = None) -> None:
+    def __init__(
+        self, surrounding: StateChanges | None = None, outside: object = None
+    ) -> None:
         self._surrounding = surrounding
+        self._outside = outside  # The trace that continues after this one.
         self._level = current_trace_level()
         self._variables: list[tuple[SavedVariable, SourceNames]] = []
         self._positions: dict[int, int] = {}
         self._modules: list[tuple[SavedModule, SourceNames]] = []
+        # The bound Flax Linen modules that existed before the trace, and their scopes.
+        self._linen: dict[int, SavedLinenModule] = {}
+        self._linen_scopes: dict[int, SavedLinenScope] = {}
+        self._linen_keys: set[int] = set()
+        self._linen_without_setup: list[SavedLinenModule] = []
         self._assignments: list[_Assignment] = []
         self._watched: set[int] = set()
         # The marked counters of random streams, and their values.
@@ -202,6 +237,82 @@ class StateChanges:
                 continue
             saved.set_level(self._level)
 
+    def watch_linen(self, names: SourceNames) -> None:
+        """Remember the Flax Linen modules that existed before the trace."""
+        for module in (*names.objects, *running_modules()):
+            if not isinstance(module, linen.Module) or module.scope is None:
+                continue
+            root = module.scope.root
+            if id(module) not in self._linen:
+                self._linen[id(module)] = SavedLinenModule(module)
+            if id(root) not in self._linen_scopes:
+                self._linen_scopes[id(root)] = SavedLinenScope(root)
+            self._linen_keys.update(id(key.rng) for key in module.scope.rngs.values())
+
+    @property
+    def watches_linen(self) -> bool:
+        return bool(self._linen)
+
+    def _saved_linen(self) -> Iterator[SavedLinenModule | SavedLinenScope]:
+        yield from self._linen.values()
+        yield from self._linen_scopes.values()
+
+    def _kept(self, module: linen.Module) -> linen.Module | None:
+        """The module that holds ``module`` and that can be used after the trace, too.
+
+        It existed before, or it is the copy of a module that the program passes to
+        several others.
+        """
+        is_known = id(module.scope.root) in self._linen_scopes
+        if id(module) in self._linen or (is_known and is_adopted(module)):
+            return module
+        parent = module.parent
+        if isinstance(parent, linen.Module) and any(
+            _contains(value, module) for value in vars(parent).values()
+        ):
+            return self._kept(parent)
+        return None
+
+    def set_up(self, module: linen.Module, setup: Callable[[], Any]) -> Any:
+        """Run ``setup`` of a Flax Linen module in the trace that the module is from.
+
+        Flax runs it once, when the module is used for the first time. The module keeps
+        the arrays for later calls, when this trace does not exist any more.
+        """
+        kept = self._kept(module)
+        if kept is None:
+            return setup()
+        if any(
+            id(key.rng) not in self._linen_keys for key in module.scope.rngs.values()
+        ):
+            # A call with nn.jit gives the module random keys that exist only here. A
+            # later call has to run ``setup`` again. If it drew numbers, they would be
+            # others, so the module keeps the arrays, and JAX rejects their use.
+            saved = SavedLinenModule(module, runs_setup=True)
+            draws = _number_of_draws(module.scope.root.rng_counters)
+            result = setup()
+            if draws == _number_of_draws(module.scope.root.rng_counters):
+                self._linen_without_setup.append(saved)
+            return result
+        if id(module) not in self._linen and (
+            id(kept) in self._linen or self._linen_scopes[id(kept.scope.root)].had(kept)
+        ):
+            self._linen[id(module)] = SavedLinenModule(module, runs_setup=True)
+        token = _CHANGES.set(self._surrounding)
+        try:
+            with in_trace(self._outside):
+                if self._surrounding is None:
+                    return setup()
+                return self._surrounding.set_up(module, setup)
+        finally:
+            _CHANGES.reset(token)
+
+    def linen_contents(self) -> list[tuple[SavedLinenModule | SavedLinenScope, Any]]:
+        """What the Flax Linen modules and their scopes hold after the call."""
+        for module in reversed(self._linen_without_setup):
+            module.restore()
+        return [(saved, saved.contents()) for saved in self._saved_linen()]
+
     def is_watched(self, value: object) -> bool:
         """Whether ``value`` is a module or variable that existed before the trace."""
         return id(value) in self._watched
@@ -215,6 +326,8 @@ class StateChanges:
             module.restore()
         for variable, _ in self._variables:
             variable.restore()
+        for saved in self._saved_linen():
+            saved.restore()
         self._counters.clear()  # They belong to the trace, which ends here.
 
     def assigned_arrays(self) -> list[Any]:
@@ -363,17 +476,30 @@ class _UnknownModuleError(UnfaithfulExportError):
     """The function changes a module that its trace does not watch."""
 
 
+def _set_up(method: Callable[..., Any], args: Any, kwargs: Any, context: Any) -> Any:
+    """Continue a call of a Flax Linen method, maybe in another trace."""
+    changes = _CHANGES.get()
+    call = functools.partial(method, *args, **kwargs)
+    if changes is None or context.method_name != "setup":
+        return call()
+    return changes.set_up(context.module, call)
+
+
 @contextmanager
 def watch_module_state(
-    *callables: SourceNames | None,
+    *callables: SourceNames | None, outside: object = None
 ) -> Iterator[StateChanges]:
-    """Take the modules of ``callables`` into the current trace."""
-    changes = StateChanges(_CHANGES.get())
+    """Take the modules of ``callables`` into the current trace.
+
+    ``outside`` is the trace that was running before.
+    """
+    changes = StateChanges(_CHANGES.get(), outside)
     token = _CHANGES.set(changes)
     try:
         for names in callables:
             if names is not None:
                 changes.watch(names)
+                changes.watch_linen(names)
         yield changes
     except (TraceContextError, ValueError) as error:
         if isinstance(error, TraceContextError) or "different trace level" in str(
@@ -407,15 +533,20 @@ def is_watched(value: object) -> bool:
 def trace_module_state(function: Callable[..., Any], *specs: Any) -> ClosedJaxpr:
     """Trace ``function``, which can change the state of modules."""
     recorded: list[StateChanges] = []
+    outside = current_trace()
+    names = active_source_names()
 
     def traced(*values: Any) -> tuple[Any, Sequence[Any]]:
-        with watch_module_state(active_source_names()) as changes:
+        with watch_module_state(names, outside=outside) as changes:
             recorded[:] = [changes]
             result = function(*values)
+            if names is not None and changes.watches_linen:
+                names.search_again()  # ``setup`` can have computed arrays.
             return result, changes.assigned_arrays()
 
     name_in_errors(traced, function)
-    closed = jax.make_jaxpr(traced)(*specs)
+    with linen.intercept_methods(_set_up):
+        closed = jax.make_jaxpr(traced)(*specs)
     return recorded[0].checked_results(closed)
 
 
@@ -459,10 +590,12 @@ class CallState(CallStateProtocol):
         self._changes = changes
         self._surrounding = surrounding
         self._contents: list[_NewContent] = []
+        self._arrays: list[Any] = []
         self._old: list[Any] = []  # the replaced content for each new array
         self._names: list[str] = []
         self._counter: list[int | None] = []
         self._values: list[Any] = []
+        self._linen: list[tuple[SavedLinenModule | SavedLinenScope, Any]] = []
 
     def collect(self, flags: Sequence[Any]) -> list[Any]:
         """Find the new contents after the call, and return their arrays.
@@ -471,32 +604,8 @@ class CallState(CallStateProtocol):
         program around the call would read the value that the flag has now, and the
         user of the model can choose the other one.
         """
-        arrays: list[Any] = []
-
-        def split(old: Any, new: Any, name: str, counter: int | None) -> Any | None:
-            kept = {id(leaf) for leaf in jax.tree.leaves(old, is_leaf=_is_object)}
-            leaves, treedef = jax.tree.flatten(new, is_leaf=_is_object)
-            places = []
-            for leaf in leaves:
-                if id(leaf) in kept or not isinstance(leaf, (jax.Array, np.ndarray)):
-                    if self._changes.is_watched(leaf) or not _is_object(leaf):
-                        places.append(leaf)
-                    elif isinstance(leaf, nnx.Variable):
-                        content = split(None, leaf.get_raw_value(), name, None)
-                        places.append(_NewVariable(leaf, content))
-                    else:
-                        return None
-                    continue
-                if any(leaf is flag for flag in flags):
-                    raise ValueError("A module stores a flag of the model")
-                places.append(_Place(len(arrays)))
-                arrays.append(leaf)
-                self._old.append(old if treedef.num_leaves == 1 else None)
-                self._names.append(name)
-                self._counter.append(counter)
-            return keep_order(new, jax.tree.unflatten(treedef, places))
-
         changes = self._changes
+        self._linen = changes.linen_contents()
         for index, (saved, names) in enumerate(changes._variables):
             variable = saved.variable
             new = variable.get_raw_value()
@@ -504,7 +613,8 @@ class CallState(CallStateProtocol):
             old = saved.value
             if new is old or (counter is not None and id(new) in changes._counters):
                 continue
-            value = split(old, new, names.path(variable) or "state", counter)
+            name = names.path(variable) or "state"
+            value = self._split(old, new, name, counter, flags)
             if value is None:
                 raise changes._explain_variable(variable, names)
             self._contents.append(_NewContent(saved, "", value))
@@ -515,13 +625,38 @@ class CallState(CallStateProtocol):
                 if new is before.get(name, _REMOVED):
                     continue
                 path = names.path(module.module)
-                value = split(
-                    before.get(name), new, f"{path}.{name}" if path else name, None
-                )
+                full_name = f"{path}.{name}" if path else name
+                value = self._split(before.get(name), new, full_name, None, flags)
                 if value is None:
                     raise changes._explain_attribute(module.module, name, names)
                 self._contents.append(_NewContent(module, name, value))
-        return arrays
+        return self._arrays
+
+    def _split(
+        self, old: Any, new: Any, name: str, counter: int | None, flags: Sequence[Any]
+    ) -> Any | None:
+        """Take the arrays out of a new content; None if it holds another object."""
+        kept = {id(leaf) for leaf in jax.tree.leaves(old, is_leaf=_is_object)}
+        leaves, treedef = jax.tree.flatten(new, is_leaf=_is_object)
+        places = []
+        for leaf in leaves:
+            if id(leaf) in kept or not isinstance(leaf, (jax.Array, np.ndarray)):
+                if self._changes.is_watched(leaf) or not _is_object(leaf):
+                    places.append(leaf)
+                elif isinstance(leaf, nnx.Variable):
+                    content = self._split(None, leaf.get_raw_value(), name, None, flags)
+                    places.append(_NewVariable(leaf, content))
+                else:
+                    return None
+                continue
+            if any(leaf is flag for flag in flags):
+                raise ValueError("A module stores a flag of the model")
+            places.append(_Place(len(self._arrays)))
+            self._arrays.append(leaf)
+            self._old.append(old if treedef.num_leaves == 1 else None)
+            self._names.append(name)
+            self._counter.append(counter)
+        return keep_order(new, jax.tree.unflatten(treedef, places))
 
     def select(
         self, closed: ClosedJaxpr, operands: Sequence[Any]
@@ -606,6 +741,21 @@ class CallState(CallStateProtocol):
             value = filled(content.value)
             if value is not target.value:
                 target.assign(self._marked(target.variable, value))
+        for saved, contents in self._linen:
+            saved.assign(contents)
+        # Flax uses the copy of a module again as long as it exists.
+        self._linen.clear()
+
+    @contextmanager
+    def after_call(self) -> Iterator[None]:
+        """Let Flax Linen modules hold the arrays that their ``setup`` computed."""
+        for saved, contents in self._linen:
+            saved.assign(contents)
+        try:
+            yield
+        finally:
+            for saved, _ in self._linen:
+                saved.restore()
 
     def _marked(self, variable: nnx.Variable[Any], value: Any) -> Any:
         """Let the surrounding trace notice the use of a counter's new value."""
@@ -640,46 +790,6 @@ def trace_call_state(
         return _trace_call(function, modules, *specs, flags=flags)
 
 
-def _copy_counters(counters: dict[Any, Any]) -> dict[Any, Any]:
-    """Copy the counters of a Flax Linen scope, which contain those of its children."""
-    return {
-        key: _copy_counters(value) if isinstance(value, dict) else value
-        for key, value in counters.items()
-    }
-
-
-def _reset_counters(counters: dict[Any, Any], saved: dict[Any, Any]) -> None:
-    """Put ``saved`` back. The scopes hold the dictionaries, so these stay the same."""
-    for key in counters.keys() - saved.keys():
-        del counters[key]
-    for key, value in saved.items():
-        if isinstance(value, dict):
-            _reset_counters(counters[key], value)
-        else:
-            counters[key] = value
-
-
-@contextmanager
-def _rewound_after_an_error(modules: Sequence[SourceNames | None]) -> Iterator[None]:
-    """Let Flax Linen draw the same random numbers if a call is traced once more."""
-    scopes = {
-        id(module.scope.root): module.scope.root
-        for names in modules
-        for module in (() if names is None else names.objects)
-        if isinstance(module, linen.Module) and module.scope is not None
-    }
-    saved = [
-        (scope.rng_counters, _copy_counters(scope.rng_counters))
-        for scope in scopes.values()
-    ]
-    try:
-        yield
-    except Exception:
-        for counters, before in saved:
-            _reset_counters(counters, before)
-        raise
-
-
 def _trace_call(
     function: Callable[..., Any],
     modules: Sequence[SourceNames | None],
@@ -687,15 +797,15 @@ def _trace_call(
     flags: int,
 ) -> tuple[ClosedJaxpr, CallState]:
     states: list[CallState] = []
+    outside = current_trace()
 
     def traced(*values: Any) -> tuple[Any, Sequence[Any]]:
         surrounding = _CHANGES.get()
-        with watch_module_state(*modules) as changes:
+        with watch_module_state(*modules, outside=outside) as changes:
             state = CallState(changes, surrounding)
             result = function(*values)
             states[:] = [state]
             return result, state.collect(values[len(values) - flags :])
 
     name_in_errors(traced, function)
-    with _rewound_after_an_error(modules):
-        return jax.make_jaxpr(traced)(*specs), states[0]
+    return make_call_jaxpr(traced, *specs), states[0]

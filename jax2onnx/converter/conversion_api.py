@@ -57,6 +57,7 @@ from .interface_names import (
     default_output_names,
     given_output_names,
     name_interface,
+    name_results,
 )
 from .name_scopes import module_call_scopes, program_scopes
 from .pytree_io import keep_order
@@ -319,6 +320,10 @@ def _build_and_finalize_ir_model(
     )
 
     _attach_ir_functions(ir_model, ctx)
+    result_names = {
+        function: [str(value.name) for value in function.outputs]
+        for function in ir_model.functions.values()
+    }
 
     optimize_graph(ir_model)
 
@@ -329,6 +334,8 @@ def _build_and_finalize_ir_model(
     compare_int64_exactly(ir_model)
     avoid_unsupported_fusions(ir_model)
     separate_outputs(ir_model)
+    for function, names in result_names.items():
+        name_results(function.graph, names)
     seed_nested_random_operators(ir_model)
 
     _finalize_model_value_shapes(ir_model)

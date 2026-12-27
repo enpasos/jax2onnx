@@ -243,6 +243,27 @@ def test_key_in_a_checkpoint_matches_jax_in_threefry_mode(
     np.testing.assert_allclose(got, fn(jnp.asarray(_X), _KEY), rtol=1e-5)
 
 
+@pytest.mark.parametrize("x", [_X, -_X], ids=["noise", "cos"])
+def test_gradient_of_a_branch_that_creates_a_key_matches_jax(x: np.ndarray) -> None:
+    @jax.checkpoint
+    def noise(x: Any, key: Any) -> Any:
+        return jnp.sin(x) * jax.random.uniform(key, x.shape)
+
+    def loss(x: Any) -> Any:
+        def branch(x: Any) -> Any:
+            return noise(x, jax.random.split(jax.random.key(0))[1])
+
+        # The gradient needs the key, so the other branch returns a placeholder.
+        return jax.lax.cond(x[0] > 0, branch, jnp.cos, x).sum()
+
+    try:
+        want = jax.grad(loss)(jnp.asarray(x))
+    except ValueError as error:  # JAX 0.8.1
+        pytest.skip(f"JAX cannot compute this gradient: {error}")
+    _, (got,) = _run(jax.grad(loss), [x], "threefry")
+    np.testing.assert_allclose(got, want, rtol=1e-5)
+
+
 def test_onnx_function_with_typed_key_matches_jax_in_threefry_mode() -> None:
     def fn(k: Any) -> Any:
         return _bits_from_split(_W(k))

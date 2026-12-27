@@ -141,9 +141,9 @@ By default, the same key gives the same random bits as in JAX.
 
 ## A flag that selects the mode at run time
 
-A flag in `input_params` becomes an input of the model if a dropout layer or an attention
-layer with dropout receives it as an argument of the same name, that is `deterministic` in
-Flax and `inference` in Equinox:
+A flag in `input_params` becomes an input of the model if a dropout layer, an attention
+layer with dropout or an [ONNX function](onnx_functions.md) receives it as an argument of
+the same name. For a layer, this is `deterministic` in Flax and `inference` in Equinox:
 
 ```python
 dropout = nnx.Dropout(0.1, rngs=nnx.Rngs(0))
@@ -160,6 +160,10 @@ print([value.name for value in switchable.graph.input])  # ['in_0', 'determinist
 If the flag is false, the model uses the `Dropout` operator of ONNX. It draws its own mask
 with the same rate and does not follow the key of JAX. A flag that Python code needs, as in
 `if deterministic:`, keeps the value that it has during the export.
+
+jax2onnx recognizes the flag by its name and its value. A layer that always receives this
+value under the same name follows the flag, too. To prevent this, export with the other
+value.
 
 ## Compare with JAX
 

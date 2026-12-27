@@ -164,6 +164,13 @@ def current_trace() -> object:
     return jax_core_src.trace_ctx.trace
 
 
+def in_trace(trace: object) -> ContextManager[None]:
+    """Let ``trace`` record the operations, although another one is running."""
+    # JAX before 0.10 has the function only in ``jax.core``.
+    provider = jax_core_ext if hasattr(jax_core_ext, "set_current_trace") else jax_core
+    return cast("ContextManager[None]", getattr(provider, "set_current_trace")(trace))
+
+
 def _resolve_new_jaxpr_eqn() -> Callable[..., Any]:
     # JAX 0.11 removed ``jax.core.new_jaxpr_eqn``; ``jax.extend.core`` carries it.
     fn = getattr(jax_core_ext, "new_jaxpr_eqn", None)

@@ -124,7 +124,7 @@ nav:
       - Maintainer Notes:
           - Coverage Generation: developer_guide/maintainer/coverage_generation.md
           - Normalization Accuracy: developer_guide/maintainer/normalization_accuracy.md
-          - Validation Results: developer_guide/maintainer/validation_results.md
+          - Updating Validation Results: developer_guide/maintainer/validation_results.md
           - SotA Example Maintenance: developer_guide/maintainer/sota_example_maintenance.md
           - Artifact Publishing: developer_guide/maintainer/artifact_publishing.md
   - About:

@@ -1,4 +1,4 @@
-# Validation Results of a Release
+# Updating Validation Results
 
 The CI job `installed package` builds the wheel, installs it without development
 dependencies and runs `python -m jax2onnx.validation` outside of the checkout, on the CPU

@@ -9,6 +9,7 @@ from collections.abc import Callable
 from contextvars import ContextVar
 import functools
 import gc
+import sys
 from typing import Any, NamedTuple
 import weakref
 
@@ -22,6 +23,7 @@ import onnxruntime as ort
 import pytest
 
 from jax2onnx import UnfaithfulExportError, onnx_function, to_onnx
+from jax2onnx.plugins import plugin_system
 from jax2onnx.plugins.flax import _module_state
 from jax2onnx.plugins.plugin_system import PLUGIN_REGISTRY
 
@@ -247,6 +249,19 @@ def test_a_class_can_be_forgotten() -> None:
     assert _names(_check(lambda x: _block(x))) == ["_block"]
 
 
+def test_a_function_can_be_forgotten_at_the_end_of_a_program(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    function = onnx_function(lambda x: x * 3)
+    errors: list[Any] = []
+    monkeypatch.setattr(sys, "unraisablehook", errors.append)
+    # Python clears the globals of modules while some functions still exist.
+    monkeypatch.setattr(plugin_system, "_DECORATED_TARGETS", None)
+    del function
+    gc.collect()
+    assert not errors
+
+
 class _Triple:
     def __call__(self, x: jax.Array) -> jax.Array:
         return x * 3
@@ -390,6 +405,14 @@ def test_rules_for_derivatives_and_batches_do_not_separate_calls() -> None:
     assert len(_check(lambda x: ruled(x) + ruled(x + 1)).functions) == 1
 
 
+def _same_after_optimizations(x: jax.Array) -> dict[str, jax.Array]:
+    values = {"sine": jnp.sin(x), "same": jnp.sin(x), "input": x, "cosine": jnp.cos(x)}
+    return {
+        name: value if name == "sine" else value.reshape(1, 2)[0]
+        for name, value in values.items()
+    }
+
+
 @pytest.mark.parametrize(
     "result, names",
     [
@@ -397,9 +420,10 @@ def test_rules_for_derivatives_and_batches_do_not_separate_calls() -> None:
         (lambda x: {"b": x + 1, "a": (x, x * 2)}, ["b", "a.0", "a.1"]),
         (lambda x: _Pair(x + 1, x * 2), ["first", "second"]),
         (lambda x: (x, x, jnp.ones(2)), ["out_0", "out_1", "out_2"]),
+        (_same_after_optimizations, ["sine", "same", "input", "cosine"]),
         (lambda x: [x + 1, None, 3, "text"], ["out_0"]),
     ],
-    ids=["tuple", "dictionary", "named", "unchanged", "mixed"],
+    ids=["tuple", "dictionary", "named", "unchanged", "optimized", "mixed"],
 )
 def test_results_keep_their_structure(
     result: Callable[[jax.Array], Any], names: list[str]
@@ -478,6 +502,36 @@ class _Layer(nnx.Module):
 )
 def test_derivatives(program: Callable[[jax.Array], Any]) -> None:
     _check(program)
+
+
+@jax.custom_jvp
+def _halved_gradient(x: jax.Array) -> jax.Array:
+    return jnp.sin(x)
+
+
+@_halved_gradient.defjvp
+def _halved_gradient_jvp(primals: Any, tangents: Any) -> tuple[jax.Array, jax.Array]:
+    ((x,), (tangent,)) = primals, tangents
+    return _halved_gradient(x), tangent * jnp.cos(x) * (jnp.ones(x.shape) / 2)
+
+
+@jax.custom_vjp
+def _clipped_gradient(x: jax.Array) -> jax.Array:
+    return x
+
+
+_clipped_gradient.defvjp(
+    lambda x: (x, jnp.zeros(())),
+    lambda offset, gradient: (jnp.clip(gradient, -0.1, 0.1) + offset,),
+)
+
+
+@pytest.mark.parametrize("operation", [_halved_gradient, _clipped_gradient])
+def test_own_derivative_rules_keep_the_precision_of_the_program(operation: Any) -> None:
+    function = onnx_function(lambda x: operation(x) ** 2)
+    model = _check(jax.grad(lambda x: function(x).sum()))
+    types = {value.type.tensor_type.elem_type for value in model.graph.value_info}
+    assert onnx.TensorProto.DOUBLE not in types
 
 
 def test_a_batch_keeps_the_function() -> None:
