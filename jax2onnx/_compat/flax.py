@@ -10,8 +10,8 @@ restores Flax Linen modules, because an ONNX function can be traced several time
 
 from __future__ import annotations
 
-from collections.abc import Mapping, MutableMapping
-from typing import Any, TypeAlias
+from collections.abc import Callable, Mapping, MutableMapping
+from typing import Any, Final, TypeAlias
 import weakref
 
 from flax import linen, nnx
@@ -65,6 +65,10 @@ class SavedVariable:
 class SavedModule:
     """A module, or another NNX pytree, with the attributes that it has now."""
 
+    # Tells for each attribute whether it is a part of the state. Flax replaces it when
+    # a module gets or loses an attribute.
+    KINDS: Final[str] = "_pytree__nodes"
+
     def __init__(self, module: nnx.Pytree) -> None:
         self.module = module
         self._attributes = dict(vars(module))
@@ -88,6 +92,11 @@ class SavedModule:
     @property
     def current_attributes(self) -> dict[str, Any]:
         return self._public(vars(self.module))
+
+    @property
+    def new_kinds(self) -> Any | None:
+        kinds = vars(self.module).get(self.KINDS)
+        return None if kinds is self._attributes.get(self.KINDS) else kinds
 
     def set_level(self, level: TraceState) -> None:
         self._state._trace_state = level
@@ -185,6 +194,32 @@ def _adopted_modules(root: Scope) -> MutableMapping[Any, linen.Module]:
 def is_adopted(module: linen.Module) -> bool:
     """Whether Flax has made this copy of a module that a program passes to others."""
     return any(copy is module for copy in _adopted_modules(module.scope.root).values())
+
+
+def are_calls_observed() -> bool:
+    """Whether the program wants to know, or to replace, what Flax Linen methods return.
+
+    That is what ``capture_intermediates=True`` and ``nn.intercept_methods`` are for.
+    jax2onnx has interceptors of its own, which do not change a result.
+    """
+    recorders = linen.module._context.capture_stack
+    return bool(recorders and recorders[-1]) or any(
+        not str(getattr(interceptor, "__module__", None)).startswith("jax2onnx.")
+        for interceptor in linen.module._global_interceptor_stack
+    )
+
+
+def call_method(
+    module: linen.Module, method: Callable[..., Any], *args: Any, **kwargs: Any
+) -> Any:
+    """Call ``method`` as Flax calls the methods of a module, which it wraps for that."""
+    return module._call_wrapped_method(method, args, kwargs)
+
+
+def has_layers(module: linen.Module) -> bool:
+    """Whether a module that a plugin replaces calls other modules in Flax."""
+    kinds = (linen.MultiHeadDotProductAttention, linen.SpectralNorm, linen.WeightNorm)
+    return isinstance(module, kinds)
 
 
 def running_modules() -> list[linen.Module]:

@@ -460,6 +460,40 @@ def test_dictionaries_keep_the_order_of_their_entries() -> None:
     _check(lambda x: weighted(OrderedDict(z=x, a=x + 1))["a"])
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda cache: cache.update(x=cache["x"] * 2),
+        lambda cache: cache["layers"].append(cache["x"]),
+        lambda cache: cache["layers"][0][1].pop("key"),
+    ],
+)
+def test_an_argument_that_changes_in_place_is_refused(
+    change: Callable[[dict[str, Any]], Any],
+) -> None:
+    @onnx_function
+    def function(x: jax.Array, cache: dict[str, Any]) -> jax.Array:
+        change(cache)
+        return x + 1
+
+    def program(x: jax.Array) -> Any:
+        cache = {"x": x, "layers": [(1, {"key": x})]}
+        return function(x, cache), cache
+
+    with pytest.raises(UnfaithfulExportError, match="its argument 'cache' in place"):
+        to_onnx(program, [_X.shape])
+
+
+def test_a_function_can_change_a_copy_of_its_argument() -> None:
+    @onnx_function
+    def function(cache: dict[str, Any]) -> dict[str, Any]:
+        cache = dict(cache)
+        cache["x"] = cache["x"] * 2
+        return cache
+
+    _check(lambda x: function(function({"x": x, "pair": (x + 1, [x, None])})))
+
+
 def test_a_function_without_an_array_result_adds_no_node() -> None:
     @onnx_function
     def report(x: jax.Array) -> None:

@@ -16,6 +16,7 @@ import onnxruntime as ort  # type: ignore[import-untyped]
 import pytest
 
 from jax2onnx import StateInput, UnfaithfulExportError, onnx_function, to_onnx
+from tests.extra_tests.helpers.runtime import assert_matches_jax
 
 
 class _Jit(nnx.Module):
@@ -34,6 +35,11 @@ class _Remat(nnx.Module):
     @nnx.remat
     def __call__(self, x: jax.Array) -> jax.Array:
         return jnp.tanh(self.linear(x))
+
+
+@onnx_function
+class _FunctionRemat(_Remat):
+    pass
 
 
 class _Scan(nnx.Module):
@@ -125,6 +131,7 @@ def _run(model: Any, x: np.ndarray) -> np.ndarray:
 _MODELS: list[type[nnx.Module]] = [
     _Jit,
     _Remat,
+    _FunctionRemat,
     _Scan,
     _Vmap,
     _Cond,
@@ -155,15 +162,6 @@ def test_modules_may_use_nnx_transforms(kind: Callable[..., Any], use: str) -> N
     np.testing.assert_allclose(_run(exported, x), np.asarray(fn(x)), atol=1e-6)
 
 
-@pytest.mark.parametrize("kind", [_Jit, _Functions, onnx_function(_Remat)])
-def test_an_export_leaks_no_traced_values(kind: Callable[..., Any]) -> None:
-    dropout = nnx.Dropout(0.5, rngs=nnx.Rngs(1))
-    model = nnx.Sequential(dropout, kind(rngs=nnx.Rngs(0)))
-    model.eval()
-    with jax.checking_leaks():
-        to_onnx(model, [(2, 3)])
-
-
 class _TrainingNorm(nnx.Module):
     def __init__(self, rngs: nnx.Rngs) -> None:
         # Another axis than the last one uses the implementation of Flax.
@@ -191,6 +189,136 @@ class _Attribute(nnx.Module):
     def __call__(self, x: jax.Array) -> jax.Array:
         self.calls += 1
         return x * self.calls
+
+
+@onnx_function
+class _FunctionCache(_Cache):
+    pass
+
+
+@onnx_function
+class _FunctionSow(nnx.Module):
+    """Creates a variable, and stores it in two attributes."""
+
+    def __init__(self, rngs: nnx.Rngs) -> None:
+        pass
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        self.sow(nnx.Intermediate, "hidden", x * 2)
+        self.latest = self.hidden
+        return x + 1
+
+
+class _Containers(nnx.Module):
+    """Changes dictionaries and lists that its attributes and variables hold."""
+
+    def __init__(self, rngs: nnx.Rngs) -> None:
+        table = {"sum": jnp.zeros(3), "count": 0}
+        self.table, self.same_table = nnx.data(table), nnx.data(table)
+        self.steps = nnx.data(([jnp.ones(3)], 1))
+        self.cache = nnx.Cache({"last": jnp.zeros(3)})
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        self.table["sum"] = self.table["sum"] * 0.5 + x.sum(axis=0)
+        self.steps[0].append(self.same_table["sum"] * 2)
+        self.cache["last"] = self.cache["last"] + x[0]
+        self.cache["first"] = x[-1]
+        return x + self.steps[0][-1] * self.cache["last"] + self.cache["first"]
+
+
+@onnx_function
+class _FunctionContainers(_Containers):
+    pass
+
+
+@onnx_function
+def _values(model: nnx.Module, x: jax.Array) -> Any:
+    return model(x), nnx.to_pure_dict(nnx.state(model))
+
+
+def _sown(model: _FunctionSow, x: jax.Array) -> Any:
+    model(x)
+    state = nnx.state(model)
+    return state, model.latest, model.hidden, nnx.pop(model, nnx.Intermediate)
+
+
+@pytest.mark.parametrize(
+    ("kind", "program"),
+    [
+        (_Jit, None),
+        (_Functions, None),
+        (_FunctionRemat, None),
+        (_FunctionCache, lambda model, x: (model(x), model.total.value)),
+        (_FunctionContainers, lambda model, x: (model(x), nnx.state(model))),
+        (_FunctionSow, _sown),
+    ],
+)
+def test_an_export_leaks_no_traced_values(
+    kind: Callable[..., Any], program: Callable[..., Any] | None
+) -> None:
+    model = kind(nnx.Rngs(0))
+    layers = nnx.Sequential(nnx.Dropout(0.5, rngs=nnx.Rngs(1)), model)
+    layers.eval()
+    with jax.checking_leaks():
+        to_onnx(layers if program is None else lambda x: program(model, x), [(2, 3)])
+
+
+@pytest.mark.parametrize(
+    ("kinds", "program"),
+    [
+        ((_Cache, _FunctionCache), lambda model, x: (nnx.state(model), model(x))),
+        ((_Cache, _FunctionCache), lambda model, x: (-model(x), model)),
+        ((_Cache, _FunctionCache), lambda model, x: [model(x), nnx.split(model)[1]]),
+        ((_Cache, _FunctionCache), lambda model, x: model(x) is not x and model.total),
+        (
+            (_Containers, _FunctionContainers),
+            lambda model, x: (model(model(x)), nnx.state(model)),
+        ),
+        ((_Containers, _FunctionContainers), lambda model, x: (model(x), model)),
+        ((_Cache, _FunctionCache, _Containers, _FunctionContainers), _values),
+        ((_FunctionSow,), _sown),
+    ],
+)
+def test_a_result_can_be_a_part_of_the_changed_model(
+    kinds: tuple[Callable[..., Any], ...], program: Callable[..., Any]
+) -> None:
+    x = np.random.default_rng(0).normal(size=(4, 3)).astype(np.float32)
+    for kind in kinds:
+        model = kind(nnx.Rngs(0))
+        before = _state(model)
+        exported = to_onnx(lambda x: program(model, x), [(4, 3)])
+        after = _state(model)
+        assert after[1] == before[1]
+        assert all(new is old for new, old in zip(after[0], before[0], strict=True))
+
+        session = ort.InferenceSession(exported.SerializeToString())
+        actual = session.run(None, {session.get_inputs()[0].name: x})
+        expected = jax.tree.leaves(program(model, jnp.asarray(x)))
+        for value, wanted in zip(actual, expected, strict=True):
+            np.testing.assert_allclose(value, wanted, rtol=1e-6)
+
+
+@onnx_function
+class _FunctionLayers(nnx.Module):
+    def __init__(self, rngs: nnx.Rngs) -> None:
+        self.attention = nnx.MultiHeadAttention(2, 4, decode=False, rngs=rngs)
+        self.dense = nnx.Linear(4, 3, rngs=rngs)
+
+    def hidden(self, x: jax.Array) -> jax.Array:
+        return x + self.attention(x)
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        self.sow(nnx.Intermediate, "input", x)
+        return self.dense(self.hidden(x))
+
+
+@pytest.mark.skipif(not hasattr(nnx, "capture"), reason="Flax 0.12.1 has no capture")
+@pytest.mark.parametrize("options", [{}, {"method_outputs": nnx.Intermediate}])
+def test_results_inside_of_a_function_can_be_captured(options: dict[str, Any]) -> None:
+    model = _FunctionLayers(nnx.Rngs(0))
+    program = nnx.capture(model, nnx.Intermediate, **options)
+    x = np.random.default_rng(0).normal(size=(2, 5, 4)).astype(np.float32)
+    assert_matches_jax(program, x, rtol=1e-4, atol=1e-5)
 
 
 @onnx_function
@@ -261,6 +389,66 @@ def test_random_operators_of_onnx_need_no_state(kind: Callable[..., Any]) -> Non
     session = ort.InferenceSession(exported.SerializeToString())
     feed = {"in_0": np.zeros((4, 3), np.float32)}
     assert not np.array_equal(session.run(None, feed), session.run(None, feed))
+
+
+@onnx_function
+class _FunctionNoises(nnx.Module):
+    def __init__(self, rngs: nnx.Rngs) -> None:
+        self.noise = _FunctionNoise(rngs)
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return self.noise(self.noise(x))
+
+
+@pytest.mark.parametrize("kind", [_Noise, _FunctionNoise, _FunctionNoises])
+def test_every_draw_from_a_stream_gives_new_numbers(kind: Callable[..., Any]) -> None:
+    model = kind(nnx.Rngs(0))
+
+    def program(x: jax.Array) -> Any:
+        copy = nnx.clone(model)
+        return copy(copy(x)), nnx.state(copy, nnx.RngCount)
+
+    x = np.zeros((4, 3), np.float32)
+    exported = to_onnx(program, [(4, 3)], prng_mode="threefry")
+    actual = ort.InferenceSession(exported.SerializeToString()).run(None, {"in_0": x})
+    expected = jax.tree.leaves(program(jnp.asarray(x)))
+    for value, wanted in zip(actual, expected, strict=True):
+        np.testing.assert_allclose(value, wanted, atol=1e-6)
+    with pytest.raises(UnfaithfulExportError, match="random numbers"):
+        to_onnx(lambda x: model(model(x)), [(4, 3)], prng_mode="threefry")
+
+
+@onnx_function
+class _FunctionDropout(nnx.Module):
+    """Has a random stream that inference does not use, and returns its counter."""
+
+    def __init__(self, rngs: nnx.Rngs) -> None:
+        self.dropout = nnx.Dropout(0.5, deterministic=True, rngs=rngs)
+
+    def __call__(self, x: jax.Array) -> tuple[jax.Array, jax.Array]:
+        count = self.dropout.rngs.count[...]
+        return nnx.remat(lambda dropout, x: dropout(x) + 1)(self.dropout, x), count
+
+
+def test_an_unused_random_stream_does_not_change() -> None:
+    model = _FunctionDropout(nnx.Rngs(0))
+
+    def program(x: jax.Array) -> tuple[jax.Array, jax.Array]:
+        x, _ = nnx.remat(lambda model, x: model(x))(model, x)
+        return model(x)
+
+    x = np.zeros((4, 3), np.float32)
+    session = ort.InferenceSession(to_onnx(program, [(4, 3)]).SerializeToString())
+    result, count = session.run(None, {"in_0": x})
+    np.testing.assert_array_equal(result, x + 2)
+    assert count == 0
+
+
+def test_a_function_can_return_the_counter_of_a_random_stream() -> None:
+    model = _FunctionDropout(nnx.Rngs(0))
+    exported = to_onnx(lambda x: model(x)[1], [(4, 3)])
+    session = ort.InferenceSession(exported.SerializeToString())
+    assert session.run(None, {"in_0": np.zeros((4, 3), np.float32)})[0] == 0
 
 
 def test_declared_state_does_not_hide_a_lost_update() -> None:

@@ -36,6 +36,13 @@ class Change(Enum):
         "model would lose its new random state. Pass deterministic=True to keep the "
         "current behavior."
     )
+    CONTAINER = (
+        "A dictionary or list in a Flax NNX module changes while the model runs: the "
+        "exported model loses the new content. From version 1.0, the export stops with "
+        "an error. Return the new content as a result of the exported function, or use a "
+        "copy of the module inside the function to keep the current behavior: "
+        f"nnx.clone(module). See {_DOCS}/faithful_inference/#state-that-changes"
+    )
     RANDOM_NUMBERS = (
         "Random numbers: the exported model draws its own numbers and ignores the key. "
         "From version 1.0, it draws the numbers of JAX by default, and the export stops "

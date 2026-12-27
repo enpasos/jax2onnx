@@ -191,6 +191,25 @@ def test_derivative_of_an_update_outside_the_array(method: str, mode: str) -> No
     assert_matches_jax(gradients, _X[0], new)
 
 
+@pytest.mark.parametrize("method", ["set", "add", "multiply", "max"])
+def test_derivative_of_an_update_without_an_index(method: str) -> None:
+    """Flax writes the new value of a variable as ``array.at[...].set(value)``."""
+
+    def update(x: jax.Array) -> jax.Array:
+        return getattr(jnp.sin(x).at[...], method)(x)
+
+    def gradient(x: jax.Array) -> jax.Array:
+        return jax.grad(lambda x: (update(x) ** 2).sum())(x)
+
+    def layers(x: jax.Array) -> jax.Array:
+        return lax.scan(lambda x, _: (update(x) - gradient(x), None), x, length=2)[0]
+
+    x = _X[0] / 10
+    assert_matches_jax(gradient, x)
+    assert_matches_jax(layers, x)
+    assert_matches_jax(jax.vmap(layers), x, specs=[("B", 4)])
+
+
 @pytest.mark.parametrize("known", [True, False])
 @pytest.mark.parametrize(
     "read",

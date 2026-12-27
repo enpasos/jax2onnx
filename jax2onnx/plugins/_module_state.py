@@ -77,7 +77,7 @@ class CallState(Protocol):
         """Let Flax Linen modules hold the arrays that their ``setup`` computed."""
 
     def assign(self, arrays: Sequence[Any]) -> None:
-        """Write the new contents; ``arrays`` are the additional results."""
+        """Write the new contents; ``arrays`` are all results of the function."""
 
 
 class _NoState:

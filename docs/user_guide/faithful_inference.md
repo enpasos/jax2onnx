@@ -61,6 +61,9 @@ To proceed:
 A script can read `error.operation`, `error.difference` and `error.choices`. The error is
 a `NotImplementedError`.
 
+If only the content of a dictionary or list in a module changes, the export gives a
+`FutureWarning`. From version 1.0, this is an error, too.
+
 A value that must survive until the next call becomes an output of one call and an input
 of the next one.
 

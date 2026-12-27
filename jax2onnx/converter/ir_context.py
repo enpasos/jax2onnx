@@ -279,6 +279,10 @@ class IRContext:
         """The array that ``var`` holds, if it depends on no input of the model."""
         if isinstance(var, _LITERAL_TYPES):
             return cast(NDArray[np.generic], np.asarray(var.val, dtype=var.aval.dtype))
+        shape = var.aval.shape
+        if all(isinstance(size, int) for size in shape) and 0 in shape:
+            # An array without entries is the same for all inputs.
+            return cast(NDArray[np.generic], np.zeros(shape, var.aval.dtype))
         value = self.lookup_value_for_var(var)
         return None if value is None else self._constants.get(value)
 
