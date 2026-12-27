@@ -62,8 +62,8 @@ serialization; that remains in `jax2onnx/user_interface.py`.
    NHWC-to-NCHW `Transpose` and appends that value as the graph output.
 8. It builds an `onnx_ir.Model`, attaches collected `onnx_ir.Function` objects,
    and ensures function domains appear in model opset imports.
-9. It runs `optimize_graph`, consumes function-hit bookkeeping, and normalizes
-   symbolic shape labels to `ir.SymbolicDim`. A failure stops the export.
+9. It runs `optimize_graph` and normalizes symbolic shape labels to
+   `ir.SymbolicDim`. A failure stops the export.
 10. The public API then calls `postprocess_ir_model`, materializes dynamic
     `input_params` as graph inputs when needed, applies final custom I/O names,
     and either returns IR, returns protobuf, or writes a file.
