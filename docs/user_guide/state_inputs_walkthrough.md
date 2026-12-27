@@ -107,7 +107,8 @@ print([value.name for value in proto.graph.input])
 ```
 
 The file contains the same operators and weights as the ordinary export, and it
-returns the same outputs. Only the weights now have names and labels.
+returns the same outputs. Only the weights are now inputs with the declared names
+and labels.
 
 ### 4. Save and reload the file
 
@@ -198,11 +199,16 @@ for tensor in saved.graph.initializer:
 
 ## Why the names must be declared before the export
 
-An ordinary export gives its weights generated names and does not record where
-they came from. The values cannot tell either: here, two different weights start
-with the same values. Some weights are also stored in another form, for example
-expanded to a larger shape. Declaring the arrays before the export avoids any
-guessing.
+An ordinary export names the weights after the model. This does not replace a
+declaration:
+
+- If several fields share an array, it has the name of only one of them.
+- Some weights are stored in another form, for example expanded to a larger
+  shape.
+- The names can change with a new version of jax2onnx.
+
+The values cannot tell either where a weight came from: here, two different
+weights start with the same values.
 
 ## Adapt the example
 

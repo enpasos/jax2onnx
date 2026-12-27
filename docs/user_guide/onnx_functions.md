@@ -79,21 +79,32 @@ domains, so that different definitions of one name can coexist:
 | `False` | `custom.MLPBlock.1` | `custom.MLPBlock.2` |
 | `True` | `custom.MLPBlock.unique` | `custom.MLPBlock.unique.2` |
 
+## Arguments and results
+
+Arguments and results can be any pytree. Arrays become inputs and outputs of the
+function, [named](readable_models.md) after the parameters, dictionary keys and
+fields. Other arguments, such as Python numbers and strings, become part of the
+definition.
+
 ## When calls share a definition
 
-Two calls share one definition if they have the same
+Two calls share one definition if they
 
-- function or module instance (with `unique=True`, an instance with equal weights
-  is enough),
-- input shapes and dtypes,
-- Python arguments, such as a mode or a flag,
-- JAX precision settings.
+- use the same function or module instance (with `unique=True`, an instance with
+  equal weights is enough),
+- compute the same. This includes the weights at the time of the call, the shapes
+  and dtypes, Python arguments such as a flag, and the precision settings of JAX.
 
 Otherwise, each call gets its own definition.
 
+## JAX transformations
+
+- **`jax.vmap`** keeps the function. Its definition computes the whole batch.
+- **`jax.grad`**, `jax.vjp` and `jax.jvp` export the operations of the derivative
+  without a function node.
+
 ## Limits
 
-- **`jax.vmap`** over a decorated function exports the operations without a
-  function node.
-- **`jax.grad`** through a decorated function raises an error.
 - **Decorating twice** with a different `type` or `namespace` raises an error.
+- **Methods:** write `@onnx_function` below `@staticmethod`, `@classmethod` and
+  `@property`.
