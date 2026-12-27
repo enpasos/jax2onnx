@@ -30,6 +30,13 @@ from typing import (
 import jax
 import onnx_ir as ir
 
+from jax2onnx.plugins._class_calls import (
+    bound_method,
+    inherited_call,
+    mark_replacement,
+    own_call,
+    stored_call,
+)
 from jax2onnx.plugins._compile_time import (
     PLUGIN_JIT_CONTEXT,
     is_outside_export,
@@ -66,10 +73,7 @@ from jax2onnx._compat.jax import (
     ensure_batching_not_mapped_attr,
 )
 from jax2onnx.converter.function_scope import FunctionScope, FunctionKey
-from jax2onnx.converter.name_scopes import (
-    bound_method,
-    module_call_scope,
-)
+from jax2onnx.converter.name_scopes import module_call_scope
 from jax2onnx.converter.lowering_dispatch import (
     lower_jaxpr_with_plugins,
 )
@@ -113,10 +117,6 @@ ONNX_FUNCTION_PRIMITIVE_PREFIX: Final[str] = "onnx_fn::"
 
 # Attribute of the function that takes the place of a decorated one: its plugin.
 _WRAPPER_PLUGIN: Final[str] = "__j2o_onnx_function_plugin__"
-
-# Attribute of the function that replaces the ``__call__`` of a decorated class: the
-# function itself and what it replaces.
-_REPLACED_CALL: Final[str] = "__j2o_replaced_call__"
 
 # Qualified target name -> FunctionPlugin (for reference)
 ONNX_FUNCTION_PLUGIN_REGISTRY: Dict[str, "FunctionPlugin"] = {}
@@ -545,7 +545,7 @@ class FunctionPlugin(PrimitivePlugin):
             return {}
         if inspect.isclass(target):
             return {
-                "patch_targets": [target],
+                "patch_targets": [] if stored_call(target) is None else [target],
                 "patch_function": self._wrap_method,
                 "target_attribute": "__call__",
             }
@@ -562,34 +562,28 @@ class FunctionPlugin(PrimitivePlugin):
 
     def _wrap_method(self, original: Callable[..., Any]) -> Callable[..., Any]:
         # ``original`` no longer tells whether the class stores a static method.
-        stored = inspect.getattr_static(self.target, "__call__")
-        # A call inherited from another decorated class is not a second call. Functions
-        # that wrap the replacement receive a copy of its attributes.
-        marks = getattr(stored, "__dict__", {})
-        replacement, replaced = marks.get(_REPLACED_CALL, (None, None))
-        if replacement is stored:
-            stored = replaced
+        target, own = self.target, own_call(self.target)
 
         @functools.wraps(original)
         def wrapper(instance: Any, /, *args: Any, **kwargs: Any) -> Any:
+            stored = inherited_call(target, instance) if own is None else own
             method = bound_method(stored, instance)
             if is_outside_export((args, kwargs)):
                 return method(*args, **kwargs)
             with module_call_scope(instance):
                 return self._call(method, instance, args, kwargs)
 
-        setattr(wrapper, _REPLACED_CALL, (wrapper, stored))
+        mark_replacement(wrapper, own)
         return wrapper
 
     def wrap_class(self) -> None:
         """Let the calls of the class become ONNX functions in exports.
 
         ``nn.remat(Block)`` and ``block.__call__`` take the method from the class,
-        maybe before an export. A method of another kind, or of a base class, is
-        replaced during an export only.
+        maybe before an export. A method of another kind is replaced during an export
+        only.
         """
-        call = vars(self.target).get("__call__")
-        if inspect.isfunction(call):
+        if inspect.isfunction(call := stored_call(self.target)):
             setattr(self.target, "__call__", self._wrap_method(call))
 
     def wrap_function(self) -> Callable[..., Any]:

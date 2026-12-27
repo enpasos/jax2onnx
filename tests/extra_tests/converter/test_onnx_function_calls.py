@@ -14,6 +14,7 @@ from typing import Any, NamedTuple
 import weakref
 
 import equinox as eqx
+from flax import linen as nn
 from flax import nnx
 import jax
 import jax.numpy as jnp
@@ -165,24 +166,63 @@ class _Shifted(_Tanh):
         return super().__call__(x) + 1
 
 
-_SHIFTED = _Shifted()
+@onnx_function
+class _Inherits(_Tanh):
+    pass
 
 
+@pytest.mark.parametrize("kind", [_Shifted, _Inherits])
 @pytest.mark.parametrize(
-    "call",
+    "take",
     [
-        _SHIFTED.__call__,
-        functools.partial(_Shifted.__call__, _SHIFTED),
-        functools.partial(nnx.jit(_Shifted.__call__), _SHIFTED),
-        functools.partial(nnx.remat(_Shifted.__call__), _SHIFTED),
-        jax.vmap(_SHIFTED.__call__),
+        lambda layer: layer.__call__,
+        lambda layer: functools.partial(type(layer).__call__, layer),
+        lambda layer: functools.partial(nnx.jit(type(layer).__call__), layer),
+        lambda layer: functools.partial(nnx.remat(type(layer).__call__), layer),
+        lambda layer: jax.vmap(layer.__call__),
     ],
     ids=["bound", "from the class", "jit", "remat", "vmap"],
 )
 def test_the_call_of_a_class_can_be_taken_before_the_export(
-    call: Callable[[jax.Array], jax.Array],
+    kind: type[nnx.Module], take: Callable[[Any], Callable[[jax.Array], jax.Array]]
 ) -> None:
-    assert _names(_check(lambda x: call(x) * 2)) == ["_Shifted"]
+    call = take(kind())
+    assert _names(_check(lambda x: call(x) * 2)) == [kind.__name__]
+
+
+@pytest.mark.parametrize(
+    "transform",
+    [
+        nn.remat,
+        nn.jit,
+        lambda kind: nn.vmap(
+            kind, variable_axes={"params": None}, split_rngs={"params": False}
+        ),
+    ],
+    ids=["remat", "jit", "vmap"],
+)
+def test_flax_linen_can_transform_a_class_that_inherits_its_call(
+    transform: Callable[[type[nn.Module]], type[nn.Module]],
+) -> None:
+    class Layer(nn.Module):
+        @nn.compact
+        def __call__(self, x: jax.Array) -> jax.Array:
+            return jnp.tanh(nn.Dense(2)(x))
+
+    @onnx_function
+    class First(Layer):
+        pass
+
+    @onnx_function
+    class Second(First):
+        pass
+
+    x = np.ones((3, 2), np.float32)
+    for kind in (First, Second):
+        layer = transform(kind)()
+        variables = layer.init(jax.random.key(0), x)
+        model = _check(lambda x: layer.apply(variables, x) + 1, x)
+        assert _names(model) == [kind.__name__]
 
 
 def test_a_wrapper_of_a_decorated_call_keeps_its_effect() -> None:
@@ -288,19 +328,68 @@ def test_every_kind_of_method_can_be_the_call_of_a_class(call: Any) -> None:
     np.testing.assert_allclose(layer(_X), _X * 3)  # The class is as it was before.
 
 
-def test_an_inherited_call_is_one_function() -> None:
-    class Child(_Triple):
+_KINDS = pytest.mark.parametrize("kind", [object, nnx.Module, eqx.Module])
+
+
+@_KINDS
+def test_an_inherited_call_is_one_function(kind: type) -> None:
+    class Base(kind):
+        def __call__(self, x: jax.Array) -> jax.Array:
+            return x * 3
+
+    class Child(Base):
         pass
 
-    class Extended(_Triple):
+    class Grandchild(Child):
+        pass
+
+    class Extended(Base):
         def __call__(self, x: jax.Array) -> jax.Array:
             return super().__call__(x) + 1
 
-    for kind in (Child, _Triple, Extended):  # The base class is not the first one.
-        onnx_function(kind)
-    child, extended = Child(), Extended()
-    assert _names(_check(lambda x: child(x))) == ["Child"]
-    assert _names(_check(lambda x: extended(x))) == ["Extended", "_Triple"]
+    # The base class is not the first one.
+    layers = [onnx_function(marked)() for marked in (Grandchild, Child, Base, Extended)]
+    names = [_names(_check(lambda x: layer(x) + 1)) for layer in layers]
+    assert names == [["Grandchild"], ["Child"], ["Base"], ["Base", "Extended"]]
+
+
+@_KINDS
+def test_an_inherited_call_is_the_one_that_python_finds(kind: type) -> None:
+    class Base(kind):
+        def __call__(self, x: jax.Array) -> jax.Array:
+            return x * 3
+
+    @onnx_function
+    class Marked(Base):
+        pass
+
+    class Extended(Base):
+        def __call__(self, x: jax.Array) -> jax.Array:
+            return super().__call__(x) + 1
+
+    class Both(Marked, Extended):
+        pass
+
+    layer = Both()
+    assert _names(_check(lambda x: layer(x) * 2)) == ["Marked"]
+
+
+@_KINDS
+def test_a_class_without_a_call_does_not_get_one(kind: type) -> None:
+    @onnx_function
+    class Marked(kind):
+        pass
+
+    class Base(kind):
+        def __call__(self, x: jax.Array) -> jax.Array:
+            return x * 3
+
+    class Both(Marked, Base):
+        pass
+
+    assert "__call__" not in vars(Marked)
+    layer = Both()
+    assert not _names(_check(lambda x: layer(x) * 2))
 
 
 def test_a_dropped_decorator_result_still_marks_the_function() -> None:
