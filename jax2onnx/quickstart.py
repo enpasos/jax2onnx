@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Final
 
 from flax import nnx
 import jax
 from jax2onnx import to_onnx
 from jax2onnx import onnx_function
+
+_FOLDER: Final[Path] = Path("onnx")  # in the current directory
 
 
 class MLP(nnx.Module):
@@ -33,13 +36,14 @@ class WebMLP(nnx.Module):
         return self.linear2(nnx.gelu(self.linear1(x)))
 
 
-def _default_output_path() -> Path:
-    return Path(__file__).resolve().parents[1] / "onnx" / "my_callable.onnx"
+def _target(output_path: str | Path | None, default: str) -> Path:
+    target = _FOLDER / default if output_path is None else Path(output_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
 
 
 def export_quickstart_model(output_path: str | Path | None = None) -> Path:
-    target = Path(output_path) if output_path is not None else _default_output_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
+    target = _target(output_path, "my_callable.onnx")
     model = MLP(din=30, dmid=20, dout=10, rngs=nnx.Rngs(0))
     to_onnx(model, [("B", 30)], return_mode="file", output_path=target)
     return target
@@ -50,12 +54,7 @@ def build_quickstart_web_model() -> WebMLP:
 
 
 def export_quickstart_web_model(output_path: str | Path | None = None) -> Path:
-    target = (
-        Path(output_path)
-        if output_path is not None
-        else Path(__file__).resolve().parents[1] / "onnx" / "web_mlp.onnx"
-    )
-    target.parent.mkdir(parents=True, exist_ok=True)
+    target = _target(output_path, "web_mlp.onnx")
     model = build_quickstart_web_model()
     to_onnx(
         model,
@@ -88,12 +87,7 @@ class FnModel(nnx.Module):
 
 
 def export_quickstart_functions(output_path: str | Path | None = None) -> Path:
-    target = (
-        Path(output_path)
-        if output_path is not None
-        else Path(__file__).resolve().parents[1] / "onnx" / "model_with_function.onnx"
-    )
-    target.parent.mkdir(parents=True, exist_ok=True)
+    target = _target(output_path, "model_with_function.onnx")
     model = FnModel(256, rngs=nnx.Rngs(0))
     to_onnx(model, [(100, 256)], return_mode="file", output_path=target)
     return target

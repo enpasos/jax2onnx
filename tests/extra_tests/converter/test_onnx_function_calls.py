@@ -521,7 +521,7 @@ def test_functions_call_themselves() -> None:
 # ------------------------------------------------------- The moment of the call counts
 
 
-_SETTINGS = {"scale": 2.0}
+_SETTINGS: dict[str, Any] = {"scale": 2.0}
 
 
 @onnx_function
@@ -548,13 +548,14 @@ def test_a_call_uses_the_values_of_its_moment() -> None:
         for weights in (np.asarray([5.0, 6.0], np.float32), original):
             layer.w.set_value(weights)
             results.append(layer(x))
-        for scale in (2.0, 3.0):
+        arrays = [np.asarray([4.0, last], np.float32) for last in (5.0, 5.0, 6.0)]
+        for scale in (2.0, 3.0, *arrays):
             _SETTINGS["scale"] = scale
             results.append(_reads_settings(x))
         return results
 
-    # Equal weights give the same function again.
-    assert _names(_check(program)) == ["_Layer"] * 2 + ["_reads_settings"] * 2
+    # Equal weights and equal arrays give the same function again.
+    assert _names(_check(program)) == ["_Layer"] * 2 + ["_reads_settings"] * 4
 
 
 @onnx_function

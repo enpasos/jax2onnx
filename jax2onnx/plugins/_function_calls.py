@@ -604,7 +604,8 @@ def _same_closed(first: ClosedJaxpr, second: ClosedJaxpr) -> bool:
 def _same_array(first: Any, second: Any) -> bool:
     if first is second:
         return True
-    if not (_is_array(first) and _is_array(second)):
+    # JAX before 0.9.2 stores fixed NumPy arrays in a type that is no NumPy array.
+    if not (hasattr(first, "dtype") and hasattr(second, "dtype")):
         return type(first) is type(second) and bool(first == second)
     if first.dtype != second.dtype:
         return False
