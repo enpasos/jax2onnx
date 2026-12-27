@@ -36,6 +36,14 @@ class Change(Enum):
         "model would lose its new random state. Pass deterministic=True to keep the "
         "current behavior."
     )
+    FLAG = (
+        "The flag 'deterministic' from input_params reaches the dropout of an attention, "
+        "or a call of nnx.Dropout with rngs: the exported model keeps the value of the "
+        "flag. From version 1.0, the flag becomes an input of the model, as for every "
+        "other dropout layer. To keep the current behavior, leave the flag out of "
+        "input_params and set it in the exported function, for example "
+        "lambda x: model(x, deterministic=True)."
+    )
     CONTAINER = (
         "A dictionary or list in a Flax NNX module changes while the model runs: the "
         "exported model loses the new content. From version 1.0, the export stops with "
@@ -51,22 +59,26 @@ class Change(Enum):
     )
 
 
-_ANNOUNCED: ContextVar[dict[Change, None] | None] = ContextVar(
+_ANNOUNCED: ContextVar[dict[Change, str | None] | None] = ContextVar(
     "jax2onnx_announced", default=None
 )
 
 
-def announce(change: Change) -> None:
-    """Report to the caller of the export that ``change`` concerns this model."""
+def announce(change: Change, new_input: str | None = None) -> None:
+    """Report to the caller of the export that ``change`` concerns this model.
+
+    A change that only makes ``new_input`` an input of the model does not concern a model
+    that has this input already.
+    """
     announced = _ANNOUNCED.get()
     if announced is not None:
-        announced[change] = None
+        announced[change] = new_input
 
 
 @contextmanager
-def announcements() -> Iterator[dict[Change, None]]:
+def announcements() -> Iterator[dict[Change, str | None]]:
     """Collect the changes that concern an export, each one only once."""
-    announced: dict[Change, None] = {}
+    announced: dict[Change, str | None] = {}
     token = _ANNOUNCED.set(announced)
     try:
         yield announced

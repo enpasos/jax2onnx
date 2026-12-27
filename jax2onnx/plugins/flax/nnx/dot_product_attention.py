@@ -23,6 +23,11 @@ from jax2onnx.plugins._dropout import active_dropout
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 from jax2onnx.plugins._utils import cast_param_like, cast_value_to_dtype
+from jax2onnx.plugins.flax._flag_announcements import (
+    announce_flag,
+    attention_layer,
+    attention_weights,
+)
 from jax2onnx.plugins.jax.lax._index_utils import _builder_op
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -731,8 +736,10 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
                 query, key, value = nnx_dtypes.promote_dtype(
                     (query, key, value), dtype=dtype
                 )
-                if dropout_rate and deterministic is False:
-                    announce(Change.ATTENTION_DROPOUT)
+                if dropout_rate:
+                    announce_flag(deterministic)
+                    if deterministic is False:
+                        announce(Change.ATTENTION_DROPOUT)
                 operands = [query, key, value]
                 has_mask = mask is not None
                 has_bias = bias is not None
@@ -771,6 +778,18 @@ class DotProductAttentionPlugin(PrimitiveLeafPlugin):
                 target="flax.nnx",
                 attr="dot_product_attention",
                 make_value=_make_patch,
+                delete_if_missing=False,
+            ),
+            MonkeyPatchSpec(
+                target="flax.nnx.nn.attention",
+                attr="dot_product_attention_weights",
+                make_value=attention_weights,
+                delete_if_missing=False,
+            ),
+            MonkeyPatchSpec(
+                target="flax.nnx.MultiHeadAttention",
+                attr="__call__",
+                make_value=lambda orig: attention_layer(orig, orig),
                 delete_if_missing=False,
             ),
         ]
