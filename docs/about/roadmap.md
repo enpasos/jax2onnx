@@ -66,6 +66,10 @@ again.
 - **A class with `@onnx_function` can inherit its `__call__`,** and the program can take
   the method from the class before the export, as `nn.remat(Block)` and `block.__call__`
   do. Before, such a class lost its ONNX function.
+- **A decorated class that only derives from a layer of Flax or Equinox,** as in
+  `class Drop(nnx.Dropout)`, is exported like this layer. In version 0.23.0, the model lost
+  the input `deterministic`, and an active dropout or a `BatchNorm` in training mode
+  stopped the export.
 
 <a id="upcoming-version-0230"></a>
 
