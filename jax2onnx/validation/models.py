@@ -562,7 +562,7 @@ MODELS: Final[tuple[ValidationModel, ...]] = (
         _jax_decoder_step,
         _ALL,
         tolerances={"float16": Tolerance(rtol=1e-2, atol=4e-2)},
-        note="The logits reach 42. float16 numbers of this size are 0.03 apart.",
+        note="The logits reach 42, and `float16` numbers of this size are 0.03 apart.",
     ),
     ValidationModel(
         "jax_sampling",
@@ -613,7 +613,7 @@ MODELS: Final[tuple[ValidationModel, ...]] = (
         _nnx_transformer,
         _ALL,
         tolerances={"float64": Tolerance(rtol=1e-6, atol=1e-6)},
-        note="JAX computes the softmax of this attention in float32 for all dtypes.",
+        note="JAX computes the softmax of this attention in `float32` for all dtypes.",
     ),
     ValidationModel(
         "nnx_lstm", "Flax NNX", "Recurrent layer with an LSTM cell", _nnx_lstm

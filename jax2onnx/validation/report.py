@@ -6,12 +6,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict
-from itertools import groupby
 import json
 import math
 from typing import Any, Final
 
-from jax2onnx.validation.models import TOLERANCES, Tolerance, ValidationModel
+from jax2onnx.validation.models import TOLERANCES, Tolerance
 from jax2onnx.validation.run import Array, Case, Outcome, Report
 
 # Increased whenever a field changes its meaning or disappears.
@@ -82,11 +81,6 @@ def _interface(arrays: Iterable[Array]) -> str:
     )
 
 
-def _description(model: ValidationModel) -> str:
-    lines = [f"`{model.name}`", f"{model.library}: {model.covers}"]
-    return "<br>".join(lines + ([f"*{model.note}*"] if model.note else []))
-
-
 def _permitted(tolerance: Tolerance) -> str:
     return f"{tolerance.atol:g} + {tolerance.rtol:g} · |value|"
 
@@ -100,44 +94,61 @@ def _result(cases: Sequence[Case], target: str) -> str:
     ]
     if failed:
         return f"**failed** (opset {', '.join(str(case.opset) for case in failed)})"
-    largest = f"{max(case.results[target].largest_error for case in cases):.0e}"
-    if cases[0].dtype in cases[0].model.tolerances:
-        return f"{largest} (permitted: {_permitted(cases[0].tolerance)})"
-    return largest
+    largest = max(case.results[target].largest_error for case in cases)
+    return f"{largest:.0e}" if largest else "0"
+
+
+def _by_model(cases: Iterable[Case]) -> dict[str, list[Case]]:
+    models: dict[str, list[Case]] = {}
+    for case in cases:
+        models.setdefault(case.model.name, []).append(case)
+    return models
+
+
+def _models(report: Report) -> list[str]:
+    """What the models contain. Only the dtype differs between their precisions."""
+    rows = []
+    for name, cases in _by_model(report.cases).items():
+        shown = min(cases, key=lambda case: case.dtype != "float32")
+        contents = f"{shown.model.library}: {shown.model.covers}"
+        arrays = (_interface(shown.inputs), _interface(shown.outputs))
+        rows.append((f"`{name}`", contents, *arrays))
+    header = ["", "### Models", "", "Inputs and outputs are listed for `float32`.", ""]
+    return header + _table(("Model", "Contents", "Inputs", "Outputs"), rows)
+
+
+def _differences(report: Report, dtype: str) -> list[str]:
+    models = _by_model(case for case in report.cases if case.dtype == dtype)
+    opsets = dict.fromkeys(str(case.opset) for case in report.cases)
+    targets = [_TARGET_NAMES.get(target, target) for target in report.targets]
+    rows = [
+        (f"`{name}`", *(_result(cases, target) for target in report.targets))
+        for name, cases in models.items()
+    ]
+    exceptions = [
+        f"- `{name}`: {_permitted(case.tolerance)} is permitted. {case.model.note}"
+        for name, (case, *_) in models.items()
+        if dtype in case.model.tolerances
+    ]
+    return [
+        "",
+        f"### {dtype}",
+        "",
+        f"Largest absolute difference from JAX. Opsets: {', '.join(opsets)}. "
+        f"Permitted: {_permitted(TOLERANCES[dtype])}.",
+        "",
+        *_table(("Model", *targets), rows),
+        *([""] if exceptions else []),
+        *exceptions,
+    ]
 
 
 def as_markdown(report: Report) -> str:
-    """One table for each dtype with a row for each model."""
-    lines = _table(
-        ("Software", "Version"),
-        report.environment.items(),
-    )
-    targets = [_TARGET_NAMES.get(target, target) for target in report.targets]
-    by_dtype = sorted(report.cases, key=lambda case: case.dtype)
-    for dtype, group in groupby(by_dtype, key=lambda case: case.dtype):
-        cases = list(group)
-        opsets = dict.fromkeys(str(case.opset) for case in cases)
-        lines += [
-            "",
-            f"### {dtype}",
-            "",
-            f"Opsets {', '.join(opsets)}. Permitted difference from JAX: "
-            f"{_permitted(TOLERANCES[dtype])}. The columns of the targets show the "
-            "largest absolute difference.",
-            "",
-        ]
-        rows = []
-        for name in dict.fromkeys(case.model.name for case in cases):
-            versions = [case for case in cases if case.model.name == name]
-            rows.append(
-                (
-                    _description(versions[0].model),
-                    _interface(versions[0].inputs),
-                    _interface(versions[0].outputs),
-                    *(_result(versions, target) for target in report.targets),
-                )
-            )
-        lines += _table(("Model", "Inputs", "Outputs", *targets), rows)
+    """The versions, the models, and a table of differences for each dtype."""
+    lines = _table(("Software", "Version"), report.environment.items())
+    lines += _models(report)
+    for dtype in sorted({case.dtype for case in report.cases}):
+        lines += _differences(report, dtype)
     failures = [
         f"- {case.name}{', ' + target if target else ''}: {problem}"
         for case in report.cases

@@ -10,6 +10,7 @@ import itertools
 import json
 import math
 from pathlib import Path
+import re
 from typing import Any
 
 import jax
@@ -130,12 +131,17 @@ def test_json_report_without_a_known_error(error: float) -> None:
     assert case["tolerance"] == {"rtol": 0.5, "atol": 0.25}
 
 
-def test_markdown_report_shows_exceptional_tolerance() -> None:
-    text = as_markdown(_report(Outcome(None, 0.125)))
+def test_markdown_report_explains_an_exceptional_tolerance() -> None:
+    report = _report(Outcome(None, 0.125))
+    other = Case(report.cases[0].model, "float64", 23)
+    other.results["cpu"] = Outcome(None, 0.0)
+    text = as_markdown(replace(report, cases=(*report.cases, other)))
 
-    assert "1e-01 (permitted: 0.25 + 0.5 · \\|value\\|)" in text
-    assert "*Why*" in text
-    assert "`x\\|y`: float32[batch, 2]" in text
+    models, single, double = re.split("### float..", text)
+    assert "| `example` | JAX: An example | `x\\|y`: float32[batch, 2] |" in models
+    assert "| `example` | 1e-01 |" in single
+    assert "- `example`: 0.25 + 0.5 · |value| is permitted. Why" in single
+    assert double.rstrip().endswith("| `example` | 0 |")
     assert "Failures" not in text
 
 

@@ -2,7 +2,7 @@
 
 This page lists the changes between the versions 0.23 and 1.0 that can require a change
 in your code. If you use an older version, read the
-[changes in 0.23.0](roadmap.md#upcoming-version-0230) as well.
+[changes in 0.23.0](roadmap.md#current-version-0230) as well.
 
 ## Quick check
 

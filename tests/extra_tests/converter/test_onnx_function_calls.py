@@ -375,6 +375,21 @@ def test_arrays_in_containers_are_inputs_of_a_shared_function() -> None:
     assert list(function.input) == ["weights.w", "weights.b.0", "x"]
 
 
+def test_rules_for_derivatives_and_batches_do_not_separate_calls() -> None:
+    batched = jax.custom_batching.custom_vmap(jnp.sin)
+    batched.def_vmap(lambda _, axes, x: (jnp.sin(x), axes[0]))
+    forward = jax.custom_jvp(jnp.cos)
+    forward.defjvp(lambda x, dx: (jnp.cos(x[0]), dx[0]))
+    reverse = jax.custom_vjp(jnp.tanh)
+    reverse.defvjp(lambda x: (jnp.tanh(x), None), lambda _, dy: (dy,))
+
+    @onnx_function
+    def ruled(x: jax.Array) -> jax.Array:
+        return batched(forward(reverse(x)))
+
+    assert len(_check(lambda x: ruled(x) + ruled(x + 1)).functions) == 1
+
+
 @pytest.mark.parametrize(
     "result, names",
     [
