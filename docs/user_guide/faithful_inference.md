@@ -23,8 +23,10 @@ In training mode, these layers can differ from JAX:
 | Dropout | Draws its own mask in each run and ignores the key |
 | `nnx.dot_product_attention` with dropout | Leaves the dropout out |
 
-From version 1.0, they compute the same as in JAX. Until then, a `FutureWarning` names the
-layers that are affected.
+From version 1.0, they compute the same as in JAX. The export then stops if a Flax NNX
+model would lose its new statistics or its new random state.
+[State that changes](#state-that-changes) shows how the model can return them. Until then, a
+`FutureWarning` names the layers that are affected.
 
 ## State that changes
 

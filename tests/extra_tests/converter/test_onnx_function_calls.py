@@ -9,6 +9,7 @@ from collections.abc import Callable
 from contextvars import ContextVar
 import functools
 import gc
+import sys
 from typing import Any, NamedTuple
 import weakref
 
@@ -22,6 +23,7 @@ import onnxruntime as ort
 import pytest
 
 from jax2onnx import UnfaithfulExportError, onnx_function, to_onnx
+from jax2onnx.plugins import plugin_system
 from jax2onnx.plugins.flax import _module_state
 from jax2onnx.plugins.plugin_system import PLUGIN_REGISTRY
 
@@ -245,6 +247,19 @@ def test_a_class_can_be_forgotten() -> None:
     gc.collect()
     assert reference() is None
     assert _names(_check(lambda x: _block(x))) == ["_block"]
+
+
+def test_a_function_can_be_forgotten_at_the_end_of_a_program(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    function = onnx_function(lambda x: x * 3)
+    errors: list[Any] = []
+    monkeypatch.setattr(sys, "unraisablehook", errors.append)
+    # Python clears the globals of modules while some functions still exist.
+    monkeypatch.setattr(plugin_system, "_DECORATED_TARGETS", None)
+    del function
+    gc.collect()
+    assert not errors
 
 
 class _Triple:
