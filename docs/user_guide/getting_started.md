@@ -62,7 +62,8 @@ to_onnx(model, [("B", 30)], return_mode="file", output_path="mlp.onnx")
 
 The file records what the model computes at the time of the export. Select
 inference behavior first, as `use_running_average=True` and
-`deterministic=True` do here.
+`deterministic=True` do here, or call `model.eval()`; see
+[Faithful Inference](faithful_inference.md).
 
 [Open this model in Netron](https://netron.app/?url=https://huggingface.co/enpasos/jax2onnx-models/resolve/main/my_callable.onnx)
 to see the resulting graph.

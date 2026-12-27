@@ -1,9 +1,11 @@
 # Model State as Inputs
 
-By default, `to_onnx` stores the weights of a model as unnamed constants. With
-`state=`, you choose arrays that become **named graph inputs with a saved
-default value**. The model still runs without feeding them, but you can now find
-a weight by its name, replace it at run time, or continue training from the file.
+By default, `to_onnx` stores the weights of a model as constants. Their
+[names](readable_models.md) follow from the model, but can change with a new
+version of jax2onnx. With `state=`, you choose arrays that become **graph inputs
+with a saved default value and a name that you set**. The model still runs
+without feeding them, but you can now replace a weight at run time, or continue
+training from the file.
 
 ## Quick start
 
@@ -146,7 +148,7 @@ The computation stays the same. Only the chosen arrays look different:
 | | Without `state=` | With `state=` |
 | --- | --- | --- |
 | Graph inputs | `in_0` | `in_0`, then the state inputs in the declared order |
-| A weight | Constant `const_0` | Input `layers_0_weight` with a default value of the same name |
+| A weight | Constant `layers.0.weight` | Input `layers_0_weight` with a default value of the same name |
 | Metadata | None | `metadata_props` of the default value |
 
 The export does not combine a state array with other constants in advance.
@@ -183,7 +185,7 @@ the declared arrays as additional arguments. In detail:
 | K8 Metadata | The stored array has exactly the declared metadata, for every `return_mode`, with external data and with `export_mode="web"`. |
 | K9 Independence | Two exports that differ only in the values of state differ only in the stored values. |
 | K10 Results | With data `x` and replaced state `s`, the file gives the same result as JAX with `x` and `s`, within the tolerances of an ordinary export. |
-| K11 Unsupported uses | The export raises an error if a module decorated with `@onnx_function` reads a declared array from itself, or if `inputs_as_nchw` refers to state. Passing state as an argument to a decorated function works. |
+| K11 Unsupported uses | The export raises an error if `inputs_as_nchw` refers to state. |
 | K12 Repeatable | `state=None` and `state=()` give the same bytes as an export without the option. Repeated exports give identical bytes. |
 
 Each guarantee has a test with its ID in
