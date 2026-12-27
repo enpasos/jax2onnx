@@ -110,20 +110,19 @@ class TestQuickstart:
         )
         assert passed_web, web_msg
 
-    def test_quickstart_docs_models_exist(self):
-        # Generate artifacts if missing to avoid failures on fresh clones.
+    def test_quickstart_writes_the_models_of_the_docs(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         jax2onnx.quickstart.main()
 
-        docs_dir = Path(__file__).resolve().parents[2] / "onnx"
-        for filename in (
+        # An installed package must not write next to its own files.
+        written = sorted((tmp_path / "onnx").iterdir())
+        assert [path.name for path in written] == [
+            "model_with_function.onnx",
             "my_callable.onnx",
             "web_mlp.onnx",
-            "model_with_function.onnx",
-        ):
-            onnx_path = docs_dir / filename
-            assert onnx_path.exists(), f"{onnx_path} is missing"
-            loaded = onnx.load(onnx_path)
-            onnx.checker.check_model(loaded)
+        ]
+        for path in written:
+            onnx.checker.check_model(onnx.load(path))
 
 
 class TestQuickstartFunctions:
