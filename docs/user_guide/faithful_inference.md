@@ -23,8 +23,10 @@ In training mode, these layers can differ from JAX:
 | Dropout | Draws its own mask in each run and ignores the key |
 | `nnx.dot_product_attention` with dropout | Leaves the dropout out |
 
-From version 1.0, they compute the same as in JAX. Until then, a `FutureWarning` names the
-layers that are affected.
+From version 1.0, they compute the same as in JAX. The export then stops if a Flax NNX
+model would lose its new statistics or its new random state.
+[State that changes](#state-that-changes) shows how the model can return them. Until then, a
+`FutureWarning` names the layers that are affected.
 
 ## State that changes
 
@@ -127,8 +129,9 @@ For arrays that do not change during a call, such as weights, use
 
 ## A flag that selects the mode at run time
 
-A flag in `input_params` becomes an input of the model if a dropout layer receives it as an
-argument of the same name, that is `deterministic` in Flax and `inference` in Equinox:
+A flag in `input_params` becomes an input of the model if a dropout layer or an
+[ONNX function](onnx_functions.md) receives it as an argument of the same name. For a
+dropout layer, this is `deterministic` in Flax and `inference` in Equinox:
 
 ```python
 dropout = nnx.Dropout(0.1, rngs=nnx.Rngs(0))
@@ -148,6 +151,10 @@ value that it has during the export if
 - Python code needs it, as in `if deterministic:`,
 - only an attention layer receives it, or
 - the call of an `nnx.Dropout` layer also passes `rngs`.
+
+jax2onnx recognizes the flag by its name and its value. A layer that always receives this
+value under the same name follows the flag, too. To prevent this, export with the other
+value.
 
 ## Compare with JAX
 

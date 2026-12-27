@@ -63,3 +63,15 @@
 .md-typeset td:nth-child(3):nth-last-child(3) code {
   white-space: nowrap;
 }
+
+/*
+ * Names in the first three columns of a table stay in one piece. Names can break in a
+ * fourth column, in the checklists with five columns and on small screens.
+ */
+@media screen and (min-width: 45em) {
+  .md-typeset table:not([class]):not(:has(td:nth-child(5)))
+    :is(th, td):nth-child(-n + 3) code {
+    word-break: normal;
+    overflow-wrap: break-word;
+  }
+}

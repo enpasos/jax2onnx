@@ -505,9 +505,9 @@ class FunctionPlugin(PrimitivePlugin):
         # When unset, we fall back to the underlying callable name.
         self.display_name: str | None = None
         self.primitive = _function_primitive(primitive_name)
-        key = id(target)
+        # At the end of a program, Python can clear this module before the target.
         self._target = _weak_reference(
-            target, lambda: _DECORATED_TARGETS.pop(key, None)
+            target, functools.partial(_DECORATED_TARGETS.pop, id(target), None)
         )
         self._wrapper: Callable[[], Callable[..., Any] | None] = lambda: None
 

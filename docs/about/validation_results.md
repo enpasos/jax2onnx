@@ -1,3 +1,8 @@
+---
+hide:
+  - toc
+---
+
 # Validation Results
 
 Before a release, the installed package exports the models on this page, runs them and

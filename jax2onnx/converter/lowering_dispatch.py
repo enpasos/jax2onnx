@@ -216,14 +216,16 @@ def _is_library_file(path: str) -> bool:
 
 
 def _note_source(error: Exception, eqn: JaxprEqn) -> None:
-    """Name the line of the user's code that produced the failing equation."""
+    """Name the failing equation and the line of the user's code that produced it."""
     if any(_SOURCE_NOTE in note for note in getattr(error, "__notes__", ())):
         return  # An equation inside this one is more precise.
+    # JAX records a part of the stack. Without the user's code, an outer equation has it.
+    operation = vars(error).setdefault("_jax_operation", eqn.primitive.name)
     frames = getattr(eqn.source_info.traceback, "frames", None) or ()
     for frame in frames:
         if not _is_library_file(frame.file_name):
             error.add_note(
-                f"{_SOURCE_NOTE} '{eqn.primitive.name}' traced at "
+                f"{_SOURCE_NOTE} '{operation}' traced at "
                 f"{frame.file_name}:{frame.line_num} in {frame.function_name}."
             )
             return

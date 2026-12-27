@@ -189,3 +189,14 @@ def test_an_error_names_the_line_of_the_operation(draws_noise):
     (note,) = error.value.__notes__
     assert "'pure_callback'" in note
     assert "test_error_messages.py" in note and note.endswith("fail.")
+
+
+def test_an_error_names_an_operation_inside_of_a_jax_function():
+    def fail(x):
+        return jnp.linalg.svd(x + 1j)[1]
+
+    with pytest.raises(NotImplementedError, match="'svd'") as error:
+        to_onnx(fail, [(3, 3)])
+    (note,) = error.value.__notes__
+    assert "'svd'" in note
+    assert "test_error_messages.py" in note and note.endswith("fail.")

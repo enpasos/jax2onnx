@@ -152,6 +152,42 @@ def _same_constant(first: Any, second: Any) -> bool:
     return bool(np.array_equal(np.asarray(first), np.asarray(second)))
 
 
+class _LinenCounters:
+    """Counters of the random numbers in a Flax Linen scope and in its children.
+
+    The scopes hold these nested dictionaries, so they stay the same objects.
+    """
+
+    def __init__(self, counters: dict[Any, Any]) -> None:
+        self._counters = counters
+        self._saved = self.values
+
+    @property
+    def values(self) -> dict[Any, Any]:
+        def copied(counters: dict[Any, Any]) -> dict[Any, Any]:
+            return {
+                key: copied(value) if isinstance(value, dict) else value
+                for key, value in counters.items()
+            }
+
+        return copied(self._counters)
+
+    def assign(self, values: dict[Any, Any]) -> None:
+        """Write ``values``. A counter that is not among them is new and starts at 0."""
+
+        def write(counters: dict[Any, Any], values: dict[Any, Any]) -> None:
+            for key, value in counters.items():
+                if isinstance(value, dict):
+                    write(value, values.get(key, {}))
+                else:
+                    counters[key] = values.get(key, 0)
+
+        write(self._counters, values)
+
+    def restore(self) -> None:
+        self.assign(self._saved)
+
+
 class StateChanges:
     """Compare the modules of a callable before and after one trace of it."""
 
@@ -161,6 +197,7 @@ class StateChanges:
         self._variables: list[tuple[SavedVariable, SourceNames]] = []
         self._positions: dict[int, int] = {}
         self._modules: list[tuple[SavedModule, SourceNames]] = []
+        self._linen_counters: dict[int, _LinenCounters] = {}
         self._assignments: list[_Assignment] = []
         self._watched: set[int] = set()
         # The marked counters of random streams, and their values.
@@ -199,6 +236,10 @@ class StateChanges:
                 saved = SavedModule(value)
                 self._modules.append((saved, names))
             else:
+                if isinstance(value, linen.Module) and value.scope is not None:
+                    counters = value.scope.root.rng_counters
+                    if id(counters) not in self._linen_counters:
+                        self._linen_counters[id(counters)] = _LinenCounters(counters)
                 continue
             saved.set_level(self._level)
 
@@ -215,6 +256,8 @@ class StateChanges:
             module.restore()
         for variable, _ in self._variables:
             variable.restore()
+        for counters in self._linen_counters.values():
+            counters.restore()
         self._counters.clear()  # They belong to the trace, which ends here.
 
     def assigned_arrays(self) -> list[Any]:
@@ -463,6 +506,7 @@ class CallState(CallStateProtocol):
         self._names: list[str] = []
         self._counter: list[int | None] = []
         self._values: list[Any] = []
+        self._linen_counters: list[tuple[_LinenCounters, dict[Any, Any]]] = []
 
     def collect(self, flags: Sequence[Any]) -> list[Any]:
         """Find the new contents after the call, and return their arrays.
@@ -497,6 +541,9 @@ class CallState(CallStateProtocol):
             return keep_order(new, jax.tree.unflatten(treedef, places))
 
         changes = self._changes
+        self._linen_counters = [
+            (counters, counters.values) for counters in changes._linen_counters.values()
+        ]
         for index, (saved, names) in enumerate(changes._variables):
             variable = saved.variable
             new = variable.get_raw_value()
@@ -606,6 +653,8 @@ class CallState(CallStateProtocol):
             value = filled(content.value)
             if value is not target.value:
                 target.assign(self._marked(target.variable, value))
+        for counters, new in self._linen_counters:
+            counters.assign(new)
 
     def _marked(self, variable: nnx.Variable[Any], value: Any) -> Any:
         """Let the surrounding trace notice the use of a counter's new value."""
@@ -640,46 +689,6 @@ def trace_call_state(
         return _trace_call(function, modules, *specs, flags=flags)
 
 
-def _copy_counters(counters: dict[Any, Any]) -> dict[Any, Any]:
-    """Copy the counters of a Flax Linen scope, which contain those of its children."""
-    return {
-        key: _copy_counters(value) if isinstance(value, dict) else value
-        for key, value in counters.items()
-    }
-
-
-def _reset_counters(counters: dict[Any, Any], saved: dict[Any, Any]) -> None:
-    """Put ``saved`` back. The scopes hold the dictionaries, so these stay the same."""
-    for key in counters.keys() - saved.keys():
-        del counters[key]
-    for key, value in saved.items():
-        if isinstance(value, dict):
-            _reset_counters(counters[key], value)
-        else:
-            counters[key] = value
-
-
-@contextmanager
-def _rewound_after_an_error(modules: Sequence[SourceNames | None]) -> Iterator[None]:
-    """Let Flax Linen draw the same random numbers if a call is traced once more."""
-    scopes = {
-        id(module.scope.root): module.scope.root
-        for names in modules
-        for module in (() if names is None else names.objects)
-        if isinstance(module, linen.Module) and module.scope is not None
-    }
-    saved = [
-        (scope.rng_counters, _copy_counters(scope.rng_counters))
-        for scope in scopes.values()
-    ]
-    try:
-        yield
-    except Exception:
-        for counters, before in saved:
-            _reset_counters(counters, before)
-        raise
-
-
 def _trace_call(
     function: Callable[..., Any],
     modules: Sequence[SourceNames | None],
@@ -697,5 +706,4 @@ def _trace_call(
             return result, state.collect(values[len(values) - flags :])
 
     name_in_errors(traced, function)
-    with _rewound_after_an_error(modules):
-        return jax.make_jaxpr(traced)(*specs), states[0]
+    return jax.make_jaxpr(traced)(*specs), states[0]
