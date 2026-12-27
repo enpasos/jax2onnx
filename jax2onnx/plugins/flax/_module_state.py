@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 import functools
+import itertools
 import operator
 from typing import Any, Final
 
@@ -27,8 +28,10 @@ from jax.tree_util import tree_flatten_with_path
 import numpy as np
 
 from jax2onnx._compat.flax import (
+    SavedDictionary,
     SavedLinenModule,
     SavedLinenScope,
+    SavedLinenVariables,
     SavedModule,
     SavedVariable,
     current_trace_level,
@@ -210,6 +213,11 @@ def _same_constant(first: Any, second: Any) -> bool:
     return bool(np.array_equal(np.asarray(first), np.asarray(second)))
 
 
+def _holds_tracers(value: object) -> bool:
+    leaves = jax.tree.leaves(value, is_leaf=_is_object)
+    return any(isinstance(leaf, Tracer) or _is_object(leaf) for leaf in leaves)
+
+
 def _number_of_draws(counters: dict[Any, Any]) -> int:
     """How often the scopes of Flax Linen have drawn random numbers."""
     return sum(
@@ -323,6 +331,7 @@ class StateChanges:
         # The bound Flax Linen modules that existed before the trace, and their scopes.
         self._linen: dict[int, SavedLinenModule] = {}
         self._linen_scopes: dict[int, SavedLinenScope] = {}
+        self.linen_variables = SavedLinenVariables()
         self._linen_keys: set[int] = set()
         self._linen_without_setup: list[SavedLinenModule] = []
         self._assignments: list[_Assignment] = []
@@ -405,6 +414,7 @@ class StateChanges:
                 self._linen[id(module)] = SavedLinenModule(module)
             if id(root) not in self._linen_scopes:
                 self._linen_scopes[id(root)] = SavedLinenScope(root)
+            self.linen_variables.add(module.scope)
             self._linen_keys.update(id(key.rng) for key in module.scope.rngs.values())
 
     @property
@@ -488,6 +498,7 @@ class StateChanges:
             container.restore()
         for saved in self._saved_linen():
             saved.restore()
+        self.linen_variables.restore()
         self._counters.clear()  # They belong to the trace, which ends here.
         self._initial_counters.clear()
 
@@ -782,9 +793,15 @@ class CallState(CallStateProtocol):
     trace then assigns it, as if the function had run there.
     """
 
-    def __init__(self, changes: StateChanges, surrounding: StateChanges | None) -> None:
+    def __init__(
+        self,
+        changes: StateChanges,
+        surrounding: StateChanges | None,
+        linen_path: tuple[str, ...],
+    ) -> None:
         self._changes = changes
         self._surrounding = surrounding
+        self._linen_path = linen_path  # of the function in a Flax Linen model
         self._contents: list[_NewContent] = []
         self._arrays: list[Any] = []
         self._old: list[Any] = []  # the replaced content for each new array
@@ -792,6 +809,7 @@ class CallState(CallStateProtocol):
         self._counter: list[int | None] = []
         self._values: list[Any] = []
         self._linen: list[tuple[SavedLinenModule | SavedLinenScope, Any]] = []
+        self._linen_variables: list[tuple[SavedDictionary, dict[str, Any]]] = []
 
     def collect(self, flags: Sequence[Any]) -> list[Any]:
         """Find the new contents after the call, and return their arrays.
@@ -839,9 +857,36 @@ class CallState(CallStateProtocol):
             if value is None:
                 raise changes._explain_container(container)
             self._contents.append(_NewContent(container, tuple(entries), value))
+        self._collect_linen_variables(flags)
         # The trace ends after this. Nothing may hold its arrays then.
         arrays, self._arrays = self._arrays, []
         return arrays
+
+    def _collect_linen_variables(self, flags: Sequence[Any]) -> None:
+        """Find the new values of Flax Linen variables, also of those that are new."""
+        variables = self._changes.linen_variables
+        for saved in variables.contents():
+            contents: dict[str, Any] = {}
+            if saved.path is not None:
+                before = variables.before(saved.dictionary)
+                place = saved.path[_common_length(saved.path, self._linen_path) :]
+                for name, value in saved.entries.items():
+                    old = before.get(name)
+                    if value is old or isinstance(value, dict):
+                        continue
+                    if not _holds_tracers(value):
+                        continue
+                    full_name = ".".join((*place, str(name)))
+                    content = self._split(old, value, full_name, None, flags)
+                    if content is None:
+                        raise NotImplementedError(
+                            f"The Flax Linen variable '{full_name}' holds a new object "
+                            "of Flax NNX. An ONNX function cannot return it."
+                        )
+                    contents[name] = content
+            saved.entries.update(contents)
+            saved.write()
+            self._linen_variables.append((saved, contents))
 
     def _split(
         self, old: Any, new: Any, name: str, counter: int | None, flags: Sequence[Any]
@@ -966,6 +1011,10 @@ class CallState(CallStateProtocol):
             saved.assign(contents)
         # Flax uses the copy of a module again as long as it exists.
         self._linen.clear()
+        for variables, new in self._linen_variables:
+            for name, content in new.items():
+                variables.entries[name] = self._filled(content, values)
+            variables.write()
 
     @contextmanager
     def after_call(self) -> Iterator[None]:
@@ -1011,6 +1060,25 @@ def trace_call_state(
         return _trace_call(function, modules, *specs, flags=flags)
 
 
+def _common_length(first: Sequence[str], second: Sequence[str]) -> int:
+    """How many parts at the beginning of two paths are equal."""
+    pairs = zip(first, second)
+    return sum(1 for _ in itertools.takewhile(lambda pair: pair[0] == pair[1], pairs))
+
+
+def _linen_path(names: SourceNames) -> tuple[str, ...]:
+    """The innermost place in a Flax Linen model with all modules of a function."""
+    paths: list[tuple[str, ...]] = [
+        module.scope.path
+        for module in names.objects
+        if isinstance(module, linen.Module) and module.scope is not None
+    ]
+    if not paths:
+        return ()
+    first, *others = paths
+    return first[: min([len(first), *(_common_length(first, path) for path in others)])]
+
+
 def _trace_call(
     function: Callable[..., Any],
     modules: Sequence[SourceNames | None],
@@ -1019,11 +1087,12 @@ def _trace_call(
 ) -> tuple[ClosedJaxpr, CallState]:
     states: list[CallState] = []
     outside = current_trace()
+    path = () if modules[-1] is None else _linen_path(modules[-1])
 
     def traced(*values: Any) -> tuple[Any, Sequence[Any]]:
         surrounding = _CHANGES.get()
         with watch_module_state(*modules, outside=outside) as changes:
-            state = CallState(changes, surrounding)
+            state = CallState(changes, surrounding, path)
             result = function(*values)
             states[:] = [state]
             return result, state.collect(values[len(values) - flags :])

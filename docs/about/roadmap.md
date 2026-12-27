@@ -1,7 +1,7 @@
 # Roadmap
 
-This page describes the goals for version 1.0.0 and the changes in the current
-version.
+This page describes the goals for version 1.0.0 and the changes in the upcoming
+and the current version.
 
 <a id="towards-jax2onnx-100"></a>
 
@@ -45,6 +45,17 @@ without surprises.
   type of `to_onnx` from its arguments. The converter uses
   [precise types](../developer_guide/advanced_topics/onnx_ir_typing_how_to.md) and
   explains where `Any` is necessary.
+
+## Upcoming version: 0.24.0
+
+Existing calls of `to_onnx` keep working. The inputs and outputs of an exported model keep
+their names and dtypes.
+
+### ONNX functions
+
+- **Flax Linen modules can write to their variables,** for example to the cache of an
+  attention layer, to a counter or with `sow`. The new values are further outputs of the
+  ONNX function. Before, the export failed if a module with `@onnx_function` did this.
 
 <a id="upcoming-version-0230"></a>
 
