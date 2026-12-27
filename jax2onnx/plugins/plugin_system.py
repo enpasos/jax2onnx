@@ -48,7 +48,6 @@ from jax2onnx.plugins._function_calls import (
     FunctionSettings,
     RecordedBody,
     drop_unused_state,
-    is_module,
     record_batched_call,
     record_call,
     without_unused_state,
@@ -627,7 +626,7 @@ class FunctionPlugin(PrimitivePlugin):
         """Lower directly in the context and bind every function-call output."""
         call = eqn.params["call"]
         assert isinstance(call, FunctionCall)
-        if call.path is None and is_module(call.owner):
+        if call.path is None and call.is_module:
             call = replace(call, path=ctx.path_of_copy(eqn))
         registry = ctx.get_function_registry()
         if registry is None:

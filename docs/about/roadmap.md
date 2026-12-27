@@ -96,6 +96,9 @@ happens. It computes what JAX computes at that moment.
   later export in the process fail.
 - **Arguments and results can be any pytree.** Functions can take dictionaries, `None` and
   strings, and return several arrays, a new Flax variable or a changed Equinox module.
+- **Flax Linen modules can compute arrays with JAX in `setup`,** such as a table of
+  positions. If a decorated module or a module in one of its attributes did this, the
+  export failed.
 - **A Python number stays a number,** so a function can use it in an `if`. It is no longer
   an input of the ONNX function, and calls with different numbers have different
   functions. Pass an array to keep one function with an input.

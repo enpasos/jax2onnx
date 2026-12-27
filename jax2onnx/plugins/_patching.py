@@ -286,12 +286,11 @@ def _wrap_patch(
             except UnfaithfulExportError:
                 raise
             except _DECLINES as refusal:
-                declined = refusal
+                # The patch has no ONNX equivalent for this call. The original
+                # implementation consists of simpler operations that may have one.
+                logger.debug("Tracing %r as it is: %s", original, refusal)
             finally:
                 inside_a_patch.reset(token)
-            # The patch has no ONNX equivalent for this call. The original
-            # implementation consists of simpler operations that may have one.
-            logger.debug("Tracing %r as it is: %s", original, declined)
         return original(*args, **kwargs)
 
     if not inspect.isroutine(original):

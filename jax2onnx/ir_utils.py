@@ -31,6 +31,11 @@ def tensor_to_numpy(tensor: object) -> np.ndarray[Any, np.dtype[Any]] | None:
         return None
 
 
+def holds_numbers(array: np.ndarray | np.generic) -> bool:
+    """Whether JAX can compute with a NumPy array, not one of texts, dates or objects."""
+    return array.dtype.names is None and array.dtype.kind not in "OSTUMm"
+
+
 def same_payload(first: np.ndarray, second: np.ndarray) -> bool:
     """Whether two arrays have the same type, shape and bytes.
 
