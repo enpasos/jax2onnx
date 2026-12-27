@@ -15,6 +15,7 @@ from jax2onnx._compat.jax import (
     ClosedJaxpr,
     Jaxpr,
     JaxprEqn,
+    bodies,
     own_implementation,
     trace_decomposition,
 )
@@ -26,11 +27,8 @@ def _equations(jaxpr: Jaxpr) -> Iterator[JaxprEqn]:
     """The equations of ``jaxpr`` and of the bodies inside it."""
     for eqn in jaxpr.eqns:
         yield eqn
-        for param in eqn.params.values():
-            for entry in param if isinstance(param, (tuple, list)) else (param,):
-                body = getattr(entry, "jaxpr", entry)
-                if isinstance(body, Jaxpr):
-                    yield from _equations(body)
+        for body, _ in bodies(eqn):
+            yield from _equations(body)
 
 
 def _are_equal(eqn: JaxprEqn, other: JaxprEqn) -> bool:
@@ -53,6 +51,9 @@ class OwnImplementation:
 
 def implementation_of(eqn: JaxprEqn) -> OwnImplementation | None:
     """Trace what JAX runs for ``eqn``. ``None`` means that XLA compiles it."""
+    if eqn.primitive.name == "closed_call":
+        # Before JAX 0.12, this implementation expects a function of its own.
+        return OwnImplementation(eqn.params["call_jaxpr"])
     implementation = own_implementation(eqn.primitive)
     # An effect, such as a call of Python code, would happen during the export.
     if implementation is None or eqn.effects:

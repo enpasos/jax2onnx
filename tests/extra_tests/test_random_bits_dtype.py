@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -16,10 +18,18 @@ from jax2onnx import to_onnx
 _KEY = jax.random.PRNGKey(0)
 
 
+@pytest.mark.parametrize("prng_mode", ["threefry", "onnx"])
 @pytest.mark.parametrize("dtype", [jnp.uint8, jnp.uint16, jnp.uint32])
-def test_random_bits_have_the_requested_width(dtype: type) -> None:
+def test_random_bits_have_the_requested_width(
+    dtype: type, prng_mode: Literal["onnx", "threefry"]
+) -> None:
     # RandomUniform has a kernel in ONNX Runtime up to opset 21.
-    model = to_onnx(lambda: jax.random.bits(_KEY, (4000,), dtype=dtype), [], opset=21)
+    model = to_onnx(
+        lambda: jax.random.bits(_KEY, (4000,), dtype=dtype),
+        [],
+        opset=21,
+        prng_mode=prng_mode,
+    )
 
     onnx.checker.check_model(model, full_check=True)
     expected = onnx.helper.np_dtype_to_tensor_dtype(np.dtype(dtype))

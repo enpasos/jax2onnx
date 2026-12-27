@@ -23,7 +23,7 @@ except ImportError:  # pragma: no cover - compatibility with older JAX versions
 from jax.extend import core as jax_core_ext
 from jax.extend.core import ClosedJaxpr, Jaxpr, JaxprEqn, Primitive, jaxpr_as_fun
 from jax.extend.core import primitives as jax_primitives
-from jax.interpreters import ad, batching
+from jax.interpreters import ad, batching, partial_eval
 
 try:
     from jax.dtypes import TypePromotionError
@@ -217,6 +217,91 @@ def scan_arity(params: Any, total_invars: int) -> tuple[int, int, int]:
     return num_consts, num_carry, num_xs
 
 
+def _position(atoms: Sequence[Any], atom: Any) -> int | None:
+    # Atoms are compared by identity, because a Literal may not be hashable.
+    return next((i for i, other in enumerate(atoms) if other is atom), None)
+
+
+def _unchanged_operand(eqn: JaxprEqn, index: int) -> Any | None:
+    """The operand that ``eqn`` returns unchanged as its result ``index``."""
+    name, params = eqn.primitive.name, eqn.params
+    if name in ("copy", "copy_p", "device_put", "name", "optimization_barrier"):
+        return eqn.invars[index]
+    if name == "cond":
+        bodies, offset = list(params["branches"]), 1
+    elif name == "while":
+        bodies, offset = [params["body_jaxpr"]], int(params["cond_nconsts"])
+    else:
+        body = params.get("jaxpr", params.get("call_jaxpr"))
+        bodies, offset = [body], 0
+    sources: set[int | None] = set()
+    for body in bodies:
+        inner = getattr(body, "jaxpr", body)
+        if not isinstance(inner, Jaxpr) or index >= len(inner.outvars):
+            return None
+        source = forwarded_atom(inner, inner.outvars[index])
+        sources.add(_position(inner.invars, source))
+    operand = sources.pop()
+    if operand is None or sources:
+        return None
+    if name == "while" and operand != int(params["body_nconsts"]) + index:
+        return None  # The loop rotates its state.
+    if name == "scan":
+        constants, carried, _ = scan_arity(params, len(eqn.invars))
+        is_carry = index < carried
+        if operand != constants + index if is_carry else operand < constants + carried:
+            return None  # A rotated state, or one value repeated for every step.
+    return eqn.invars[offset + operand]
+
+
+def forwarded_atom(jaxpr: Jaxpr, atom: Any) -> Any:
+    """Follow ``atom`` through the equations of ``jaxpr`` that only pass it on.
+
+    Return the first input, constant, literal or computed variable that has its
+    value. Calls such as ``jit`` and ``checkpoint`` return state that they do
+    not change.
+    """
+    producers = {
+        id(var): (eqn, index)
+        for eqn in jaxpr.eqns
+        for index, var in enumerate(eqn.outvars)
+    }
+    while (producer := producers.get(id(atom))) is not None:
+        operand = _unchanged_operand(*producer)
+        if operand is None:
+            break
+        atom = operand
+    return atom
+
+
+def live_equations(jaxpr: Jaxpr, results: int) -> list[JaxprEqn]:
+    """Return the equations that the first ``results`` results depend on."""
+    used = [position < results for position in range(len(jaxpr.outvars))]
+    live, _ = partial_eval.dce_jaxpr(jaxpr, used)
+    return cast(list[JaxprEqn], live.eqns)
+
+
+def constant_atom(closed: ClosedJaxpr, atom: Any) -> tuple[bool, Any]:
+    """Whether ``atom`` is a constant of ``closed``, and its value."""
+    if isinstance(atom, Literal):
+        return True, np.asarray(atom.val, dtype=atom.aval.dtype)
+    position = _position(closed.jaxpr.constvars, atom)
+    return (False, None) if position is None else (True, closed.consts[position])
+
+
+def computed_constant(closed: ClosedJaxpr, atom: Any) -> tuple[bool, Any]:
+    """Whether ``atom`` depends on no input of ``closed``, and its value."""
+    jaxpr = closed.jaxpr.replace(outvars=[atom])
+    equations = live_equations(jaxpr, 1)
+    used = {id(variable) for eqn in equations for variable in eqn.invars}
+    if any(id(variable) in used for variable in jaxpr.invars):
+        return False, None
+    constant = ClosedJaxpr(jaxpr.replace(eqns=equations, invars=[]), closed.consts)
+    with jax.ensure_compile_time_eval():
+        (value,) = jaxpr_as_fun(constant)()
+    return True, value
+
+
 def lax_special_function(name: str) -> Callable[..., jax.Array] | None:
     """Return the ``lax`` operations with which JAX computes a special function.
 
@@ -371,6 +456,57 @@ def bind_eqn_primitive(eqn: JaxprEqn, args: Sequence[Any], params: Any) -> Any:
     return eqn.primitive.bind(*args, **bind_params)
 
 
+def named_scopes(eqn: JaxprEqn) -> tuple[str, ...]:
+    """Names of the ``jax.named_scope`` contexts that ``eqn`` was traced in.
+
+    The stack also holds transformations such as ``vmap``, which are left out.
+    """
+    return tuple(
+        entry.name
+        for entry in eqn.source_info.name_stack.stack
+        if type(entry).__name__ == "Scope"
+    )
+
+
+def traced_like(eqn: JaxprEqn) -> ContextManager[Any]:
+    """Trace operations that replace ``eqn`` with its named scopes and source line."""
+    from jax._src import source_info_util
+
+    source = eqn.source_info
+    scopes = source_info_util.current_name_stack() + source.name_stack
+    return cast(
+        ContextManager[Any],
+        source_info_util.user_context(source.traceback, name_stack=scopes),
+    )
+
+
+def outside_named_scopes() -> ContextManager[Any]:
+    """Trace a function on its own, without the names of the surrounding scopes."""
+    from jax._src import source_info_util
+
+    return cast(ContextManager[Any], source_info_util.reset_name_stack())
+
+
+def called_function(eqn: JaxprEqn) -> tuple[str, ...]:
+    """The function that a call such as ``jit`` runs, for example ``("silu()",)``."""
+    name = eqn.params.get("name")
+    if not isinstance(name, str) or not {"jaxpr", "call_jaxpr"} & eqn.params.keys():
+        return ()
+    # Flax Linen compiles a function ``core_fn`` for ``nn.jit``.
+    if name in ("__call__", "core_fn") or not name.strip("_").isidentifier():
+        return ()
+    return (f"{name}()",)
+
+
+def bodies(eqn: JaxprEqn) -> Iterator[tuple[Jaxpr, Sequence[Any]]]:
+    """The JAXPRs inside ``eqn``, such as the branches of ``cond``, with constants."""
+    for param in eqn.params.values():
+        for entry in param if isinstance(param, (tuple, list)) else (param,):
+            body = getattr(entry, "jaxpr", entry)
+            if isinstance(body, Jaxpr):
+                yield body, getattr(entry, "consts", ())
+
+
 def prng_impl(dtype: Any) -> Any:
     """Generator implementation behind a typed PRNG key dtype, or ``None``.
 
@@ -456,21 +592,29 @@ __all__ = [
     "batching",
     "batching_rule",
     "bind_eqn_primitive",
+    "bodies",
     "call_hi_primitive_jaxpr",
+    "called_function",
     "canonicalize_precision",
+    "computed_constant",
     "concrete_or_error",
+    "constant_atom",
     "current_trace",
     "definitely_equal_shape",
     "dim_constant",
     "ensure_batching_not_mapped_attr",
     "explicit_x64_dtypes",
+    "forwarded_atom",
     "fresh_var_like",
     "jax_core",
     "jax_core_ext",
     "jaxpr_as_fun",
     "lax_special_function",
+    "live_equations",
     "named_axis_size",
+    "named_scopes",
     "new_jaxpr_eqn",
+    "outside_named_scopes",
     "own_implementation",
     "polynomial_decomposition",
     "preserve_precision_globals",
@@ -479,4 +623,5 @@ __all__ = [
     "resize_implementation",
     "scan_arity",
     "trace_decomposition",
+    "traced_like",
 ]

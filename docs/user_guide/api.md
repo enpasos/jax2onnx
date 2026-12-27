@@ -1,6 +1,6 @@
 # API Reference
 
-The package exports six names:
+The package exports seven names:
 
 | Name | Purpose |
 | --- | --- |
@@ -10,6 +10,7 @@ The package exports six names:
 | [`allclose_onnxruntime_web`](#jax2onnx.user_interface.allclose_onnxruntime_web) | Compare ONNX Runtime Web with ONNX Runtime. |
 | [`StateInput`](state_inputs.md#reference) | Name a weight that becomes a [graph input](state_inputs.md). |
 | [`StateCaptureError`](state_inputs.md#reference) | Raised when a declared weight cannot be exported as an input. |
+| [`UnfaithfulExportError`](faithful_inference.md#state-that-changes) | Raised when the exported model would behave differently from the JAX function. |
 
 ## Export a model
 
@@ -75,7 +76,7 @@ in place, so export a copy made between two steps with `nnx.clone(model)`.
 | Option | Effect |
 | --- | --- |
 | `opset` | Target ONNX opset, 23 by default. Some functions need a [newer opset](known_limitations.md#minimum-opsets). |
-| `input_params` | Keyword arguments for the function, such as `{"deterministic": True}`. They are fixed at export. If a dropout layer or an ONNX function receives such a value, it becomes a graph input. |
+| `input_params` | Keyword arguments for the function, such as `{"deterministic": True}`. They are fixed at export. Only a [flag](faithful_inference.md#a-flag-that-selects-the-mode-at-run-time) that a dropout layer or an ONNX function receives becomes a graph input. |
 | `input_names`, `output_names` | Names of the graph inputs and outputs, instead of the [default names](#names-of-inputs-and-outputs). |
 | `inputs_as_nchw`, `outputs_as_nchw` | Use [NCHW layout](layout_optimization.md) for the listed inputs or outputs. |
 | `state`, `allow_unused_state` | Export weights as [named inputs](state_inputs.md). |

@@ -124,7 +124,7 @@ register_example(
                 rngs=with_rng_seed(0),
             ),
             "input_shapes": [("B", 10, 256)],
-            "expected_number_of_function_instances": 3,
+            "expected_number_of_function_instances": 4,
             "run_only_f32_variant": True,
             "post_check_onnx_graph": expect_graph(
                 ["TransformerBlock_1:Bx10x256"],

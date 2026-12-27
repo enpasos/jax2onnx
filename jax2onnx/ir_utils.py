@@ -31,6 +31,25 @@ def tensor_to_numpy(tensor: object) -> np.ndarray[Any, np.dtype[Any]] | None:
         return None
 
 
+def same_payload(first: np.ndarray, second: np.ndarray) -> bool:
+    """Whether two arrays have the same type, shape and bytes.
+
+    Bytes also tell apart zeros with different signs. Two weights usually differ in
+    their first entries, so the rest is not read.
+    """
+    if first.shape != second.shape or first.dtype != second.dtype:
+        return False
+    if (
+        first.__array_interface__["data"] == second.__array_interface__["data"]
+        and first.strides == second.strides
+    ):
+        return True
+    return bool(
+        first.flat[:64].tobytes() == second.flat[:64].tobytes()
+        and first.tobytes() == second.tobytes()
+    )
+
+
 def const_value_to_numpy(value: object) -> np.ndarray[Any, np.dtype[Any]] | None:
     if not isinstance(value, ir.Value):
         return None

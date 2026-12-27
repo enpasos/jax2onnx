@@ -648,8 +648,8 @@ class LinearGeneralPlugin(PrimitiveLeafPlugin):
         # Values
         x_val = ctx.get_value_for_var(x_var, name_hint=ctx.fresh_name("x"))
         k_val = ctx.get_value_for_var(k_var, name_hint=ctx.fresh_name("kernel"))
-        out_spec = ctx.get_value_for_var(y_var, name_hint=ctx.fresh_name("out"))
-        out_name = getattr(out_spec, "name", None) or ctx.fresh_name("out")
+        out_spec = ctx.get_value_for_var(y_var, name_hint=ctx.fresh_name("linear_out"))
+        out_name = getattr(out_spec, "name", None) or ctx.fresh_name("linear_out")
         builder = ctx.builder
 
         # ---------- ensure graph.input shows the original, unfused shape ----------
@@ -688,7 +688,7 @@ class LinearGeneralPlugin(PrimitiveLeafPlugin):
 
         # Try to inline the kernel reshape if it's a constant initializer
         k2d: ir.Value = inline_reshape_initializer(
-            ctx, k_val, desired_k_shape, "kernel2d"
+            ctx, k_val, desired_k_shape, "kernel"
         )
 
         if k2d is k_val:
@@ -744,7 +744,7 @@ class LinearGeneralPlugin(PrimitiveLeafPlugin):
             b_aval_shape = tuple(getattr(getattr(b_var, "aval", None), "shape", ()))
             if len(b_aval_shape) != 1 or int(b_aval_shape[0]) != int(Cout):
                 b_inline = inline_reshape_initializer(
-                    ctx, b_val, desired_b_shape, "bias_vec"
+                    ctx, b_val, desired_b_shape, "bias"
                 )
                 if b_inline is b_val:
                     bshape_c = builder.add_initializer_from_array(

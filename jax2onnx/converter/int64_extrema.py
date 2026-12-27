@@ -192,7 +192,7 @@ class _Rewriter:
             inputs,
             attributes,
             outputs=[result],
-            name=self._names.fresh(f"{name}_node"),
+            name=node.name,
             metadata_props=dict(node.metadata_props),
         )
         assert node.graph is not None

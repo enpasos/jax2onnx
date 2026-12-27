@@ -122,13 +122,11 @@ def test_layers_in_control_flow(record: Callable[..., Any]) -> None:
 
 
 def test_gradients_of_the_parameters() -> None:
-    graph, parameters = nnx.split(_linear())
+    layer = nnx.Linear(3, 2, rngs=nnx.Rngs(0))
 
     def gradients(x: jax.Array) -> list[jax.Array]:
-        def loss(values: nnx.State) -> jax.Array:
-            return jnp.sum(nnx.merge(graph, values)(x) ** 2)
-
-        return jax.tree.leaves(jax.grad(loss)(parameters))
+        state = nnx.grad(lambda module: jnp.sum(module(x) ** 2))(layer)
+        return jax.tree.leaves(state)
 
     _agrees(gradients, _X)
 

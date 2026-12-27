@@ -1,6 +1,6 @@
 # tests/extra_tests/test_derivative_guard.py
 
-"""The exported derivative of a recorded function agrees with JAX or is refused.
+"""The exported derivative of a recorded function agrees with JAX.
 
 ``jax.jit`` records the primitives of the plugins. Their derivatives come from
 ``def_impl``, which no other test runs. This guard differentiates one testcase of
@@ -23,6 +23,10 @@ from tests.extra_tests.test_vmap_consistency_guard import (
     _sample_inputs,
 )
 
+_REFUSED: dict[str, str] = {
+    "eig": "the derivative needs the eigenvectors of a general matrix",
+}
+
 
 def _is_floating(value: Any) -> bool:
     return bool(jnp.issubdtype(jnp.result_type(value), jnp.floating))
@@ -39,6 +43,8 @@ def _first_cases() -> list[dict[str, Any]]:
 
 @pytest.mark.parametrize("tp", _first_cases(), ids=_case_id)
 def test_gradient_of_a_recorded_function(tp: dict[str, Any]) -> None:
+    if tp["component"] in _REFUSED:
+        pytest.skip(_REFUSED[tp["component"]])
     source = tp["callable"]
     if hasattr(source, "instantiate"):
         source = source.instantiate()
@@ -63,5 +69,6 @@ def test_gradient_of_a_recorded_function(tp: dict[str, Any]) -> None:
             gradient,
             [np.asarray(sample) for sample in samples],
             tp.get("opset_version", 23),
+            may_refuse=False,
         )
     assert defect is None, defect

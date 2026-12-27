@@ -62,7 +62,7 @@ def _prepared_mlp_sequential(
     if jnp.dtype(dtype) == jnp.dtype(jnp.float64):
         # Configure the actual Linen module, then explicitly widen its existing
         # state. linen_to_nnx's dtype argument controls only its dummy input.
-        wrapped = model._model
+        wrapped = model.func
         wrapped.to_nnx__module = wrapped.to_nnx__module.clone(dtype=dtype)
         state = jax.tree.map(
             lambda value: (

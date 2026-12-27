@@ -2,24 +2,28 @@
 
 """Export-wide choice of how ``jax.random`` is lowered.
 
-``"onnx"`` (default) keeps the existing lowering to ONNX ``Random*`` operators,
-which ignores the key. ``"threefry"`` lowers JAX's own Threefry-2x32 PRNG to
-integer ONNX operators, so the exported model reproduces ``jax.random`` for a
-given key.
+``"onnx"`` (default) uses ONNX ``Random*`` operators, which ignore the key: the model
+draws from the same distributions, but it does not return JAX's numbers.
+``"threefry"`` lowers JAX's own Threefry-2x32 PRNG to integer ONNX operators, so the
+exported model reproduces ``jax.random`` for a given key.
 """
 
 from __future__ import annotations
 
 from contextlib import contextmanager
-from contextvars import ContextVar
 from typing import Final, Iterator, Literal, cast
 
+import jax
+
 PrngMode = Literal["onnx", "threefry"]
+DEFAULT_PRNG_MODE: Final[PrngMode] = "onnx"
+_NATIVE_RANDOM_CHOICE: Final[str] = (
+    'pass prng_mode="onnx" to sample with ONNX random operators, which ignore the key'
+)
 VALID_PRNG_MODES: Final[frozenset[str]] = frozenset({"onnx", "threefry"})
 
-_PRNG_MODE: Final[ContextVar[PrngMode]] = ContextVar(
-    "jax2onnx_prng_mode", default="onnx"
-)
+# The recordings that ``jax.jit`` keeps of a function are separate for each mode.
+_PRNG_MODE: Final = jax.make_user_context(default_value=DEFAULT_PRNG_MODE)
 
 
 def normalize_prng_mode(value: str) -> PrngMode:
@@ -33,17 +37,19 @@ def normalize_prng_mode(value: str) -> PrngMode:
 
 
 def current_prng_mode() -> PrngMode:
-    return _PRNG_MODE.get()
+    return cast(PrngMode, _PRNG_MODE.value)
 
 
 def threefry_enabled() -> bool:
-    return _PRNG_MODE.get() == "threefry"
+    return current_prng_mode() == "threefry"
+
+
+def random_choices(*choices: str) -> list[str]:
+    """Ways to proceed after an error: ``choices``, and the other ``prng_mode``."""
+    return [*choices, _NATIVE_RANDOM_CHOICE] if threefry_enabled() else [*choices]
 
 
 @contextmanager
 def prng_mode_scope(mode: PrngMode) -> Iterator[None]:
-    token = _PRNG_MODE.set(mode)
-    try:
+    with _PRNG_MODE(mode):
         yield
-    finally:
-        _PRNG_MODE.reset(token)

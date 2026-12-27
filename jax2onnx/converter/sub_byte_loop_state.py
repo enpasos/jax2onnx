@@ -39,16 +39,14 @@ def _fresh(graph: ir.Graph, base: str) -> str:
 
 
 def _cast(graph: ir.Graph, value: ir.Value, to: ir.DataType, name: str) -> ir.Node:
+    name = _fresh(graph, name)
     return ir.Node(
         "",
         "Cast",
         inputs=[value],
         attributes=[ir.AttrInt64("to", int(to))],
-        outputs=[
-            ir.Value(
-                name=_fresh(graph, name), type=ir.TensorType(to), shape=value.shape
-            )
-        ],
+        outputs=[ir.Value(name=name, type=ir.TensorType(to), shape=value.shape)],
+        name=name,
     )
 
 

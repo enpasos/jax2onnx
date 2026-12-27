@@ -26,7 +26,13 @@ import numpy as np
 import onnx
 import onnx_ir as ir
 
-from jax2onnx import StateInput, allclose, onnx_function, to_onnx
+from jax2onnx import (
+    StateInput,
+    UnfaithfulExportError,
+    allclose,
+    onnx_function,
+    to_onnx,
+)
 
 
 @onnx_function
@@ -77,7 +83,10 @@ to_onnx(scaled, [jnp.ones((2, 3))])
 to_onnx(lambda state, x: x * state["a"], [{"a": (3,)}, ("B", 3)])
 to_onnx(model, shapes, state=[StateInput(model.linear.kernel[...], "kernel")])
 
-to_onnx(model, shapes, input_params={"deterministic": True})
+try:
+    to_onnx(model, shapes, input_params={"deterministic": True})
+except UnfaithfulExportError as error:
+    assert_type(error.operation, str)
 
 matches, message = allclose(model, Path(path), [np.ones((2, 3), np.float32)])
 assert_type(matches, bool)

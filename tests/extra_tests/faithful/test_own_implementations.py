@@ -63,6 +63,13 @@ def _divided(x: jax.Array) -> jax.Array:
     return jax.custom_derivatives.linear_call(divide, divide, 2.0, x)
 
 
+def _derivative_of_a_checkpoint(x: jax.Array) -> jax.Array:
+    def loop(x: jax.Array) -> jax.Array:
+        return lax.scan(lambda x, _: (jnp.sin(x), None), x, None, length=2)[0]
+
+    return jax.grad(lambda x: jnp.sum(jnp.tanh(jax.checkpoint(loop)(x))))(x)
+
+
 @pytest.mark.parametrize(
     "function",
     [
@@ -74,6 +81,7 @@ def _divided(x: jax.Array) -> jax.Array:
         _scaled,
         lambda x: _cube_root(jnp.abs(x[0, 0]) + 1),
         _divided,
+        _derivative_of_a_checkpoint,
     ],
     ids=[
         "custom_vmap",
@@ -84,6 +92,7 @@ def _divided(x: jax.Array) -> jax.Array:
         "composite",
         "custom_root",
         "linear_call",
+        "derivative of a checkpoint",
     ],
 )
 @pytest.mark.parametrize("batch", [4, "B"])
@@ -185,5 +194,5 @@ def test_prints_and_debug_callbacks_are_left_out() -> None:
 def test_calls_of_python_code_are_refused(
     callback: Callable[[jax.Array], jax.Array],
 ) -> None:
-    with pytest.raises(NotImplementedError, match="It calls Python code"):
+    with pytest.raises(NotImplementedError, match="it calls a Python function"):
         to_onnx(callback, [(3,)])

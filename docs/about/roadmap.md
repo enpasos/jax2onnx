@@ -49,15 +49,75 @@ without surprises.
 ## Upcoming version: 0.23.0
 
 Existing calls of `to_onnx` keep working. The inputs and outputs of an exported model keep
-their names and dtypes.
+their names and dtypes. Inside a model, weights and nodes have
+[new names](#readable-names), and [ONNX functions](#onnx-functions) can appear that were
+missing before.
+
+### Readable names
+
+Weights and nodes have [the names of your program](../user_guide/readable_models.md).
+They follow modules, attributes, dictionary keys, `jax.named_scope` and `checkpoint_name`:
+
+| | 0.22.0 | 0.23.0 |
+| --- | --- | --- |
+| Weight | `const_0` | `encoder.kernel` |
+| Node | `node_Gemm_0` | `encoder/Gemm_0` |
+| Call of an ONNX function | `Block_1` | `blocks.0` |
+| Input of an ONNX function | `f_in_0` | `x` |
+
+Transformations such as `jax.jit` and `nnx.remat` do not change the names.
+
+### ONNX functions
+
+A call of an [`@onnx_function`](../user_guide/onnx_functions.md) is now recorded when it
+happens. It computes what JAX computes at that moment.
+
+- **Changed weights take effect.** If a program changed weights, attributes or globals
+  between two calls, both calls used the same values, without an error.
+- **Every reference works.** A function that was imported by name, stored in a table or
+  wrapped in `functools.partial` lost its ONNX function. So did a class that a notebook
+  defines again, or that was transformed before the export, as in
+  `RematBlock = nn.remat(Block)`. A decorated lambda, local function or method made every
+  later export in the process fail.
+- **Arguments and results can be any pytree.** Functions can take dictionaries, `None` and
+  strings, and return several arrays, a new Flax variable or a changed Equinox module.
+- **A Python number stays a number,** so a function can use it in an `if`. It is no longer
+  an input of the ONNX function, and calls with different numbers have different
+  functions. Pass an array to keep one function with an input.
+- **`input_params` keep their values in a function.** If a function received a number or a
+  text from `input_params` by keyword, the model had a Boolean input instead and gave wrong
+  results. A flag that Python code reads, as in `if flag:`, stopped the export. Now only a
+  flag that can change when the model runs becomes an input.
+- **`jax.grad` and `jax.jvp` work,** and a function under `jax.vmap` stays a function. A
+  derivative is part of the calling graph.
+- **State passes through functions.** `nnx.split` and `nnx.merge` work with decorated
+  modules, for example with a cache. A decorated module can read
+  [declared state](../user_guide/state_inputs.md) from itself.
+- **Exported models are released.** A model with decorated modules stayed in memory until
+  the process ended.
 
 ### Models with state
 
+- **Flax NNX transformations work inside a model:** `nnx.jit`, `nnx.remat`, `nnx.scan`,
+  `nnx.vmap`, `nnx.grad`, `nnx.cond`, `nnx.while_loop` and `nnx.fori_loop`, and also
+  `nnx.RNN`, `sow` and draws from the `nnx.Rngs` of a module. Before, they raised an
+  error about a different trace level.
 - **Inputs and outputs can be pytrees,** such as a dictionary or an `nnx.State`. Every
   array becomes an input or output with a name such as `state.norm.mean`. A model can
-  take its state, for example a cache, and return the new one.
+  [take its state](../user_guide/faithful_inference.md#state-that-changes), for example a
+  cache, and return the new one.
+- **A lost change is explained.** If a model changes its variables and would lose the
+  change, `to_onnx` raises `UnfaithfulExportError`. The error names the module and lists
+  the ways to proceed.
 - **Random keys can be inputs,** as in `to_onnx(sample, [jax.random.key(0)])`. In the
   model, a key consists of its two `uint32` words.
+- **`jax.checkpoint` works with more programs:** with a loop or branch that uses a random
+  key, and under `jax.grad` with JAX versions before 0.12.
+- **Layers in a dictionary keep their order with `state=`.** If a model runs over
+  `layers.values()`, the exported model called the layers in alphabetical order and gave
+  wrong results. This happened with a `dict` and with `nnx.Dict`.
+- **Every export uses its own `prng_mode`.** If a function with `jax.jit` was exported
+  again with another mode, the new model still used the first one.
 
 ### Comparison with JAX
 
@@ -76,8 +136,9 @@ their names and dtypes.
   `@onnx_function` keeps the type of a function or class.
 - **`output_path` without `return_mode="file"` gives a warning,** because no file is
   written.
-- **Errors about [declared state](../user_guide/state_inputs.md)** name the exported
-  function, no longer an internal one.
+- **Errors name the source line** of the operation that cannot be exported. Errors about
+  [declared state](../user_guide/state_inputs.md) name the exported function, no longer an
+  internal one.
 
 ### Fewer nodes
 

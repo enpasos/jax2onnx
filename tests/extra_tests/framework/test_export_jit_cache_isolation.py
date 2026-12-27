@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from functools import partial
 
+from flax import nnx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -53,6 +55,44 @@ def test_native_jit_before_and_after_repeated_exports(prewarm):
     np.testing.assert_array_equal(source(values), expected)
     assert len(traced_arange) == 2
     assert sum(fn is original_arange for fn in traced_arange) == 1
+
+
+def test_exports_with_another_prng_mode_record_a_function_again():
+    key = np.asarray([0, 7], np.uint32)
+
+    @jax.jit
+    def noise(x):
+        return x + jax.random.normal(jax.random.wrap_key_data(key), x.shape)
+
+    values = np.zeros((4, 3), np.float32)
+    for mode in ("onnx", "threefry", "onnx"):
+        model = to_onnx(noise, [values], prng_mode=mode)
+        operators = {node.op_type for node in model.graph.node}
+        assert ("RandomNormal" in operators) == (mode == "onnx")
+        if mode == "threefry":
+            (actual,) = ReferenceEvaluator(model).run(None, {"in_0": values})
+            np.testing.assert_allclose(actual, noise(values), rtol=1e-5, atol=1e-6)
+
+
+def test_exports_with_other_flags_record_a_function_again():
+    @onnx_function
+    def layer(x, deterministic):
+        return nnx.Dropout(0.5)(x, deterministic=deterministic)
+
+    @partial(jax.jit, static_argnames="deterministic")
+    def double(x, deterministic):
+        return layer(x, deterministic) * 2
+
+    flags = {"deterministic": True}
+    for _ in range(2):
+        model = to_onnx(
+            lambda x, deterministic: double(x, deterministic=deterministic),
+            [(4, 3)],
+            input_params=flags,
+        )
+        assert [entry.name for entry in model.graph.input] == ["in_0", *flags]
+        model = to_onnx(lambda x: double(x, deterministic=True), [(4, 3)])
+        assert [entry.name for entry in model.graph.input] == ["in_0"]
 
 
 def test_leaf_binding_has_one_stable_nested_jit_namespace():

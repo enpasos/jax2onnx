@@ -14,22 +14,18 @@ from typing import (
     Sequence,
     Tuple,
     Union,
-    cast,
 )
 from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass, replace
-from functools import partial
 import inspect
 import logging
 import os
 import re
-from types import BuiltinFunctionType, FunctionType, MethodType
 
 import jax
 from jax import export as jax_export
 import numpy as np
 import onnx_ir as ir
-from onnx_ir import Attr, AttributeType
 from onnx_ir.traversal import RecursiveGraphIterator
 
 from jax2onnx._compat.jax import InconclusiveDimensionOperation
@@ -39,7 +35,6 @@ from jax2onnx.ir_utils import (
     maybe_numpy_dtype,
     numpy_dtype_to_ir,
 )
-from jax2onnx.plugins import plugin_system as ps2
 from jax2onnx.plugins.plugin_system import (
     PLUGIN_REGISTRY,
     apply_monkey_patches,
@@ -48,6 +43,9 @@ from jax2onnx.plugins.plugin_system import (
 )
 from jax2onnx.plugins.jax._autodiff_utils import derive_missing_rules
 from jax2onnx.plugins._ir_shapes import _as_ir_dim_label
+from jax2onnx.plugins._module_state import name_in_errors, trace_module_state
+from jax2onnx.plugins._function_calls import drop_unused_state
+from jax2onnx.plugins._runtime_flags import runtime_flag_scope
 from jax2onnx.plugins.jax.random._physicalize import physicalize_closed_jaxpr
 
 from .ir_context import IRContext
@@ -60,9 +58,12 @@ from .interface_names import (
     given_output_names,
     name_interface,
 )
+from .name_scopes import module_call_scopes, program_scopes
+from .pytree_io import keep_order
 from .runtime_types import use_supported_types
 from .int64_extrema import compare_int64_exactly
 from .random_seeds import seed_nested_random_operators
+from .source_names import SourceNames, source_names_scope
 from .unsupported_fusions import avoid_unsupported_fusions
 from .state_inputs import StateInputs
 from .function_scope import FunctionRegistry
@@ -113,45 +114,6 @@ def _to_ir_shape(shape_tuple: Sequence[ShapeDimSpec]) -> "ir.Shape":
         shape_tuple,
         parse_integer_like=False,
     )
-
-
-def _convert_ir_attr(name: str, value: object) -> Optional[Attr]:
-    if isinstance(value, Attr):
-        return value
-
-    attr_value: object = value
-    attr_type: Optional[AttributeType] = None
-    if isinstance(value, (np.bool_, np.integer)):
-        attr_value = int(value)
-    elif isinstance(value, np.floating):
-        attr_value = float(value)
-    elif isinstance(value, (list, tuple)):
-        if all(isinstance(x, (bool, np.bool_, int, np.integer)) for x in value):
-            attr_value = [int(x) for x in value]
-            attr_type = AttributeType.INTS
-        elif all(isinstance(x, (float, np.floating)) for x in value):
-            attr_value = [float(x) for x in value]
-            attr_type = AttributeType.FLOATS
-        elif all(isinstance(x, str) for x in value):
-            attr_value = list(value)
-            attr_type = AttributeType.STRINGS
-
-    try:
-        return ir.convenience.convert_attribute(name, cast(Any, attr_value), attr_type)
-    except (TypeError, ValueError):
-        pass
-
-    try:
-        tensor_value = (
-            attr_value
-            if hasattr(attr_value, "data_type")
-            else ir.tensor(np.asarray(attr_value))
-        )
-        return ir.convenience.convert_attribute(
-            name, cast(Any, tensor_value), AttributeType.TENSOR
-        )
-    except Exception:
-        return None
 
 
 def _as_sds_list(inputs: Sequence[InputSpec]) -> List["jax.ShapeDtypeStruct"]:
@@ -378,71 +340,6 @@ def _finalize_model_value_shapes(model_proto: ir.Model) -> None:
             _normalize_value_shape(value)
 
 
-def _apply_ir_attr_overrides_to_graph(
-    gr: ir.Graph, overrides: dict[str, dict[str, object]]
-) -> None:
-    if not overrides:
-        return
-    name2node: Dict[str, ir.Node] = {
-        node.name: node for node in gr.all_nodes() if node.name
-    }
-
-    for nm, kv in (overrides or {}).items():
-        node = name2node.get(nm)
-        if node is None or kv is None:
-            continue
-        for attr_name, attr_value in kv.items():
-            attr_obj = _convert_ir_attr(attr_name, attr_value)
-            if attr_obj is not None:
-                node.attributes[attr_name] = attr_obj
-
-
-def _fix_concat_axis_in_graph(gr: ir.Graph) -> None:
-    for node in gr.all_nodes():
-        if node.op_type != "Concat":
-            continue
-        if "axis" in node.attributes:
-            continue
-        node.attributes["axis"] = ir.convenience.convert_attribute("axis", 0)
-
-
-def _apply_late_ir_attr_overrides(ir_model: ir.Model, ctx: IRContext) -> None:
-    _apply_ir_attr_overrides_to_graph(ir_model.graph, ctx.attr_overrides)
-    _fix_concat_axis_in_graph(ir_model.graph)
-
-    missing_overrides = object()
-    for fn in iter_ir_functions(ir_model.functions):
-        try:
-            graph_obj = getattr(fn, "graph", None)
-            if graph_obj is None:
-                continue
-            raw_overrides: object = missing_overrides
-            if hasattr(fn, "_attr_overrides"):
-                raw_overrides = object.__getattribute__(fn, "_attr_overrides")
-            if raw_overrides is missing_overrides:
-                fn_overrides = dict(ctx.attr_overrides or {})
-            elif isinstance(raw_overrides, Mapping):
-                fn_overrides = dict(
-                    cast(Mapping[str, dict[str, object]], raw_overrides)
-                )
-            else:
-                fn_overrides = {}
-            _apply_ir_attr_overrides_to_graph(graph_obj, fn_overrides)
-            _fix_concat_axis_in_graph(graph_obj)
-        except Exception as exc:
-            fn_name = getattr(fn, "name", "<unnamed function>")
-            _log_nonfatal_stage_failure(f"function postprocess for {fn_name}", exc)
-
-
-def _consume_onnx_function_hits() -> None:
-    try:
-        ps2._consume_onnx_function_hits()
-    except AttributeError:
-        pass
-    except Exception:
-        pass
-
-
 def _build_and_finalize_ir_model(
     ctx: IRContext,
     *,
@@ -462,9 +359,6 @@ def _build_and_finalize_ir_model(
         ir_model,
         strict_optimizer_failures=strict_optimizer_failures,
     )
-
-    _apply_late_ir_attr_overrides(ir_model, ctx)
-    _consume_onnx_function_hits()
 
     # Not an optimization: a failure here must stop the export instead of
     # leaving a model that the target opset rejects.
@@ -499,6 +393,8 @@ def _activate_plugin_worlds() -> Iterator[None]:
             if isinstance(prim, jcore_ext.Primitive):
                 leaf_prims.append(prim)
         derive_missing_rules(leaf_prims)
+        # Last, so that the scopes surround the patched calls.
+        stack.enter_context(module_call_scopes())
         yield
 
 
@@ -510,6 +406,7 @@ def _create_ir_context(
     record_primitive_calls_file: Optional[str],
     normalization_mode: str = "auto",
     state: Optional[StateInputs] = None,
+    source_names: Optional[SourceNames] = None,
 ) -> IRContext:
     ctx = IRContext(
         opset=opset,
@@ -517,6 +414,9 @@ def _create_ir_context(
         input_specs=input_specs,
     )
     ctx._state_inputs = state
+    ctx._source_names = source_names
+    for name in (*(f"in_{index}" for index in range(len(input_specs))), *frozen_params):
+        ctx.builder.reserve_name(name)
     ctx._call_input_param_names = set(frozen_params.keys())
     ctx._call_input_param_literals = dict(frozen_params)
 
@@ -656,18 +556,6 @@ def _bind_jaxpr_outputs(
     _LayoutAdapter(ctx).bind_outputs(jpr, outputs_as_nchw=outputs_as_nchw)
 
 
-def _function_for_messages(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """Return what JAX can name in its errors: a function, not an object.
-
-    JAX reads the name and the file of a function, also of one that a transformation
-    such as ``jax.jit`` wraps. For another object, that function is its ``__call__``.
-    """
-    functions = (FunctionType, MethodType, BuiltinFunctionType, partial)
-    if isinstance(fn, functions) or inspect.getattr_static(fn, "__wrapped__", None):
-        return fn
-    return cast(Callable[..., Any], getattr(fn, "__call__"))
-
-
 @contextmanager
 def _explain_undecided_sizes(inputs: Sequence[jax.ShapeDtypeStruct]) -> Iterator[None]:
     """Add a hint if JAX cannot decide whether a shape fits for every unknown size."""
@@ -708,9 +596,10 @@ def _trace_to_jaxpr(
             )
     frozen_params: Dict[str, object] = dict(input_params or {})
     traced_output_names: list[str] = []
+    arguments = assemble(sds_list)
 
     def _wrapped(*xs: Any) -> Any:
-        result = fn(*xs, **frozen_params)
+        result = fn(*map(keep_order, arguments, xs), **frozen_params)
         traced_output_names[:] = (
             default_output_names(result)
             if output_names is None
@@ -718,15 +607,16 @@ def _trace_to_jaxpr(
         )
         return result
 
-    # JAX then names the function of the user, not this one, in its errors.
-    named = _function_for_messages(fn if source is None else source)
-    setattr(_wrapped, "__wrapped__", named)
+    name_in_errors(_wrapped, fn if source is None else source)
     if source is not None and source is not fn:
         # Declared state follows the arguments of ``source``.
         setattr(_wrapped, "__signature__", inspect.signature(fn))
-
-    with _activate_plugin_worlds(), _explain_undecided_sizes(sds_list):
-        closed = jax.make_jaxpr(_wrapped)(*assemble(sds_list))
+    with (
+        _activate_plugin_worlds(),
+        _explain_undecided_sizes(sds_list),
+        runtime_flag_scope(frozen_params),
+    ):
+        closed = trace_module_state(_wrapped, *arguments)
     if os.environ.get("J2O_PRINT_JAXPR", "0") == "1":
         try:
             print(f"JAXPR: {closed.jaxpr.pretty_print()}")
@@ -796,23 +686,25 @@ def to_onnx(
 
     ``inputs`` has one entry for each input of the model. ``assemble`` makes the
     arguments of ``fn`` from such a list, because an argument can be a pytree.
-    Errors name ``source``, the callable that the caller exports; ``fn`` may be a
-    wrapper around it.
+    Arrays are named after their place in ``source``, the callable that the
+    caller exports; ``fn`` may be a wrapper around it.
     """
-    trace = _trace_to_jaxpr(
-        fn=fn,
-        inputs=inputs,
-        input_params=input_params,
-        inputs_as_nchw=inputs_as_nchw,
-        outputs_as_nchw=outputs_as_nchw,
-        input_names=input_names,
-        output_names=output_names,
-        source=source,
-        assemble=assemble,
-    )
+    source_names = SourceNames(fn if source is None else source)
+    with source_names_scope(source_names):
+        trace = _trace_to_jaxpr(
+            fn=fn,
+            inputs=inputs,
+            input_params=input_params,
+            inputs_as_nchw=inputs_as_nchw,
+            outputs_as_nchw=outputs_as_nchw,
+            input_names=input_names,
+            output_names=output_names,
+            source=source,
+            assemble=assemble,
+        )
     # Typed PRNG keys have no ONNX dtype; in every prng_mode they travel as
     # their uint32 key data.
-    physical = physicalize_closed_jaxpr(trace.closed_jaxpr)
+    physical = drop_unused_state(physicalize_closed_jaxpr(trace.closed_jaxpr))
     if physical is not trace.closed_jaxpr:
         trace = replace(trace, closed_jaxpr=physical, jaxpr=physical.jaxpr)
     ctx = _create_ir_context(
@@ -822,9 +714,12 @@ def to_onnx(
         frozen_params=trace.frozen_params,
         record_primitive_calls_file=record_primitive_calls_file,
         state=state,
+        source_names=source_names,
     )
+    ctx.enter_module(None, program_scopes(source_names, trace.jaxpr))
     _bind_closed_jaxpr_constants(ctx, trace.jaxpr, trace.closed_jaxpr.consts)
     _bind_jaxpr_inputs(ctx, trace.jaxpr, inputs_as_nchw=trace.inputs_as_nchw)
+    ctx.locate_state(trace.jaxpr.invars)
 
     _lower_jaxpr_equations(ctx, trace.jaxpr)
     _bind_jaxpr_outputs(ctx, trace.jaxpr, outputs_as_nchw=trace.outputs_as_nchw)

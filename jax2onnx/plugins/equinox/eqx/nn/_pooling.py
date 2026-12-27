@@ -128,7 +128,6 @@ class EquinoxPoolPlugin(PrimitiveLeafPlugin):
             eqn,
             "AveragePool" if self._AVERAGES else "MaxPool",
             name=name,
-            output_name=f"{name.replace('_', '')}_out",
             spatial_axes=range(rank - len(eqn.params["window"]), rank),
             **eqn.params,
         )

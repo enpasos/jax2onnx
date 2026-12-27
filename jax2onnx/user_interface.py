@@ -97,11 +97,14 @@ from jax2onnx.converter.conversion_api import (
     to_onnx as to_onnx_impl,
 )
 from jax2onnx.converter.four_bit_weights import orient_four_bit_weights
+from jax2onnx.converter.interface_names import number_nodes
 from jax2onnx.converter.ir_postprocess import postprocess_ir_model
 from jax2onnx.converter.pytree_io import CallArguments
 from jax2onnx.converter.state_inputs import StateInput, prepare_state_inputs
 from jax2onnx.plugins.plugin_system import onnx_function as onnx_function_impl
+from jax2onnx.plugins.plugin_system import undecorated
 from jax2onnx.plugins.jax.random._prng_mode import (
+    DEFAULT_PRNG_MODE,
     PrngMode,
     normalize_prng_mode,
     prng_mode_scope,
@@ -441,7 +444,7 @@ def to_onnx(
     output_names: Optional[Sequence[str]] = None,
     export_mode: ExportMode = "standard",
     normalization_mode: NormalizationMode = "auto",
-    prng_mode: PrngMode = "onnx",
+    prng_mode: PrngMode = DEFAULT_PRNG_MODE,
     state: Optional[Sequence[StateInput]] = None,
     allow_unused_state: bool = False,
     **removed_options: Never,
@@ -462,8 +465,9 @@ def to_onnx(
             after its path, for example `in_0.encoder.mean`. A typed PRNG key
             becomes a `uint32` input with the words of the key.
         input_params: Keyword arguments for `fn`, such as
-            `{"deterministic": True}`. They are fixed at export. If a dropout layer
-            or an ONNX function receives such a value, it becomes a graph input.
+            `{"deterministic": True}`. They are fixed at export. Only a flag, `True`
+            or `False`, that a dropout layer or an ONNX function receives becomes a
+            graph input.
         model_name: Name of the ONNX graph.
         opset: Target ONNX opset.
         record_primitive_calls_file: Path of a file to which the export writes each
@@ -503,6 +507,8 @@ def to_onnx(
         TypeError: If an argument is unknown or has the wrong type.
         ValueError: If an argument has an invalid value, or if `output_path` is
             missing for `return_mode="file"`.
+        UnfaithfulExportError: If the model would behave differently from `fn`. The
+            message explains the difference and lists the ways to proceed.
 
     Example:
         ```python
@@ -622,6 +628,8 @@ def to_onnx(
                 f"output_names collide with names reserved by input_params: {names}."
             )
 
+    # The main graph shows the operations of the exported function itself.
+    fn = undecorated(fn)
     reserved_state_names = set(param_map)
     reserved_state_names.update(
         normalized_input_names
@@ -692,6 +700,7 @@ def to_onnx(
             result, result.graph.inputs[len(normalized_inputs) : len(export_inputs)]
         )
     orient_four_bit_weights(result.graph, protected)
+    number_nodes(result)
     if normalized_mode == "ir":
         return result
     if normalized_mode == "file":

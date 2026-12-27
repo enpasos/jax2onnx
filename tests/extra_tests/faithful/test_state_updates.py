@@ -15,7 +15,7 @@ import numpy as np
 import onnxruntime as ort
 import pytest
 
-from jax2onnx import allclose, to_onnx
+from jax2onnx import UnfaithfulExportError, allclose, to_onnx
 
 _STEPS = 3
 
@@ -165,3 +165,47 @@ def test_layouts_refer_to_arguments() -> None:
     assert shapes == {"in_0.offset": [3], "in_0.scale": [3], "in_1": [1, 3, 8, 6]}
     with pytest.raises(ValueError, match="Input 0 is a pytree"):
         to_onnx(fn, [{"scale": (3,)}, (1, 8, 6, 3)], inputs_as_nchw=[0])
+
+
+def test_eval_mode_exports_inference() -> None:
+    model = _Model(nnx.Rngs(0))
+    model.eval()
+    exported = to_onnx(model, [("B", 6)])
+    batch = _batches(6)[0]
+    session = ort.InferenceSession(exported.SerializeToString())
+    (actual,) = session.run(None, {"in_0": batch})
+    np.testing.assert_allclose(actual, np.asarray(model(batch)), rtol=1e-5, atol=1e-5)
+
+
+def test_assigned_variables_are_explained() -> None:
+    with pytest.raises(UnfaithfulExportError, match="assigns a new value") as caught:
+        to_onnx(_Counter(), [(2, 3)])
+    assert caught.value.operation == "_Counter"
+
+
+@pytest.mark.parametrize(
+    ("fn", "operation"),
+    [
+        (lambda x: jax.pure_callback(np.sin, x, x), "jax.pure_callback"),
+        (
+            lambda x: jax.experimental.io_callback(np.sin, x, x),
+            "jax.experimental.io_callback",
+        ),
+    ],
+)
+def test_python_callbacks_are_explained(
+    fn: Callable[[jax.Array], jax.Array], operation: str
+) -> None:
+    with pytest.raises(UnfaithfulExportError) as caught:
+        to_onnx(fn, [(2, 3)])
+    assert caught.value.operation == operation
+    # The error names the line that made the call.
+    assert any("test_state_updates.py" in note for note in caught.value.__notes__)
+
+
+def test_the_error_is_a_not_implemented_error() -> None:
+    error = UnfaithfulExportError("op", "it differs.", ["first", "second"])
+    assert isinstance(error, NotImplementedError)
+    assert str(error) == (
+        "op: it differs.\nTo proceed, choose one:\n  - first\n  - second"
+    )

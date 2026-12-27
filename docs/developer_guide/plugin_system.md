@@ -91,7 +91,7 @@ The context `ctx` provides these methods:
 | `allocate_value_for_var(var)` | Create an output |
 | `bind_value_for_var(var, value)` | Connect an output with its value |
 | `builder` | Add nodes and constants; see [ONNX IR Builder](advanced_topics/onnx_ir_builder.md) |
-| `fresh_name(base)` | Create a unique name |
+| `fresh_name(base)` | Create a unique name for a value |
 | `cast_like(value, other)` | Cast to the dtype of another value |
 | `try_evaluate_const(var)` | Get the number of an input as a NumPy array if it is known at export, otherwise `None` |
 | `opset`, `normalization_mode` | Settings of the export |

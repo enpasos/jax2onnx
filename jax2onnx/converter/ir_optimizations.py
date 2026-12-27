@@ -1950,7 +1950,7 @@ def rewrite_mul_sigmoid_as_swish_ir(graph: ir.Graph) -> None:
                 inputs=[x_val],
                 outputs=[new_out],
                 # The Sigmoid can stay and serve several products.
-                name=(node.name or "Mul").replace("Mul", "Swish"),
+                name=node.name,
                 metadata_props=dict(node.metadata_props),
             )
             graph.insert_before(node, swish_node)
@@ -2445,7 +2445,7 @@ def _run_in_body(runner: GraphOptimizer, body: ir.Graph, names: FreshNames) -> N
             body.outputs[index] = result
             body.remove(node, safe=True)
         else:
-            node.name = names.fresh("Identity")
+            node.name = returned[index].name
             node.outputs[0].name = names.fresh(f"{result.name}_copy")
 
 

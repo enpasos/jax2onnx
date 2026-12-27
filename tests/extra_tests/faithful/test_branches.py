@@ -1,4 +1,4 @@
-# tests/extra_tests/test_branch_results.py
+# tests/extra_tests/faithful/test_branches.py
 
 """Branches and loops that return the same value more than once."""
 
@@ -89,3 +89,20 @@ def _assert_matches(function: Callable[..., Any], *inputs: np.ndarray) -> None:
 )
 def test_repeated_results(function: Callable[..., Any]) -> None:
     _assert_matches(function, _X)
+
+
+def test_second_derivative_of_a_branch() -> None:
+    def loss(x: Any) -> Any:
+        return lax.cond(x[0] > 0, lambda v: v * jnp.exp(v), lambda v: v, x).sum()
+
+    _assert_matches(lambda x: jax.jvp(jax.grad(loss), (x,), (x,))[1], _X)
+
+
+def test_derivative_of_a_triangular_solve() -> None:
+    # ONNX Runtime 1.32.0 refuses a Sum behind the Gemm of the loop.
+    def solve(a: Any, b: Any) -> Any:
+        return lax.linalg.triangular_solve(a, b, left_side=True, lower=True)
+
+    a = np.array([[2, 0], [1, 3]], np.float32)
+    b = np.array([[2, 4, 6], [3, 6, 9]], np.float32)
+    _assert_matches(lambda a, b: jax.jvp(solve, (a, b), (a, b))[1], a, b)

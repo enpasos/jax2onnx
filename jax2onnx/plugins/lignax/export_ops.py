@@ -181,7 +181,9 @@ class DequantizeLinearPlugin(PrimitiveLeafPlugin):
             zero_point,
             axis=eqn.params["axis"],
             block_size=eqn.params["block_size"],
-            output=ctx.allocate_value_for_var(out_var),
+            output=ctx.allocate_value_for_var(
+                out_var, name_hint=ctx.fresh_name("dequantized")
+            ),
         )
         ctx.bind_value_for_var(out_var, result)
 
@@ -312,6 +314,8 @@ class QuantizeDequantizeLinearPlugin(PrimitiveLeafPlugin):
             zero_point,
             axis=axis,
             block_size=block_size,
-            output=ctx.allocate_value_for_var(out_var),
+            output=ctx.allocate_value_for_var(
+                out_var, name_hint=ctx.fresh_name("dequantized")
+            ),
         )
         ctx.bind_value_for_var(out_var, result)

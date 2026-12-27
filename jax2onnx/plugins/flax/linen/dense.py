@@ -309,7 +309,9 @@ class DensePlugin(PrimitiveLeafPlugin):
             _stamp_type_and_shape(gemm_input, x2d_dims)
             _ensure_value_metadata(ctx, gemm_input)
 
-        gemm_output_name = ctx.fresh_name("gemm_output" if need_flatten else "out")
+        gemm_output_name = ctx.fresh_name(
+            "gemm_output" if need_flatten else "dense_out"
+        )
         gemm_inputs = [gemm_input, k_val]
         if use_bias and b_val is not None:
             gemm_inputs.append(b_val)
@@ -357,7 +359,7 @@ class DensePlugin(PrimitiveLeafPlugin):
             final_output = builder.Reshape(
                 gemm_result,
                 final_shape_c,
-                _outputs=[ctx.fresh_name("out")],
+                _outputs=[ctx.fresh_name("dense_out")],
             )
             if result_dtype is not None:
                 final_output.type = ir.TensorType(result_dtype)
@@ -409,7 +411,7 @@ class DensePlugin(PrimitiveLeafPlugin):
         final_output = builder.Reshape(
             gemm_result,
             final_shape,
-            _outputs=[ctx.fresh_name("out")],
+            _outputs=[ctx.fresh_name("dense_out")],
         )
         if result_dtype is not None:
             final_output.type = ir.TensorType(result_dtype)

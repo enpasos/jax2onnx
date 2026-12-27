@@ -164,21 +164,21 @@ def test_vmap_over_a_layer_with_one_mask_for_all(batch: int) -> None:
     assert_matches_jax(jax.vmap(lambda x: layer(x, mask=mask)), x, atol=1e-5)
 
 
-def test_dropout_of_attention_is_off_for_inference() -> None:
+@pytest.mark.parametrize("sow", [False, True])
+def test_dropout_of_attention_is_off_for_inference(sow: bool) -> None:
     layer = _nnx(dropout_rate=0.5, deterministic=True)
-    assert_matches_jax(lambda x: layer(x), _X, atol=1e-5)
+    assert_matches_jax(lambda x: layer(x, sow_weights=sow), _X, atol=1e-5)
 
 
 def test_decoding_step_with_a_cache() -> None:
     layer = nnx.MultiHeadAttention(2, 8, decode=True, rngs=nnx.Rngs(0))
     layer.init_cache((2, 5, 8))
     graphdef, params, cache = nnx.split(layer, nnx.Param, ...)
-    arrays, structure = jax.tree.flatten(cache)
 
-    def step(x: jax.Array, *arrays: jax.Array) -> tuple[jax.Array, ...]:
-        model = nnx.merge(graphdef, params, jax.tree.unflatten(structure, arrays))
+    def step(state: nnx.State, x: jax.Array) -> tuple[jax.Array, nnx.State]:
+        model = nnx.merge(graphdef, params, state)
         result = model(x)
-        return result, *jax.tree.leaves(nnx.state(model, nnx.Not(nnx.Param)))
+        return result, nnx.state(model, nnx.Not(nnx.Param))
 
-    _, *arrays = step(jnp.asarray(_X[:, :1]), *arrays)
-    assert_matches_jax(step, _X[:, 1:2], *arrays, atol=1e-5)
+    _, after_one = step(cache, _X[:, :1])
+    assert_matches_jax(step, after_one, _X[:, 1:2], atol=1e-5)

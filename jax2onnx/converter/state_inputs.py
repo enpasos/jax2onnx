@@ -11,7 +11,8 @@ finished, each array becomes the default initializer of its input.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 import re
 from typing import Any, Final
@@ -20,7 +21,11 @@ import jax
 import numpy as np
 import onnx_ir as ir
 
-from jax2onnx._compat.jax import Tracer
+from jax2onnx._compat.jax import Tracer, Var
+from jax2onnx.plugins._module_state import watch_callable
+
+from .pytree_io import keep_order
+from .source_names import active_source_names
 
 RESERVED_METADATA_PREFIX: Final[str] = "pkg.jax2onnx."
 _NAME_PATTERN: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -64,7 +69,8 @@ class StateInput:
             raise TypeError(
                 f"StateInput {self.name!r} needs a concrete jax.Array, got "
                 f"{type(self.array).__name__}. Convert NumPy leaves of the model "
-                "with jnp.asarray before the export."
+                "with jnp.asarray before the export, and pass the array of a Flax "
+                "NNX variable, such as model.kernel[...]."
             )
         if np.issubdtype(self.array.dtype, np.complexfloating):
             raise TypeError(f"StateInput {self.name!r} cannot be complex.")
@@ -142,6 +148,7 @@ class StateInputs:
                     "already declares."
                 )
 
+        self._fn = fn
         leaves, self._treedef = jax.tree_util.tree_flatten(fn)
         self._leaves: tuple[Any, ...] = tuple(leaves)
         self._positions: tuple[tuple[int, ...], ...] = tuple(
@@ -178,14 +185,22 @@ class StateInputs:
             for entry in self._entries
         ]
 
+    def arrays(self, inputs: Sequence[Var]) -> Iterator[tuple[Var, jax.Array]]:
+        """The ``inputs`` of the traced program that are state, which come last."""
+        state = inputs[len(inputs) - len(self._entries) :]
+        return zip(state, (entry.array for entry in self._entries))
+
     def traced(self, *args: Any, **kwargs: Any) -> Any:
         """Call the exported callable with its declared leaves replaced."""
         leaves = list(self._leaves)
         for index, positions in enumerate(self._positions):
             for position in positions:
                 leaves[position] = args[self._data_input_count + index]
-        fn = jax.tree_util.tree_unflatten(self._treedef, leaves)
-        return fn(*args[: self._data_input_count], **kwargs)
+        fn = keep_order(self._fn, jax.tree_util.tree_unflatten(self._treedef, leaves))
+        watch_callable(fn)
+        names = active_source_names()
+        with nullcontext() if names is None else names.including(fn):
+            return fn(*args[: self._data_input_count], **kwargs)
 
     def reject_captured(self, array: object) -> None:
         """Fail when state reaches a traced scope as a captured constant."""
@@ -198,10 +213,8 @@ class StateInputs:
             )
         if isinstance(array, Tracer):
             raise StateCaptureError(
-                "A traced value is captured inside an ONNX function body. An "
-                "@onnx_function module cannot read declared state from itself; "
-                "leave its arrays undeclared or pass state to a free "
-                "@onnx_function as an argument."
+                "A value that depends on declared state is captured as a constant. "
+                "Pass the state to this part of the program as an argument."
             )
 
     def attach_defaults(

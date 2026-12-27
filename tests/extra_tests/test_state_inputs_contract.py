@@ -1174,10 +1174,16 @@ def test_K8_ir_save_preserves_external_state_metadata(tmp_path: Path) -> None:
     )
 
 
-def test_K11_declared_state_inside_a_function_module_fails() -> None:
+def test_declared_state_inside_a_function_module_is_an_input_of_the_function() -> None:
     model = FunctionBlock(W(4))
-    with pytest.raises(StateCaptureError, match="ONNX function body"):
-        _export(model, [StateInput(model.w, "w")])
+    exported = _export(model, [StateInput(model.w, "w")])
+    (function,) = exported.functions
+    (call,) = exported.graph.node
+    assert list(function.input) == ["x", "w"] and list(call.input) == ["in_0", "w"]
+    x, w = np.asarray(X(4)), np.asarray(W(4)) * 3
+    np.testing.assert_allclose(
+        _run(exported, {"in_0": x, "w": w})[0], np.tanh(x * w), rtol=1e-6
+    )
 
 
 def test_K11_layout_options_cannot_address_state() -> None:

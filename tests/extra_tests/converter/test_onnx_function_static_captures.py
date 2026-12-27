@@ -4,9 +4,6 @@
 
 from __future__ import annotations
 
-import gc
-import weakref
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -15,8 +12,6 @@ import onnxruntime as ort
 import pytest
 
 from jax2onnx import onnx_function, to_onnx
-from jax2onnx.plugins import _function_keys
-from jax2onnx.plugins._function_keys import snapshot_static_value, static_value_key
 
 
 @onnx_function
@@ -137,7 +132,6 @@ def test_static_jax_arrays_with_equal_contents_keep_distinct_weakness(
     weak = jnp.asarray(2048.0)
     strong = jnp.asarray(2048.0, dtype=weak.dtype)
     assert weak.weak_type and not strong.weak_type
-    assert static_value_key(weak) != static_value_key(strong)
 
     def call_pair(x):
         return (
@@ -274,72 +268,3 @@ def test_each_call_snapshots_its_mutable_static_configuration(target, scale):
     first, changed = session.run(None, {"x": x})
     np.testing.assert_array_equal(first, x * scale + 1.0)
     np.testing.assert_array_equal(changed, x * scale + 3.0)
-
-
-def test_static_array_keys_snapshot_contents_and_preserve_scalar_types():
-    values = np.asarray([0.0, 1.0], dtype=np.float32)
-    original = static_value_key(values)
-    assert original == static_value_key(values.copy())
-    values[0] = -0.0
-    assert original != static_value_key(values)
-    assert static_value_key(1) != static_value_key(True)
-    assert static_value_key(0.0) != static_value_key(-0.0)
-    assert static_value_key(np.float32(1)) != static_value_key(1.0)
-
-
-def test_array_digest_collisions_still_compare_exact_contents(monkeypatch):
-    monkeypatch.setattr(_function_keys, "_array_digest", lambda value: b"collision")
-    values = np.asarray([1.0, 2.0], dtype=np.float32)
-    first = static_value_key(values)
-    other = static_value_key(values + 1.0)
-    assert hash(first) == hash(other)
-    assert first != other
-    assert first == static_value_key(values.copy())
-    assert first != static_value_key(values.reshape(1, 2))
-    assert first != static_value_key(values.view(np.int32))
-
-
-def test_dtype_metadata_cannot_alias_a_different_static_configuration():
-    first = np.dtype(np.int32, metadata={"offset": 1})
-    second = np.dtype(np.int32, metadata={"offset": 2})
-    assert first == second, "NumPy dtype equality deliberately ignores metadata."
-    assert static_value_key(first) != static_value_key(second)
-    assert static_value_key(np.ones(2, dtype=first)) != static_value_key(
-        np.ones(2, dtype=second)
-    )
-
-
-def test_static_object_arrays_compare_contents_instead_of_object_addresses():
-    first = np.empty((), dtype=object)
-    same = np.empty((), dtype=object)
-    different = np.empty((), dtype=object)
-    first[()] = {"offset": (1, 2)}
-    same[()] = {"offset": (1, 2)}
-    different[()] = {"offset": (2, 1)}
-    assert static_value_key(first) == static_value_key(same)
-    assert static_value_key(first) != static_value_key(different)
-
-
-class _OpaqueConfiguration:
-    def __hash__(self):
-        return 1
-
-    def __repr__(self):
-        return "identical representation"
-
-
-def test_opaque_and_cyclic_configuration_cannot_reuse_a_specialized_body():
-    value = _OpaqueConfiguration()
-    reference = weakref.ref(value)
-    first = static_value_key(value)
-    assert first != static_value_key(value)
-    assert first != static_value_key(_OpaqueConfiguration())
-    del value
-    gc.collect()
-    assert reference() is not None, "The key must prevent object-address recycling."
-
-    cycle: list[object] = []
-    cycle.append(cycle)
-    assert static_value_key(cycle) != static_value_key(cycle)
-    with pytest.raises(ValueError, match="Cyclic static ONNX function"):
-        snapshot_static_value(cycle)

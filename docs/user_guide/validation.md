@@ -94,7 +94,7 @@ larger differences are known.
 
 ## Check an installation
 
-This command exports 15 small JAX, Flax and Equinox models, runs them with several
+This command exports 16 small JAX, Flax and Equinox models, runs them with several
 input sizes and compares the results with JAX. It needs no checkout of the
 repository:
 

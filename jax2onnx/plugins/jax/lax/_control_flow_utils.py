@@ -169,18 +169,16 @@ def _extract_shape_dims(
 
 def create_loop_header_inputs(
     ctx: NativeLoweringContext,
-    *,
-    prefix: str,
 ) -> tuple[ir.Value, ir.Value]:
     """Create ``Loop`` iteration/condition inputs for a subgraph context."""
 
     iter_input = ir.Value(
-        name=ctx.fresh_name(f"{prefix}_iter"),
+        name=ctx.fresh_name("iteration"),
         type=ir.TensorType(ir.DataType.INT64),
         shape=IRShape(()),
     )
     cond_input = ir.Value(
-        name=ctx.fresh_name(f"{prefix}_cond_in"),
+        name=ctx.fresh_name("condition"),
         type=ir.TensorType(ir.DataType.BOOL),
         shape=IRShape(()),
     )

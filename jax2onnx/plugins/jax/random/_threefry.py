@@ -22,6 +22,7 @@ import numpy as np
 import onnx_ir as ir
 
 from jax2onnx._compat.jax import prng_impl
+from jax2onnx.converter.faithfulness import UnfaithfulExportError
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins._ir_shapes import DimInput, _stamp_type_and_shape
 from jax2onnx.plugins._utils import cast_value_to_dtype
@@ -30,6 +31,7 @@ from jax2onnx.plugins.jax.lax._index_utils import (
     _const_i64,
     _lower_i64_vector,
 )
+from jax2onnx.plugins.jax.random._prng_mode import random_choices
 
 _U32: Final[ir.DataType] = ir.DataType.UINT32
 _ROTATIONS: Final[tuple[tuple[int, int, int, int], ...]] = (
@@ -49,10 +51,11 @@ Shape = tuple[DimInput, ...]
 
 def require_partitionable() -> None:
     if not bool(jax.config.jax_threefry_partitionable):
-        raise NotImplementedError(
-            "prng_mode='threefry' reproduces JAX with "
-            "jax_threefry_partitionable=True (the JAX default). Enable it, or "
-            "export with prng_mode='onnx'."
+        raise UnfaithfulExportError(
+            "jax.random with jax_threefry_partitionable=False",
+            "the exported model draws the numbers JAX gives with "
+            "jax_threefry_partitionable=True (the JAX default).",
+            random_choices("enable jax_threefry_partitionable"),
         )
 
 
@@ -60,9 +63,10 @@ def require_threefry_impl(impl: Any, what: str) -> None:
     """Reject another generator, whose numbers Threefry cannot give."""
     name = getattr(impl, "name", None)
     if name != _THREEFRY_IMPL:
-        raise NotImplementedError(
-            f"{what}: jax2onnx lowers keys of JAX's default '{_THREEFRY_IMPL}' "
-            f"generator only; got a key of '{name}'."
+        raise UnfaithfulExportError(
+            f"{what} with a key of the '{name}' generator",
+            f"jax2onnx reproduces JAX's default '{_THREEFRY_IMPL}' generator only.",
+            random_choices(f"use a '{_THREEFRY_IMPL}' key"),
         )
 
 
@@ -73,9 +77,11 @@ def require_threefry_key(key_aval: Any, what: str) -> None:
 def _require_opset(ctx: LoweringContextProtocol) -> None:
     opset = int(getattr(ctx.builder, "opset", 21))
     if opset < _MIN_OPSET:
-        raise NotImplementedError(
-            "The Threefry lowering of jax.random uses BitwiseXor and BitwiseOr, "
-            f"which require opset {_MIN_OPSET} or newer; got opset {opset}."
+        raise UnfaithfulExportError(
+            f"jax.random with opset {opset}",
+            "reproducing JAX's Threefry generator needs BitwiseXor and BitwiseOr, "
+            f"which exist from opset {_MIN_OPSET}.",
+            random_choices(f"export with opset={_MIN_OPSET} or newer"),
         )
 
 

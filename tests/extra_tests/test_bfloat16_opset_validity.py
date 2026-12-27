@@ -322,7 +322,8 @@ def test_random_numbers_are_drawn_in_float32(opset: int) -> None:
     def noisy(x: jax.Array) -> jax.Array:
         return x + jax.random.normal(jax.random.PRNGKey(0), x.shape, dtype=x.dtype)
 
-    model = to_onnx(noisy, [jnp.asarray(_array((2, 3), seed=0))], opset=opset)
+    x = jnp.asarray(_array((2, 3), seed=0))
+    model = to_onnx(noisy, [x], opset=opset, prng_mode="onnx")
     onnx.checker.check_model(model, full_check=True)
     (generator,) = [n for n in model.graph.node if n.op_type == "RandomNormal"]
     assert {a.name: a.i for a in generator.attribute}["dtype"] == onnx.TensorProto.FLOAT
