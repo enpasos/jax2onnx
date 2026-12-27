@@ -298,6 +298,31 @@ def test_a_result_can_be_a_part_of_the_changed_model(
             np.testing.assert_allclose(value, wanted, rtol=1e-6)
 
 
+class _Tree(nnx.Module):
+    """Has dictionaries that refer to each other, which JAX cannot flatten."""
+
+    def __init__(self, rngs: nnx.Rngs) -> None:
+        self.tree: dict[str, Any] = {"below": []}
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        self.tree["below"].append({"above": self.tree})
+        return x * len(self.tree["below"])
+
+
+@onnx_function
+class _FunctionTree(_Tree):
+    pass
+
+
+@pytest.mark.parametrize("kind", [_Tree, _FunctionTree])
+def test_dictionaries_can_refer_to_each_other(kind: Callable[..., Any]) -> None:
+    model = kind(nnx.Rngs(0))
+    exported = to_onnx(lambda x: model(model(x)), [(2, 3)])
+    assert model.tree == {"below": []}
+    x = np.ones((2, 3), np.float32)
+    np.testing.assert_array_equal(_run(exported, x), 2 * x)
+
+
 @onnx_function
 class _FunctionLayers(nnx.Module):
     def __init__(self, rngs: nnx.Rngs) -> None:

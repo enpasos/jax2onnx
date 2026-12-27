@@ -494,6 +494,32 @@ def test_a_function_can_change_a_copy_of_its_argument() -> None:
     _check(lambda x: function(function({"x": x, "pair": (x + 1, [x, None])})))
 
 
+@jax.tree_util.register_pytree_node_class
+class _Node:
+    """A part of a tree that also knows the part above it."""
+
+    def __init__(self, weight: jax.Array, below: tuple[_Node, ...] = ()) -> None:
+        self.weight, self.below = weight, below
+        self.above: _Node | None = None
+        for node in below:
+            node.above = self
+
+    def tree_flatten(self) -> tuple[Any, None]:
+        return (self.weight, self.below), None
+
+    @classmethod
+    def tree_unflatten(cls, _: None, parts: Any) -> _Node:
+        return cls(*parts)
+
+
+def test_the_parts_of_an_argument_can_refer_to_each_other() -> None:
+    @onnx_function
+    def total(node: _Node, x: jax.Array) -> jax.Array:
+        return sum((total(part, x) for part in node.below), node.weight * x)
+
+    _check(lambda x: total(_Node(x + 1, (_Node(x * 2), _Node(x - 1))), x))
+
+
 def test_a_function_without_an_array_result_adds_no_node() -> None:
     @onnx_function
     def report(x: jax.Array) -> None:

@@ -287,22 +287,26 @@ def _split_arguments(
     return (positional, keywords), operands, names
 
 
-def _containers(value: Any) -> Iterator[tuple[Any, dict[Any, Any]]]:
+def _containers(value: Any) -> list[tuple[Any, dict[Any, Any]]]:
     """The containers in ``value`` that can change, each with its parts."""
-    if is_module(value):
-        return
-    if isinstance(value, dict):
-        parts = value
-    elif isinstance(value, (list, tuple)):
-        parts = dict(enumerate(value))
-    elif jax.tree_util.treedef_is_leaf(jax.tree.structure(value)):
-        return
-    else:
-        parts = getattr(value, "__dict__", {})
-    if not isinstance(value, tuple):
-        yield value, dict(parts)
-    for part in parts.values():
-        yield from _containers(part)
+    found: dict[int, tuple[Any, dict[Any, Any]]] = {}
+    pending = [value]
+    while pending:
+        value = pending.pop()
+        if id(value) in found or is_module(value):
+            continue  # For example a node of a tree that also knows its parent.
+        if isinstance(value, dict):
+            parts = dict(value)
+        elif isinstance(value, (list, tuple)):
+            parts = dict(enumerate(value))
+        elif jax.tree_util.treedef_is_leaf(jax.tree.structure(value)):
+            continue
+        else:
+            parts = dict(getattr(value, "__dict__", {}))
+        if not isinstance(value, tuple):
+            found[id(value)] = value, parts
+        pending.extend(parts.values())
+    return list(found.values())
 
 
 def _is_changed(container: Any, parts: dict[Any, Any]) -> bool:
@@ -312,7 +316,7 @@ def _is_changed(container: Any, parts: dict[Any, Any]) -> bool:
         now = dict(enumerate(container))
     else:
         # Other values of an object do not count, for example its stored hash.
-        parts = {name: part for name, part in parts.items() if name[0] != "_"}
+        parts = {k: part for k, part in parts.items() if not k.startswith("_")}
         now = {name: getattr(container, name, None) for name in parts}
     return now.keys() != parts.keys() or any(
         now[key] is not part for key, part in parts.items()
@@ -326,7 +330,7 @@ def _unchanged(function: str, arguments: Mapping[str, Any]) -> Iterator[None]:
     The call receives a copy that contains the arrays of its own trace, so the calling
     program would not see the change. Modules are not copied.
     """
-    before = {name: list(_containers(value)) for name, value in arguments.items()}
+    before = {name: _containers(value) for name, value in arguments.items()}
     yield
     for name, containers in before.items():
         if any(_is_changed(*container) for container in containers):

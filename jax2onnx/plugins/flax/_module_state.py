@@ -153,11 +153,23 @@ def _equal(first: object, second: object) -> bool:
         return False
 
 
+def _holds_itself(value: object, outer: tuple[object, ...] = ()) -> bool:
+    """Whether a dictionary or list is a part of itself, which JAX cannot flatten."""
+    if not isinstance(value, (dict, list, tuple)):
+        return False
+    if any(value is container for container in outer):
+        return True
+    parts = value.values() if isinstance(value, dict) else value
+    return any(_holds_itself(part, (*outer, value)) for part in parts)
+
+
 def _new_arrays(old: object, new: object) -> list[tuple[Any, Any]] | None:
     """Pairs of replaced arrays; ``None`` if ``new`` differs in another way.
 
     An array in a new entry of a dictionary or list replaces ``None``.
     """
+    if _holds_itself(old) or _holds_itself(new):
+        return None
     old_leaves, old_tree = tree_flatten_with_path(old, is_leaf=_is_object)
     new_leaves, new_tree = tree_flatten_with_path(new, is_leaf=_is_object)
     partners = dict(old_leaves)
@@ -176,6 +188,14 @@ def _new_arrays(old: object, new: object) -> list[tuple[Any, Any]] | None:
         elif _is_object(before) or _is_object(after) or not _equal(before, after):
             return None
     return replaced
+
+
+def _arrays(value: object) -> list[Any]:
+    """The arrays in a new entry of a dictionary or list."""
+    if _holds_itself(value):
+        return []
+    leaves = jax.tree.leaves(value, is_leaf=_is_object)
+    return [leaf for leaf in leaves if isinstance(leaf, (jax.Array, np.ndarray))]
 
 
 def _same_constant(first: Any, second: Any) -> bool:
@@ -200,13 +220,16 @@ def _number_of_draws(counters: dict[Any, Any]) -> int:
 
 def _contains(value: object, part: object) -> bool:
     """Whether an attribute is ``part`` or a collection with it."""
-    if value is part:
-        return True
-    if isinstance(value, Mapping):
-        value = tuple(value.values())
-    return isinstance(value, (list, tuple)) and any(
-        _contains(entry, part) for entry in value
-    )
+    collections: dict[int, object] = {}
+    pending = [value]
+    while pending:
+        value = pending.pop()
+        if value is part:
+            return True
+        if isinstance(value, (Mapping, list, tuple)) and id(value) not in collections:
+            collections[id(value)] = value
+            pending.extend(value.values() if isinstance(value, Mapping) else value)
+    return False
 
 
 class SavedContainer:
@@ -262,10 +285,10 @@ class SavedContainer:
         replaced: list[tuple[Any, Any]] = []
         for key, after in entries.items():
             before = self.entries.get(key)
+            if before is after:
+                continue
             if before is None:
-                leaves = jax.tree.leaves(after, is_leaf=_is_object)
-                arrays = [x for x in leaves if isinstance(x, (jax.Array, np.ndarray))]
-                replaced += [(_REMOVED, array) for array in arrays]
+                replaced += [(_REMOVED, array) for array in _arrays(after)]
             elif (pairs := _new_arrays(before, after)) is None:
                 return None
             else:
