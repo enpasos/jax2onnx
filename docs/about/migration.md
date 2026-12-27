@@ -52,11 +52,12 @@ uses the ONNX random operators, as before:
 to_onnx(model, [("B", 3)], prng_mode="onnx")
 ```
 
-## Flags for attention layers
+## Flags for dropout
 
 A [flag in `input_params`](../user_guide/faithful_inference.md#a-flag-that-selects-the-mode-at-run-time)
-becomes an input of the model if a dropout layer reads it. For the dropout of an attention
-layer, the value was fixed during the export. Now it depends on the input, too, so a model
+becomes an input of the model if a dropout layer receives it. In two cases, the value was
+fixed during the export: for the dropout of an attention layer, and for an `nnx.Dropout`
+layer whose call also passes `rngs`. Now these layers depend on the input, too, so a model
 can have one more input:
 
 ```python

@@ -142,7 +142,8 @@ By default, the same key gives the same random bits as in JAX.
 ## A flag that selects the mode at run time
 
 A flag in `input_params` becomes an input of the model if a dropout layer or an attention
-layer with dropout reads it:
+layer with dropout receives it as an argument of the same name, that is `deterministic` in
+Flax and `inference` in Equinox:
 
 ```python
 dropout = nnx.Dropout(0.1, rngs=nnx.Rngs(0))

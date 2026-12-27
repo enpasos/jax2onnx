@@ -467,8 +467,9 @@ def to_onnx(
             becomes a `uint32` input with the words of the key.
         input_params: Keyword arguments for `fn`, such as
             `{"deterministic": True}`. They are fixed at export. Only a flag, `True`
-            or `False`, that a dropout layer or an ONNX function receives becomes a
-            graph input.
+            or `False`, that a dropout layer, an attention layer with dropout or an
+            ONNX function receives as an argument of the same name becomes a graph
+            input.
         model_name: Name of the ONNX graph.
         opset: Target ONNX opset.
         record_primitive_calls_file: Path of a file to which the export writes each
