@@ -56,6 +56,9 @@ their names and dtypes.
 - **Flax Linen modules can write to their variables,** for example to the cache of an
   attention layer, to a counter or with `sow`. The new values are further outputs of the
   ONNX function. Before, the export failed if a module with `@onnx_function` did this.
+- **Functions under `jax.vmap` can return a value that the whole batch shares,** such as
+  the new state of an Equinox `BatchNorm` with `out_axes=(0, None)`. Before, the export
+  failed with the message `vmap has mapped output but out_axes is None`.
 
 <a id="upcoming-version-0230"></a>
 
