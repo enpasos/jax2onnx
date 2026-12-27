@@ -66,7 +66,7 @@ their names and dtypes.
 
 Existing calls of `to_onnx` keep working. The inputs and outputs of an exported model keep
 their names and dtypes. Inside a model, weights and nodes have
-[new names](#readable-names), and [ONNX functions](#onnx-functions) can appear that were
+[new names](#readable-names), and [ONNX functions](#onnx-functions-0230) can appear that were
 missing before.
 
 ### Models to export again
@@ -96,6 +96,8 @@ They follow modules, attributes, dictionary keys, `jax.named_scope` and `checkpo
 | Input of an ONNX function | `f_in_0` | `x` |
 
 Transformations such as `jax.jit` and `nnx.remat` do not change the names.
+
+<a id="onnx-functions-0230"></a>
 
 ### ONNX functions
 
