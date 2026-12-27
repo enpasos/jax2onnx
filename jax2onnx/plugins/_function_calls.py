@@ -39,6 +39,7 @@ from jax2onnx._compat.jax import (
     bodies,
     explicit_x64_dtypes,
     fresh_var_like,
+    is_mapped,
     jaxpr_as_fun,
     live_equations,
     outside_named_scopes,
@@ -617,12 +618,28 @@ def _record_call(
 
 def record_batched_call(
     call: FunctionCall, operands: Sequence[Any], axes: Sequence[int | None], **axis: Any
-) -> FunctionCall:
-    """The same call for a batch, as ``jax.vmap`` computes it."""
-    batched = jax.vmap(call, in_axes=tuple(axes), **axis)
+) -> tuple[FunctionCall, list[int | None]]:
+    """The same call for a batch, as ``jax.vmap`` computes it, and the axes of its results.
+
+    A result that is the same for the whole batch has no axis, for example its mean.
+    """
+    result_axes: list[int | None] = []
+
+    def batched(*values: Any) -> list[Any]:
+        common: dict[int, Any] = {}  # the results without an axis
+
+        def mapped(*values: Any) -> dict[int, Any]:
+            results = dict(enumerate(call(*values)))
+            common.update((i, x) for i, x in results.items() if not is_mapped(x))
+            return {i: x for i, x in results.items() if i not in common}
+
+        results = jax.vmap(mapped, in_axes=tuple(axes), **axis)(*values) | common
+        result_axes[:] = [None if i in common else 0 for i in sorted(results)]
+        return [results[i] for i in sorted(results)]
+
     with outside_named_scopes(), _recorded_types_kept(call.body.jaxpr):
         body = jax.make_jaxpr(batched)(*(_specification(x) for x in operands))
-    return replace(call, body=body)
+    return replace(call, body=body), result_axes
 
 
 def computed_from_inputs(jaxpr: Jaxpr) -> set[int]:

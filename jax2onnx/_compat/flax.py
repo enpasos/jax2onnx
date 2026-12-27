@@ -10,7 +10,8 @@ restores Flax Linen modules, because an ONNX function can be traced several time
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, MutableMapping
+from collections.abc import Callable, Iterable, Mapping, MutableMapping
+from dataclasses import dataclass
 from typing import Any, Final, TypeAlias
 import weakref
 
@@ -273,3 +274,74 @@ class SavedLinenScope:
 
     def restore(self) -> None:
         self.assign((self._counters, self._adopted.existing()))
+
+
+@dataclass(frozen=True)
+class SavedDictionary:
+    """A dictionary with the entries that it has now. It stays the same object."""
+
+    dictionary: dict[str, Any]
+    entries: dict[str, Any]
+    path: tuple[str, ...] | None  # of its variables; None if it holds collections
+
+    def write(self) -> None:
+        self.dictionary.clear()
+        self.dictionary.update(self.entries)
+
+
+class SavedLinenVariables:
+    """The variables of bound Flax Linen modules, which a call can create or change.
+
+    They are in nested dictionaries, one for each module and collection. The scope of a
+    module refers to those that belong to it.
+    """
+
+    def __init__(self) -> None:
+        self._scopes: dict[int, Scope] = {}
+        self._saved: dict[int, SavedDictionary] = {}
+
+    def add(self, scope: Scope) -> None:
+        """Remember the variables of a module and of those around it."""
+        added: list[Scope] = []
+        outer: Scope | None = scope
+        while outer is not None and id(outer._variables) not in self._scopes:
+            self._scopes[id(outer._variables)] = outer
+            added.append(outer)
+            outer = outer.parent
+        for saved in self._dictionaries(added):
+            self._saved.setdefault(id(saved.dictionary), saved)
+
+    @staticmethod
+    def _dictionaries(scopes: Iterable[Scope]) -> list[SavedDictionary]:
+        found: dict[int, SavedDictionary] = {}
+
+        def add(values: dict[str, Any], path: tuple[str, ...]) -> None:
+            if id(values) in found:
+                return
+            found[id(values)] = SavedDictionary(values, dict(values), path)
+            for name, value in values.items():
+                if isinstance(value, dict):
+                    add(value, (*path, name))
+
+        for scope in scopes:
+            collections = scope._variables
+            found[id(collections)] = SavedDictionary(
+                collections, dict(collections), None
+            )
+            for name, values in collections.items():
+                if scope.is_mutable_collection(name) and isinstance(values, dict):
+                    add(values, scope.path)
+        return list(found.values())
+
+    def contents(self) -> list[SavedDictionary]:
+        """The dictionaries that the modules can use now, also the new ones."""
+        return self._dictionaries(self._scopes.values())
+
+    def before(self, dictionary: dict[str, Any]) -> dict[str, Any]:
+        """The entries that ``dictionary`` had, if it is not new."""
+        saved = self._saved.get(id(dictionary))
+        return {} if saved is None else saved.entries
+
+    def restore(self) -> None:
+        for saved in self._saved.values():
+            saved.write()

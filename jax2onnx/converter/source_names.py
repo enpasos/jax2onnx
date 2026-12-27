@@ -293,7 +293,8 @@ def _children(value: object) -> Iterator[_Child]:
                     yield "", part
         return
     if isinstance(value, linen_module) and value.scope is not None:
-        yield "", value.variables  # The module was bound to its variables.
+        # The module was bound to its variables.
+        yield from ((_Collection(name), part) for name, part in value.variables.items())
     try:
         entries = tree_flatten_with_path(value, is_leaf=lambda part: part is not value)
     except (TypeError, ValueError):  # For example keys that cannot be sorted.

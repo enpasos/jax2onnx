@@ -1,7 +1,7 @@
 # Roadmap
 
 This page describes the goals for version 1.0.0, what is already done for it, and the
-changes in the current version.
+changes in the upcoming and the current version.
 
 <a id="towards-jax2onnx-100"></a>
 
@@ -48,7 +48,7 @@ without surprises.
 
 ## Version 1.0.0 (in development)
 
-Version 1.0.0 contains all changes of [version 0.23.0](#current-version-0230). This
+Version 1.0.0 contains all changes of [version 0.24.0](#upcoming-version-0240). This
 section lists what else changes. [Migrating to 1.0](migration.md) shows what to change in
 your code.
 
@@ -75,13 +75,58 @@ your code.
   opset. The error explains what is missing.
 - **An internal error stops the export.** If a graph optimization failed, the model was
   returned half changed, with a warning in the log.
-- **`allclose` compares the dtypes.** It returns `False` if one is different. Version
-  0.23.0 only gives a warning.
+- **`allclose` compares the dtypes.** It returns `False` if one is different. Earlier
+  versions only give a warning, or none before 0.23.0.
 
 ### Predictable upgrades
 
 - **[Compatibility](compatibility.md)** states what stays the same in all 1.x releases:
   the Python interface, and the inputs and outputs of an exported model.
+
+## Upcoming version: 0.24.0
+
+Existing calls of `to_onnx` keep working. The inputs and outputs of an exported model keep
+their names and dtypes.
+
+### Models to export again
+
+Earlier versions exported the following programs without an error, but the models return
+other results than JAX. If you use a model that contains one of these programs, export it
+again.
+
+| The program contains | Wrong since |
+| --- | --- |
+| A class with two base classes: the first has `@onnx_function` and inherits its `__call__`, the second overrides this method | 0.9.0 |
+
+### ONNX functions
+
+- **Flax Linen modules can write to their variables,** for example to the cache of an
+  attention layer, to a counter or with `sow`. The new values are further outputs of the
+  ONNX function. Before, the export failed if a module with `@onnx_function` did this.
+- **Functions under `jax.vmap` can return a value that the whole batch shares,** such as
+  the new state of an Equinox `BatchNorm` with `out_axes=(0, None)`. Before, the export
+  failed with the message `vmap has mapped output but out_axes is None`.
+- **A class with `@onnx_function` can inherit its `__call__`,** and the program can take
+  the method from the class before the export, as `nn.remat(Block)` and `block.__call__`
+  do. Before, such a class lost its ONNX function.
+- **A decorated class that only derives from a layer of Flax or Equinox,** as in
+  `class Drop(nnx.Dropout)`, is exported like this layer. In version 0.23.0, the model lost
+  the input `deterministic`, and an active dropout or a `BatchNorm` in training mode
+  stopped the export.
+
+### Announcements for version 1.0
+
+- **Another flag becomes an input.** If only an attention layer with dropout, or an
+  `nnx.Dropout` whose call passes `rngs`, receives the flag `deterministic` from
+  `input_params`, the exported model does not have this flag as an input. From version 1.0,
+  it will. A `FutureWarning` now says how to
+  [keep the current behavior](../user_guide/faithful_inference.md#a-flag-that-selects-the-mode-at-run-time).
+
+### Installation
+
+The documentation now says how to install jax2onnx
+[without Flax and Equinox](dependencies.md#exports-without-flax-equinox-or-dm-pix), with
+pip and with uv. `pip install jax2onnx` still installs both.
 
 <a id="upcoming-version-0230"></a>
 
@@ -89,7 +134,7 @@ your code.
 
 Existing calls of `to_onnx` keep working. The inputs and outputs of an exported model keep
 their names and dtypes. Inside a model, weights and nodes have
-[new names](#readable-names), and [ONNX functions](#onnx-functions) can appear that were
+[new names](#readable-names), and [ONNX functions](#onnx-functions-0230) can appear that were
 missing before.
 
 ### Models to export again
@@ -119,6 +164,8 @@ They follow modules, attributes, dictionary keys, `jax.named_scope` and `checkpo
 | Input of an ONNX function | `f_in_0` | `x` |
 
 Transformations such as `jax.jit` and `nnx.remat` do not change the names.
+
+<a id="onnx-functions-0230"></a>
 
 ### ONNX functions
 

@@ -46,6 +46,33 @@ has not released the fix as of 2026-12-27.
 only those that the model uses. If a library is installed but cannot be imported, a
 warning names the reason, and models that do not use it can still be exported.
 
+An environment that exports only models without these libraries can leave them out,
+together with the packages that Flax needs. With pip, first install jax2onnx without its
+requirements, then the packages that every export needs:
+
+```bash
+pip install --no-deps jax2onnx
+pip install "jax<0.12.2" ml_dtypes onnx onnx-ir onnxruntime
+```
+
+pip then reports the packages that are missing. An export works without them. If your
+models use one of the libraries, add it to the second command, for example `equinox`.
+
+With [uv](https://docs.astral.sh/uv/concepts/resolution/#dependency-exclusions) 0.9.8 or
+newer, name the packages to leave out in the `pyproject.toml` of your project:
+
+```toml
+[tool.uv]
+exclude-dependencies = [
+    "dm-pix",
+    "equinox",
+    "flax",
+    "optax",
+    "orbax-checkpoint",
+    "orbax-export",
+]
+```
+
 ### Why jax2onnx requires ONNX IR 1.2.0
 
 Version 1.2.0 corrects three errors that affect exported models:

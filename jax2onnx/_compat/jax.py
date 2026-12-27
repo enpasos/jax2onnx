@@ -416,6 +416,15 @@ def ensure_batching_not_mapped_attr() -> Any:
 NOT_MAPPED: Any = ensure_batching_not_mapped_attr()
 
 
+def is_mapped(value: object) -> bool:
+    """Whether ``value`` has an axis of the ``jax.vmap`` that computes it.
+
+    JAX does not export the class of these tracers.
+    """
+
+    return getattr(value, "batch_dim", None) is not None
+
+
 def explicit_x64_dtypes(mode: str) -> ContextManager[None]:
     """Scope JAX's explicit-64-bit policy, not currently re-exported publicly."""
     from jax._src import config as jax_config
@@ -615,6 +624,7 @@ __all__ = [
     "explicit_x64_dtypes",
     "forwarded_atom",
     "fresh_var_like",
+    "is_mapped",
     "jax_core",
     "jax_core_ext",
     "jaxpr_as_fun",
