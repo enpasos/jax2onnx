@@ -24,9 +24,8 @@ def name_in_errors(wrapper: Callable[..., Any], function: Callable[..., Any]) ->
     such as ``jax.jit`` wraps. For another object, that function is its ``__call__``.
     """
     functions = (FunctionType, MethodType, BuiltinFunctionType, partial)
-    if not isinstance(function, functions) and not inspect.getattr_static(
-        function, "__wrapped__", None
-    ):
+    wraps = inspect.getattr_static(function, "__wrapped__", None) is not None
+    if not isinstance(function, functions) and not wraps:
         function = getattr(function, "__call__")
     setattr(wrapper, "__wrapped__", function)
 

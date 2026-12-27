@@ -239,7 +239,9 @@ def wrapped_function(value: object) -> object:
 
     ``__getattr__`` is not asked: a Flax Linen module would run ``setup``.
     """
-    if not callable(value) or not inspect.getattr_static(value, "__wrapped__", None):
+    if not callable(value):
+        return None
+    if inspect.getattr_static(value, "__wrapped__", None) is None:
         return None
     try:
         return getattr(value, "__wrapped__", None)

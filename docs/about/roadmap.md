@@ -130,7 +130,8 @@ happens. It computes what JAX computes at that moment.
 - **Random keys can be inputs,** as in `to_onnx(sample, [jax.random.key(0)])`. In the
   model, a key consists of its two `uint32` words.
 - **`jax.checkpoint` works with more programs:** with a loop or branch that uses a random
-  key, and under `jax.grad` with JAX versions before 0.12.
+  key, and under `jax.grad` with JAX versions before 0.12 or in a branch that creates a
+  random key.
 - **Layers in a dictionary keep their order with `state=`.** If a model runs over
   `layers.values()`, the exported model called the layers in alphabetical order and gave
   wrong results. This happened with a `dict` and with `nnx.Dict`.

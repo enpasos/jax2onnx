@@ -166,6 +166,8 @@ def test_explicit_complex_input_precision_is_retained(dtype):
 
 def test_generated_fp64_input_preserves_fixed_source_rounding(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    # The nightly run also uses ONNX Runtime Web, which is installed in the checkout.
+    monkeypatch.delenv("JAX2ONNX_VALIDATE_ONNXRUNTIME_WEB", raising=False)
     _, f64 = generate_test_params(
         {
             "testcase": "fixed_fp32_cancellation",
