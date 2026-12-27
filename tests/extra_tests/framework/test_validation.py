@@ -10,6 +10,7 @@ import itertools
 import json
 import math
 from pathlib import Path
+import re
 from typing import Any
 
 import jax
@@ -136,12 +137,11 @@ def test_markdown_report_explains_an_exceptional_tolerance() -> None:
     other.results["cpu"] = Outcome(None, 0.0)
     text = as_markdown(replace(report, cases=(*report.cases, other)))
 
-    single, double = text.split("### float64")
-    assert "*Permitted: 0.25 + 0.5 · \\|value\\|. Why*" in single
-    assert "`x\\|y`: float32[batch, 2]" in single
-    assert single.rstrip().endswith("| 1e-01 |")
-    assert "Why" not in double
-    assert double.rstrip().endswith("| 0 |")
+    models, single, double = re.split("### float..", text)
+    assert "| `example` | JAX: An example | `x\\|y`: float32[batch, 2] |" in models
+    assert "| `example` | 1e-01 |" in single
+    assert "- `example`: 0.25 + 0.5 · |value| is permitted. Why" in single
+    assert double.rstrip().endswith("| `example` | 0 |")
     assert "Failures" not in text
 
 
