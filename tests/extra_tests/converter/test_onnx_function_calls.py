@@ -405,6 +405,14 @@ def test_rules_for_derivatives_and_batches_do_not_separate_calls() -> None:
     assert len(_check(lambda x: ruled(x) + ruled(x + 1)).functions) == 1
 
 
+def _same_after_optimizations(x: jax.Array) -> dict[str, jax.Array]:
+    values = {"sine": jnp.sin(x), "same": jnp.sin(x), "input": x, "cosine": jnp.cos(x)}
+    return {
+        name: value if name == "sine" else value.reshape(1, 2)[0]
+        for name, value in values.items()
+    }
+
+
 @pytest.mark.parametrize(
     "result, names",
     [
@@ -412,9 +420,10 @@ def test_rules_for_derivatives_and_batches_do_not_separate_calls() -> None:
         (lambda x: {"b": x + 1, "a": (x, x * 2)}, ["b", "a.0", "a.1"]),
         (lambda x: _Pair(x + 1, x * 2), ["first", "second"]),
         (lambda x: (x, x, jnp.ones(2)), ["out_0", "out_1", "out_2"]),
+        (_same_after_optimizations, ["sine", "same", "input", "cosine"]),
         (lambda x: [x + 1, None, 3, "text"], ["out_0"]),
     ],
-    ids=["tuple", "dictionary", "named", "unchanged", "mixed"],
+    ids=["tuple", "dictionary", "named", "unchanged", "optimized", "mixed"],
 )
 def test_results_keep_their_structure(
     result: Callable[[jax.Array], Any], names: list[str]
@@ -449,6 +458,66 @@ def test_dictionaries_keep_the_order_of_their_entries() -> None:
 
     _check(program)
     _check(lambda x: weighted(OrderedDict(z=x, a=x + 1))["a"])
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda cache: cache.update(x=cache["x"] * 2),
+        lambda cache: cache["layers"].append(cache["x"]),
+        lambda cache: cache["layers"][0][1].pop("key"),
+    ],
+)
+def test_an_argument_that_changes_in_place_is_refused(
+    change: Callable[[dict[str, Any]], Any],
+) -> None:
+    @onnx_function
+    def function(x: jax.Array, cache: dict[str, Any]) -> jax.Array:
+        change(cache)
+        return x + 1
+
+    def program(x: jax.Array) -> Any:
+        cache = {"x": x, "layers": [(1, {"key": x})]}
+        return function(x, cache), cache
+
+    with pytest.raises(UnfaithfulExportError, match="its argument 'cache' in place"):
+        to_onnx(program, [_X.shape])
+
+
+def test_a_function_can_change_a_copy_of_its_argument() -> None:
+    @onnx_function
+    def function(cache: dict[str, Any]) -> dict[str, Any]:
+        cache = dict(cache)
+        cache["x"] = cache["x"] * 2
+        return cache
+
+    _check(lambda x: function(function({"x": x, "pair": (x + 1, [x, None])})))
+
+
+@jax.tree_util.register_pytree_node_class
+class _Node:
+    """A part of a tree that also knows the part above it."""
+
+    def __init__(self, weight: jax.Array, below: tuple[_Node, ...] = ()) -> None:
+        self.weight, self.below = weight, below
+        self.above: _Node | None = None
+        for node in below:
+            node.above = self
+
+    def tree_flatten(self) -> tuple[Any, None]:
+        return (self.weight, self.below), None
+
+    @classmethod
+    def tree_unflatten(cls, _: None, parts: Any) -> _Node:
+        return cls(*parts)
+
+
+def test_the_parts_of_an_argument_can_refer_to_each_other() -> None:
+    @onnx_function
+    def total(node: _Node, x: jax.Array) -> jax.Array:
+        return sum((total(part, x) for part in node.below), node.weight * x)
+
+    _check(lambda x: total(_Node(x + 1, (_Node(x * 2), _Node(x - 1))), x))
 
 
 def test_a_function_without_an_array_result_adds_no_node() -> None:
@@ -493,6 +562,36 @@ class _Layer(nnx.Module):
 )
 def test_derivatives(program: Callable[[jax.Array], Any]) -> None:
     _check(program)
+
+
+@jax.custom_jvp
+def _halved_gradient(x: jax.Array) -> jax.Array:
+    return jnp.sin(x)
+
+
+@_halved_gradient.defjvp
+def _halved_gradient_jvp(primals: Any, tangents: Any) -> tuple[jax.Array, jax.Array]:
+    ((x,), (tangent,)) = primals, tangents
+    return _halved_gradient(x), tangent * jnp.cos(x) * (jnp.ones(x.shape) / 2)
+
+
+@jax.custom_vjp
+def _clipped_gradient(x: jax.Array) -> jax.Array:
+    return x
+
+
+_clipped_gradient.defvjp(
+    lambda x: (x, jnp.zeros(())),
+    lambda offset, gradient: (jnp.clip(gradient, -0.1, 0.1) + offset,),
+)
+
+
+@pytest.mark.parametrize("operation", [_halved_gradient, _clipped_gradient])
+def test_own_derivative_rules_keep_the_precision_of_the_program(operation: Any) -> None:
+    function = onnx_function(lambda x: operation(x) ** 2)
+    model = _check(jax.grad(lambda x: function(x).sum()))
+    types = {value.type.tensor_type.elem_type for value in model.graph.value_info}
+    assert onnx.TensorProto.DOUBLE not in types
 
 
 def test_a_batch_keeps_the_function() -> None:

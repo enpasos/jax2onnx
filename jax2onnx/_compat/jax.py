@@ -164,6 +164,13 @@ def current_trace() -> object:
     return jax_core_src.trace_ctx.trace
 
 
+def in_trace(trace: object) -> ContextManager[None]:
+    """Let ``trace`` record the operations, although another one is running."""
+    # JAX before 0.10 has the function only in ``jax.core``.
+    provider = jax_core_ext if hasattr(jax_core_ext, "set_current_trace") else jax_core
+    return cast("ContextManager[None]", getattr(provider, "set_current_trace")(trace))
+
+
 def _resolve_new_jaxpr_eqn() -> Callable[..., Any]:
     # JAX 0.11 removed ``jax.core.new_jaxpr_eqn``; ``jax.extend.core`` carries it.
     fn = getattr(jax_core_ext, "new_jaxpr_eqn", None)
@@ -217,7 +224,8 @@ def scan_arity(params: Any, total_invars: int) -> tuple[int, int, int]:
     return num_consts, num_carry, num_xs
 
 
-def _position(atoms: Sequence[Any], atom: Any) -> int | None:
+def atom_position(atoms: Sequence[Any], atom: Any) -> int | None:
+    """The first position of ``atom`` in ``atoms``."""
     # Atoms are compared by identity, because a Literal may not be hashable.
     return next((i for i, other in enumerate(atoms) if other is atom), None)
 
@@ -240,7 +248,7 @@ def _unchanged_operand(eqn: JaxprEqn, index: int) -> Any | None:
         if not isinstance(inner, Jaxpr) or index >= len(inner.outvars):
             return None
         source = forwarded_atom(inner, inner.outvars[index])
-        sources.add(_position(inner.invars, source))
+        sources.add(atom_position(inner.invars, source))
     operand = sources.pop()
     if operand is None or sources:
         return None
@@ -285,7 +293,7 @@ def constant_atom(closed: ClosedJaxpr, atom: Any) -> tuple[bool, Any]:
     """Whether ``atom`` is a constant of ``closed``, and its value."""
     if isinstance(atom, Literal):
         return True, np.asarray(atom.val, dtype=atom.aval.dtype)
-    position = _position(closed.jaxpr.constvars, atom)
+    position = atom_position(closed.jaxpr.constvars, atom)
     return (False, None) if position is None else (True, closed.consts[position])
 
 
@@ -293,7 +301,7 @@ def computed_constant(closed: ClosedJaxpr, atom: Any) -> tuple[bool, Any]:
     """Whether ``atom`` depends on no input of ``closed``, and its value."""
     jaxpr = closed.jaxpr.replace(outvars=[atom])
     equations = live_equations(jaxpr, 1)
-    used = {id(variable) for eqn in equations for variable in eqn.invars}
+    used = {id(atom), *(id(variable) for eqn in equations for variable in eqn.invars)}
     if any(id(variable) in used for variable in jaxpr.invars):
         return False, None
     constant = ClosedJaxpr(jaxpr.replace(eqns=equations, invars=[]), closed.consts)
@@ -589,6 +597,7 @@ __all__ = [
     "Var",
     "ad",
     "as_weakly_typed",
+    "atom_position",
     "batching",
     "batching_rule",
     "bind_eqn_primitive",

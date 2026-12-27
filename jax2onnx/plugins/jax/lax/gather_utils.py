@@ -12,6 +12,7 @@ array, is traced as calculations around one of these forms.
 from __future__ import annotations
 
 from collections.abc import Sequence
+import math
 from typing import Any
 
 import jax
@@ -641,7 +642,9 @@ def lower_gather(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
     ]
     known, one_start = ctx.try_evaluate_const(indices), None
     if known is not None:
-        columns = np.asarray(known).reshape(-1, len(limits)).T
+        # ``x.at[...].set(y)`` has no index, and its derivative reads without one.
+        count = math.prod(known.shape[:-1])
+        columns = np.asarray(known).reshape(count, len(limits)).T
         if all(
             is_at_most(0, column.min(initial=0))
             and is_at_most(column.max(initial=0), limit)

@@ -141,6 +141,51 @@ def test_random_numbers_of_the_default_mode(
         assert _announced(program, prng_mode=mode) == []
 
 
+def test_lost_content_of_a_dictionary() -> None:
+    class Model(nnx.Module):
+        def __init__(self) -> None:
+            self.cache = nnx.data({"last": jnp.zeros(3)})
+
+        def __call__(self, x: jax.Array) -> jax.Array:
+            self.cache["last"] = x[0]
+            return x
+
+    @onnx_function
+    def values(x: jax.Array) -> Any:
+        return model(x), dict(model.cache)
+
+    model = Model()
+    assert _announced(model) == [Change.CONTAINER]
+    assert _announced(lambda x: (model(x), model.cache["last"])) == []
+    assert _announced(values) == []
+    assert _announced(lambda x: nnx.clone(model)(x)) == []
+
+
+class _Positions(nnx.Module):
+    """Stores a table that it needs again."""
+
+    def __init__(self) -> None:
+        self.tables: dict[int, jax.Array] = {}
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        size = x.shape[-1]
+        if size not in self.tables:
+            self.tables[size] = jnp.sin(jnp.arange(float(size)))
+        return x + self.tables[size]
+
+
+@onnx_function
+class _FunctionPositions(_Positions):
+    pass
+
+
+@pytest.mark.parametrize("kind", [_Positions, _FunctionPositions])
+def test_a_stored_table_is_not_lost(kind: type[_Positions]) -> None:
+    model = kind()
+    assert _announced(lambda x: model(model(x))) == []
+    assert model.tables == {}
+
+
 def test_every_change_is_announced_once() -> None:
     dropout = nnx.Dropout(0.5)
 

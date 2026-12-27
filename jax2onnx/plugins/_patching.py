@@ -286,12 +286,11 @@ def _wrap_patch(
             except UnfaithfulExportError:
                 raise
             except _DECLINES as refusal:
-                declined = refusal
+                # The patch has no ONNX equivalent for this call. The original
+                # implementation consists of simpler operations that may have one.
+                logger.debug("Tracing %r as it is: %s", original, refusal)
             finally:
                 inside_a_patch.reset(token)
-            # The patch has no ONNX equivalent for this call. The original
-            # implementation consists of simpler operations that may have one.
-            logger.debug("Tracing %r as it is: %s", original, declined)
         return original(*args, **kwargs)
 
     if not inspect.isroutine(original):
@@ -301,6 +300,32 @@ def _wrap_patch(
             if not name.startswith("_") and not hasattr(wrapper, name):
                 setattr(wrapper, name, getattr(original, name))
     return wrapper
+
+
+def _observable(
+    original: Callable[..., Any],
+    patched: Callable[..., Any],
+    make_value: Callable[[Any], Any],
+) -> Callable[..., Any]:
+    """Let a program observe the calls of a Flax Linen layer that a plugin replaced.
+
+    Flax wraps each method to record its result or to call interceptors. ``patched``
+    replaces the wrapper as well.
+    """
+    from jax2onnx._compat.flax import are_calls_observed, call_method, has_layers
+
+    method = inspect.unwrap(original)
+    patched_method = _wrap_patch(method, make_value(method), check_dtypes=False)
+
+    @functools.wraps(original)
+    def call(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if not are_calls_observed():
+            return patched(self, *args, **kwargs)
+        if has_layers(self):  # The program observes their calls, too.
+            return original(self, *args, **kwargs)
+        return call_method(self, patched_method, *args, **kwargs)
+
+    return call
 
 
 def stored_attribute(target: Any, name: str) -> Any:
@@ -348,6 +373,8 @@ def apply_patches(specs: list[PatchSpec]) -> Iterator[None]:
                         linen_call_scope if is_call else None,
                         check_dtypes=not inspect.isclass(tgt),
                     )
+                    if is_call:
+                        new_val = _observable(orig, new_val, s.make_value)
                 setattr(tgt, s.attr, new_val)
             applied.append((tgt, s.attr, stored))
         yield

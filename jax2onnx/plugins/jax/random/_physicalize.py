@@ -9,6 +9,7 @@ such as ``slice`` after ``split(key)[1]``, have no ONNX dtype. In every
 data:
 
 * ``random_wrap`` / ``random_unwrap`` / ``random_clone`` become no-ops;
+* the placeholder of a key that only another branch of ``cond`` creates is zero;
 * typed keys that the function captured, for example from a closure or a
   model's state, are replaced by their key data before the re-trace;
 * ``random_bits``, ``random_split``, ``random_fold_in`` and ``random_seed``,
@@ -69,6 +70,7 @@ _RETRACED_BODY_PRIMITIVES: Final[frozenset[str]] = frozenset(
 _PASSTHROUGH_PRIMITIVES: Final[frozenset[str]] = frozenset(
     {"random_wrap", "random_unwrap", "random_clone"}
 )
+_PLACEHOLDER_PRIMITIVES: Final[frozenset[str]] = frozenset({"empty", "empty2"})
 _INLINE_PRIMITIVES: Final[frozenset[str]] = frozenset(
     {
         "pjit",
@@ -238,6 +240,9 @@ def _eval_eqn(eqn: Any, ins: list[Any]) -> list[Any]:
 
     if name in _PASSTHROUGH_PRIMITIVES:
         return ins
+    if name in _PLACEHOLDER_PRIMITIVES:
+        spec = _physical_spec(eqn.outvars[0].aval)
+        return [lax.full(spec.shape, 0, spec.dtype)]
     if (body := _sampler_body(eqn)) is not None:
         return _eval(body.jaxpr, body.consts, ins)
     if _wraps_keys_locally(name, eqn.params):

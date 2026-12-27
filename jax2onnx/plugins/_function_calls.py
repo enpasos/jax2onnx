@@ -17,11 +17,12 @@ All other arguments keep their Python values, and modules stay what they are.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
 import inspect
 from typing import Any, Final, TypeVar
+import weakref
 
 import jax
 from jax.tree_util import DictKey, PyTreeDef, keystr, tree_flatten_with_path
@@ -35,17 +36,19 @@ from jax2onnx._compat.jax import (
     Literal,
     ShapedArray,
     Tracer,
+    bodies,
     explicit_x64_dtypes,
     fresh_var_like,
     jaxpr_as_fun,
     live_equations,
     outside_named_scopes,
 )
+from jax2onnx.converter.faithfulness import UnfaithfulExportError
 from jax2onnx.converter.interface_names import default_output_names
 from jax2onnx.converter.name_scopes import inside_module, linen_scopes, module_path
 from jax2onnx.converter.pytree_io import leaves_with_paths, path_name, unique_names
 from jax2onnx.converter.source_names import SourceNames
-from jax2onnx.ir_utils import same_payload
+from jax2onnx.ir_utils import holds_numbers, same_payload
 from jax2onnx.plugins._module_state import (
     CallState,
     is_watched,
@@ -88,6 +91,33 @@ class TraceContext:
             yield
 
 
+_DOUBLE_PRECISION: Final[frozenset[np.dtype[Any]]] = frozenset(
+    map(np.dtype, (np.float64, np.int64, np.uint64, np.complex128))
+)
+
+
+def _has_double_precision(jaxpr: Jaxpr) -> bool:
+    atoms = [*jaxpr.constvars, *jaxpr.invars, *jaxpr.outvars]
+    for equation in jaxpr.eqns:
+        atoms += [*equation.invars, *equation.outvars]
+    return any(
+        getattr(atom.aval, "dtype", None) in _DOUBLE_PRECISION for atom in atoms
+    ) or any(
+        _has_double_precision(body)
+        for equation in jaxpr.eqns
+        for body, _ in bodies(equation)
+    )
+
+
+def _recorded_types_kept(jaxpr: Jaxpr) -> AbstractContextManager[None]:
+    """Let JAX not narrow the types in ``jaxpr``, which are final.
+
+    Otherwise, the setting stays the one of the program. Its derivative rules run here,
+    and with double precision they would create other types.
+    """
+    return jax.enable_x64(True) if _has_double_precision(jaxpr) else nullcontext()
+
+
 @dataclass(frozen=True)
 class _Operand:
     """Place of an array among the arguments of a call."""
@@ -110,7 +140,8 @@ class FunctionCall:
     """One call. As a parameter of a primitive, it is only equal to itself."""
 
     settings: FunctionSettings
-    owner: object  # the module that is called, or the function itself
+    owner: object  # stands for the module that is called, or for the function
+    is_module: bool
     path: str | None  # of the owner in the exported callable
     scopes: tuple[str, ...]  # that the owner enters, if it is a Flax Linen module
     names: tuple[str, ...]  # one for each operand
@@ -123,20 +154,19 @@ class FunctionCall:
 
     def __call__(self, *operands: Any) -> Sequence[Any]:
         """Compute the recorded operations with other values, as JAX does for jit."""
-        # The types in the recording are final, so nothing may be narrowed.
-        with jax.enable_x64(True):
+        with _recorded_types_kept(self.body.jaxpr):
             results: Sequence[Any] = jaxpr_as_fun(self.body)(*operands)
         return results
 
     @property
     def module_path(self) -> str | None:
         """Path of the module that is called."""
-        return self.path if is_module(self.owner) else None
+        return self.path if self.is_module else None
 
     @property
     def weights(self) -> dict[int, str]:
         """Paths, inside the called module, of the operands that are its weights."""
-        if not is_module(self.owner):
+        if not self.is_module:
             return {}
         end = len(self.names) - len(self.flags)
         return dict(enumerate(self.names[self.arguments : end], self.arguments))
@@ -144,6 +174,18 @@ class FunctionCall:
     @property
     def results(self) -> list[ShapedArray]:
         return [variable.aval for variable in self.body.jaxpr.outvars]
+
+
+def _identity(owner: object) -> object:
+    """An object that is the same one for each call of ``owner``.
+
+    It does not keep a module alive: Flax Linen uses the copy of a module that was
+    passed to another one again as long as the copy exists.
+    """
+    try:
+        return weakref.ref(owner)
+    except TypeError:  # An object of a class with slots, for example.
+        return owner
 
 
 def is_module(value: object) -> bool:
@@ -163,7 +205,7 @@ def is_module(value: object) -> bool:
 def _is_array(value: object) -> bool:
     """Whether JAX can compute with ``value`` as an array."""
     if isinstance(value, (np.ndarray, np.generic)):
-        return value.dtype.names is None and value.dtype.kind not in "OSTUMm"
+        return holds_numbers(value)
     return isinstance(value, jax.Array)
 
 
@@ -243,6 +285,64 @@ def _split_arguments(
         for name, argument in kwargs.items()
     }
     return (positional, keywords), operands, names
+
+
+def _containers(value: Any) -> list[tuple[Any, dict[Any, Any]]]:
+    """The containers in ``value`` that can change, each with its parts."""
+    found: dict[int, tuple[Any, dict[Any, Any]]] = {}
+    pending = [value]
+    while pending:
+        value = pending.pop()
+        if id(value) in found or is_module(value):
+            continue  # For example a node of a tree that also knows its parent.
+        if isinstance(value, dict):
+            parts = dict(value)
+        elif isinstance(value, (list, tuple)):
+            parts = dict(enumerate(value))
+        elif jax.tree_util.treedef_is_leaf(jax.tree.structure(value)):
+            continue
+        else:
+            parts = dict(getattr(value, "__dict__", {}))
+        if not isinstance(value, tuple):
+            found[id(value)] = value, parts
+        pending.extend(parts.values())
+    return list(found.values())
+
+
+def _is_changed(container: Any, parts: dict[Any, Any]) -> bool:
+    if isinstance(container, dict):
+        now = container
+    elif isinstance(container, list):
+        now = dict(enumerate(container))
+    else:
+        # Other values of an object do not count, for example its stored hash.
+        parts = {k: part for k, part in parts.items() if not k.startswith("_")}
+        now = {name: getattr(container, name, None) for name in parts}
+    return now.keys() != parts.keys() or any(
+        now[key] is not part for key, part in parts.items()
+    )
+
+
+@contextmanager
+def _unchanged(function: str, arguments: Mapping[str, Any]) -> Iterator[None]:
+    """Raise an error if a call changes an argument in place.
+
+    The call receives a copy that contains the arrays of its own trace, so the calling
+    program would not see the change. Modules are not copied.
+    """
+    before = {name: _containers(value) for name, value in arguments.items()}
+    yield
+    for name, containers in before.items():
+        if any(_is_changed(*container) for container in containers):
+            raise UnfaithfulExportError(
+                f"The ONNX function '{function}'",
+                f"it changes its argument '{name}' in place. The program that calls it "
+                "would not see the change.",
+                [
+                    "return the new content, and use it after the call",
+                    "change a copy, if the program does not need the new content",
+                ],
+            )
 
 
 def _received_flags(
@@ -364,6 +464,7 @@ class CallResult:
 
 
 def _trace(
+    settings: FunctionSettings,
     function: Callable[..., Any],
     place: str | None,
     arguments: tuple[tuple[Any, ...], dict[str, Any]],
@@ -382,22 +483,18 @@ def _trace(
         known = dict(zip(map(id, values[first:]), flags.values()))
         with context.restored():
             args, kwargs = _insert(arguments, values)
-            result, arrays = CallResult.split(function(*args, **kwargs), known)
+            named = dict(zip(_positional_names(function, len(args)), args))
+            with _unchanged(settings.name, {**named, **kwargs}):
+                result = function(*args, **kwargs)
+            result, arrays = CallResult.split(result, known)
         returned[:] = [result]
         return arrays
 
     # The operands are the arrays in the arguments, so they need other names.
     setattr(call, "__signature__", inspect.signature(call))
     name_in_errors(call, function)
-    # A function inside this one receives the flags that this one passes on. A
-    # double precision operand keeps its type where the call itself turns double
-    # precision off.
-    with (
-        inside_module(place),
-        outside_named_scopes(),
-        runtime_flag_scope({}),
-        jax.enable_x64(True),
-    ):
+    # A function inside this one receives the flags that this one passes on.
+    with inside_module(place), outside_named_scopes(), runtime_flag_scope({}):
         body, state = trace_call_state(
             call,
             partial(function, *arguments[0], **arguments[1]),
@@ -482,10 +579,13 @@ def _record_call(
     specs = [_specification(value) for value in (*operands, *flags.values())]
     path = module_path(owner)
     place = path if path or is_module(owner) else ""
-    body, state, result = _trace(function, place, arguments, specs, flags, context)
+    body, state, result = _trace(
+        settings, function, place, arguments, specs, flags, context
+    )
     taken = [value for value in body.consts if isinstance(value, Tracer)]
     if taken:
-        paths = SourceNames(partial(function, *args, **kwargs))
+        with state.after_call():
+            paths = SourceNames(partial(function, *args, **kwargs))
         names += [
             paths.path(value) or f"captured_{index}"
             for index, value in enumerate(taken)
@@ -495,7 +595,8 @@ def _record_call(
     body, state_names = state.select(body, operands)
     call = FunctionCall(
         settings,
-        owner,
+        _identity(owner),
+        is_module(owner),
         path,
         linen_scopes(owner),
         tuple(unique_names((*names, *flags))),
@@ -508,7 +609,7 @@ def _record_call(
     )
 
     def finish(arrays: Sequence[Any]) -> Any:
-        state.assign(arrays[len(result.names) :])
+        state.assign(arrays)
         return result.restore(arrays)
 
     return call, operands, finish
@@ -519,9 +620,27 @@ def record_batched_call(
 ) -> FunctionCall:
     """The same call for a batch, as ``jax.vmap`` computes it."""
     batched = jax.vmap(call, in_axes=tuple(axes), **axis)
-    with outside_named_scopes(), jax.enable_x64(True):
+    with outside_named_scopes(), _recorded_types_kept(call.body.jaxpr):
         body = jax.make_jaxpr(batched)(*(_specification(x) for x in operands))
     return replace(call, body=body)
+
+
+def computed_from_inputs(jaxpr: Jaxpr) -> set[int]:
+    """The ids of the variables in ``jaxpr`` whose values depend on its inputs."""
+    computed = {id(var) for var in jaxpr.invars}
+    for eqn in jaxpr.eqns:
+        if computed.isdisjoint(map(id, eqn.invars)):
+            continue
+        results = list(eqn.outvars)
+        call = eqn.params.get("call")
+        if isinstance(call, FunctionCall):
+            body = call.body.jaxpr
+            inside = computed_from_inputs(body)
+            results = [
+                var for var, atom in zip(results, body.outvars) if id(atom) in inside
+            ]
+        computed.update(map(id, results))
+    return computed
 
 
 def drop_unused_state(closed: ClosedJaxpr) -> ClosedJaxpr:
