@@ -13,13 +13,14 @@ These names can be imported from `jax2onnx`:
 | --- | --- |
 | `to_onnx` | Export a function or model |
 | `onnx_function` | Keep a function or class as an ONNX function |
-| `allclose`, `allclose_onnxruntime_web` | Compare an exported model with JAX, or ONNX Runtime Web with ONNX Runtime |
+| `allclose` | Compare an exported model with JAX |
 | `StateInput` | Declare a weight as an input of the model |
 | `UnfaithfulExportError`, `StateCaptureError` | Errors that a program may want to catch |
 
 In 1.x, their parameters keep their names, order, meaning and default values. This
-includes the default `opset=23`. The errors keep their base classes, `NotImplementedError`
-and `ValueError`.
+includes the default `opset=23`. Only the parameter `record_primitive_calls_file` of
+`to_onnx` [can change](#what-can-change-in-any-version). The errors keep their base
+classes, `NotImplementedError` and `ValueError`.
 
 A minor version can add a parameter with a default value, or accept further values.
 
@@ -56,6 +57,10 @@ A minor version can require newer versions of Python, JAX, ONNX Runtime or anoth
 - **The last digits of a result,** and results that did not agree with JAX before.
 - **Error messages, warnings and log output.** An operation that raised an error can be
   supported in a later version.
+- **Two tools for debugging and tests:** the parameter `record_primitive_calls_file` of
+  `to_onnx`, and the function
+  [`allclose_onnxruntime_web`](../user_guide/api.md#jax2onnx.user_interface.allclose_onnxruntime_web).
+  To compare ONNX Runtime Web with JAX, `allclose` has the parameter `runtime`, which stays.
 - **Modules inside the package,** such as `jax2onnx.converter` and `jax2onnx.plugins`. If
   you write plugins, fix the minor version, for example with `jax2onnx~=1.0.0`.
 

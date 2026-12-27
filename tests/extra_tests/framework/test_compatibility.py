@@ -41,18 +41,10 @@ _POSITIONAL: dict[str, list[tuple[str, Any]]] = {
         ("rtol", 1e-3),
         ("atol", 1e-5),
     ],
-    "allclose_onnxruntime_web": [
-        ("onnx_model_path", _REQUIRED),
-        ("inputs", _REQUIRED),
-        ("input_params", None),
-        ("rtol", 1e-3),
-        ("atol", 1e-5),
-    ],
     "StateInput": [("array", _REQUIRED), ("name", _REQUIRED)],
 }
 _KEYWORDS: dict[str, dict[str, Any]] = {
     "to_onnx": {
-        "record_primitive_calls_file": None,
         "return_mode": "proto",
         "output_path": None,
         "inputs_as_nchw": None,
@@ -71,12 +63,6 @@ _KEYWORDS: dict[str, dict[str, Any]] = {
         "outputs_as_nchw": None,
         "runtime": "cpu",
         "optimize": False,
-    },
-    "allclose_onnxruntime_web": {
-        "inputs_as_nchw": None,
-        "node_command": "node",
-        "runner": None,
-        "npm_directory": None,
     },
     "StateInput": {"overridable": True, "allow_layout_change": False},
 }
