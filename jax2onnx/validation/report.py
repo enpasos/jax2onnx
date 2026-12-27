@@ -11,7 +11,7 @@ import json
 import math
 from typing import Any, Final
 
-from jax2onnx.validation.models import TOLERANCES, Tolerance, ValidationModel
+from jax2onnx.validation.models import TOLERANCES, Tolerance
 from jax2onnx.validation.run import Array, Case, Outcome, Report
 
 # Increased whenever a field changes its meaning or disappears.
@@ -82,13 +82,16 @@ def _interface(arrays: Iterable[Array]) -> str:
     )
 
 
-def _description(model: ValidationModel) -> str:
-    lines = [f"`{model.name}`", f"{model.library}: {model.covers}"]
-    return "<br>".join(lines + ([f"*{model.note}*"] if model.note else []))
-
-
 def _permitted(tolerance: Tolerance) -> str:
     return f"{tolerance.atol:g} + {tolerance.rtol:g} · |value|"
+
+
+def _description(case: Case) -> str:
+    model = case.model
+    lines = [f"`{model.name}`", f"{model.library}: {model.covers}"]
+    if case.dtype in model.tolerances:
+        lines.append(f"*Permitted: {_permitted(case.tolerance)}. {model.note}*")
+    return "<br>".join(lines)
 
 
 def _result(cases: Sequence[Case], target: str) -> str:
@@ -100,10 +103,8 @@ def _result(cases: Sequence[Case], target: str) -> str:
     ]
     if failed:
         return f"**failed** (opset {', '.join(str(case.opset) for case in failed)})"
-    largest = f"{max(case.results[target].largest_error for case in cases):.0e}"
-    if cases[0].dtype in cases[0].model.tolerances:
-        return f"{largest} (permitted: {_permitted(cases[0].tolerance)})"
-    return largest
+    largest = max(case.results[target].largest_error for case in cases)
+    return f"{largest:.0e}" if largest else "0"
 
 
 def as_markdown(report: Report) -> str:
@@ -121,7 +122,8 @@ def as_markdown(report: Report) -> str:
             "",
             f"### {dtype}",
             "",
-            f"Opsets {', '.join(opsets)}. Permitted difference from JAX: "
+            f"Opset{'s' * (len(opsets) > 1)} {', '.join(opsets)}. "
+            "Permitted difference from JAX: "
             f"{_permitted(TOLERANCES[dtype])}. The columns of the targets show the "
             "largest absolute difference.",
             "",
@@ -131,7 +133,7 @@ def as_markdown(report: Report) -> str:
             versions = [case for case in cases if case.model.name == name]
             rows.append(
                 (
-                    _description(versions[0].model),
+                    _description(versions[0]),
                     _interface(versions[0].inputs),
                     _interface(versions[0].outputs),
                     *(_result(versions, target) for target in report.targets),

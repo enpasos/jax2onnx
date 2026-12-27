@@ -130,12 +130,18 @@ def test_json_report_without_a_known_error(error: float) -> None:
     assert case["tolerance"] == {"rtol": 0.5, "atol": 0.25}
 
 
-def test_markdown_report_shows_exceptional_tolerance() -> None:
-    text = as_markdown(_report(Outcome(None, 0.125)))
+def test_markdown_report_explains_an_exceptional_tolerance() -> None:
+    report = _report(Outcome(None, 0.125))
+    other = Case(report.cases[0].model, "float64", 23)
+    other.results["cpu"] = Outcome(None, 0.0)
+    text = as_markdown(replace(report, cases=(*report.cases, other)))
 
-    assert "1e-01 (permitted: 0.25 + 0.5 · \\|value\\|)" in text
-    assert "*Why*" in text
-    assert "`x\\|y`: float32[batch, 2]" in text
+    single, double = text.split("### float64")
+    assert "*Permitted: 0.25 + 0.5 · \\|value\\|. Why*" in single
+    assert "`x\\|y`: float32[batch, 2]" in single
+    assert single.rstrip().endswith("| 1e-01 |")
+    assert "Why" not in double
+    assert double.rstrip().endswith("| 0 |")
     assert "Failures" not in text
 
 
