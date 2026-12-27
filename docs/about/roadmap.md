@@ -56,9 +56,10 @@ your code.
 
 - **Training mode is no longer exported as inference.** BatchNorm and Dropout layers in
   training mode compute what they compute in JAX. If a Flax NNX model would lose a state
-  update or a random draw, `to_onnx` raises `UnfaithfulExportError`. Call `model.eval()`
-  first, or [pass the state](../user_guide/faithful_inference.md#state-that-changes)
-  through the model.
+  update, new content of a dictionary or list, or a random draw, `to_onnx` raises
+  `UnfaithfulExportError`. Call `model.eval()` first, or
+  [pass the state](../user_guide/faithful_inference.md#state-that-changes) through the
+  model.
 - **Random numbers follow the key by default.** `prng_mode` is now `"threefry"`. Use
   `prng_mode="onnx"` for the ONNX random operators, which ignore the key.
 - **Dropout masks match JAX.** With `prng_mode="onnx"`, a layer draws a mask of its own.
@@ -100,6 +101,7 @@ again.
 | The program contains | Wrong since |
 | --- | --- |
 | An `@onnx_function` that reads a weight, an attribute or a global that changes between two calls | 0.9.0 |
+| A Flax Linen model with `capture_intermediates=True` or in a block of `nn.intercept_methods` | 0.11.0 |
 | An `@onnx_function` that receives a number or a text from `input_params` by keyword | 0.18.0 |
 | A model with `state=` that runs over the `values()` of a dictionary of layers | 0.19.0 |
 | A function with `jax.jit` that the same process exported before with another `prng_mode` | 0.20.0 |
@@ -131,7 +133,8 @@ happens. It computes what JAX computes at that moment.
   `RematBlock = nn.remat(Block)`. A decorated lambda, local function or method made every
   later export in the process fail.
 - **Arguments and results can be any pytree.** Functions can take dictionaries, `None` and
-  strings, and return several arrays, a new Flax variable or a changed Equinox module.
+  strings, and return several arrays, a new Flax variable or a changed Equinox module. If
+  a function changes a dictionary or list that it receives, the export stops with an error.
 - **Flax Linen modules can compute arrays with JAX in `setup`,** such as a table of
   positions. If a decorated module or a module in one of its attributes did this, the
   export failed.
@@ -154,8 +157,8 @@ happens. It computes what JAX computes at that moment.
 
 - **Flax NNX transformations work inside a model:** `nnx.jit`, `nnx.remat`, `nnx.scan`,
   `nnx.vmap`, `nnx.grad`, `nnx.cond`, `nnx.while_loop` and `nnx.fori_loop`, and also
-  `nnx.RNN`, `sow` and draws from the `nnx.Rngs` of a module. Before, they raised an
-  error about a different trace level.
+  `nnx.RNN`, `sow`, `nnx.capture` and draws from the `nnx.Rngs` of a module. Before, they
+  raised an error about a different trace level.
 - **Inputs and outputs can be pytrees,** such as a dictionary or an `nnx.State`. Every
   array becomes an input or output with a name such as `state.norm.mean`. A model can
   [take its state](../user_guide/faithful_inference.md#state-that-changes), for example a
@@ -163,11 +166,19 @@ happens. It computes what JAX computes at that moment.
 - **A lost change is explained.** If a model changes its variables and would lose the
   change, `to_onnx` raises `UnfaithfulExportError`. The error names the module and lists
   the ways to proceed.
+- **An export does not change the model.** If a program changed a dictionary or list in a
+  Flax NNX module, the module contained traced values after the export.
+- **Flax Linen models can return the results of their layers.** With
+  `capture_intermediates=True`, the model also returns the results of layers such as
+  `nn.Dense`, and interceptors from `nn.intercept_methods` run for them. Before, the model
+  left both out without an error.
 - **Random keys can be inputs,** as in `to_onnx(sample, [jax.random.key(0)])`. In the
   model, a key consists of its two `uint32` words.
 - **`jax.checkpoint` works with more programs:** with a loop or branch that uses a random
   key, and under `jax.grad` with JAX versions before 0.12 or in a branch that creates a
   random key.
+- **`jax.grad` works through `x.at[...].set(y)`,** as Flax writes the variables of a
+  module. Before, the export failed.
 - **Layers in a dictionary keep their order with `state=`.** If a model runs over
   `layers.values()`, the exported model called the layers in alphabetical order and gave
   wrong results. This happened with a `dict` and with `nnx.Dict`.
@@ -186,8 +197,9 @@ happens. It computes what JAX computes at that moment.
 
 ### Type information and errors
 
-- **Warnings announce version 1.0.** If it will treat a layer in training mode or random
-  numbers differently, a `FutureWarning` says how to keep the current behavior.
+- **Warnings announce version 1.0.** If it will treat a layer in training mode, random
+  numbers or a lost change of a dictionary differently, a `FutureWarning` says how to keep
+  the current behavior.
 - **Editors and type checkers know the public interface.** The package contains its type
   information. The return type of `to_onnx` follows from `return_mode`, and
   `@onnx_function` keeps the type of a function or class.

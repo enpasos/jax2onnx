@@ -17,11 +17,13 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 import functools
+import operator
 from typing import Any, Final
 
 from flax import linen, nnx
 from flax.errors import TraceContextError
 import jax
+from jax.tree_util import tree_flatten_with_path
 import numpy as np
 
 from jax2onnx._compat.flax import (
@@ -37,6 +39,7 @@ from jax2onnx._compat.jax import (
     ClosedJaxpr,
     Primitive,
     Tracer,
+    atom_position,
     computed_constant,
     constant_atom,
     current_trace,
@@ -47,6 +50,7 @@ from jax2onnx._compat.jax import (
 from jax2onnx.converter.faithfulness import UnfaithfulExportError
 from jax2onnx.converter.pytree_io import keep_order
 from jax2onnx.converter.source_names import SourceNames, active_source_names
+from jax2onnx.plugins._function_calls import computed_from_inputs
 from jax2onnx.plugins._module_state import CallState as CallStateProtocol
 from jax2onnx.plugins._module_state import make_call_jaxpr, name_in_errors
 from jax2onnx.plugins.jax.random._prng_mode import (
@@ -73,6 +77,10 @@ _CLONE_CHOICE: Final[str] = (
 _RANDOM_COUNT: Final[Primitive] = Primitive("nnx.random_count")
 _RANDOM_COUNT.def_abstract_eval(lambda count, *, index: count)
 _RANDOM_COUNT.def_impl(lambda count, *, index: count)
+
+
+# A dictionary with more entries is a table, such as the words that a model knows.
+_MAX_ENTRIES: Final[int] = 10_000
 
 
 @dataclass(frozen=True)
@@ -122,6 +130,9 @@ def _without_marks(closed: ClosedJaxpr, results: int) -> tuple[ClosedJaxpr, set[
     return ClosedJaxpr(jaxpr, [value for _, value in constants]), used
 
 
+_REMOVED: Final[object] = object()  # An attribute or entry that does not exist.
+
+
 def _is_object(value: object) -> bool:
     return isinstance(value, (nnx.Variable, nnx.Pytree))
 
@@ -133,14 +144,34 @@ def _equal(first: object, second: object) -> bool:
         return False
 
 
+def _holds_itself(value: object, outer: tuple[object, ...] = ()) -> bool:
+    """Whether a dictionary or list is a part of itself, which JAX cannot flatten."""
+    if not isinstance(value, (dict, list, tuple)):
+        return False
+    if any(value is container for container in outer):
+        return True
+    parts = value.values() if isinstance(value, dict) else value
+    return any(_holds_itself(part, (*outer, value)) for part in parts)
+
+
 def _new_arrays(old: object, new: object) -> list[tuple[Any, Any]] | None:
-    """Pairs of replaced arrays; ``None`` if ``new`` differs in another way."""
-    old_leaves, old_tree = jax.tree.flatten(old, is_leaf=_is_object)
-    new_leaves, new_tree = jax.tree.flatten(new, is_leaf=_is_object)
-    if old_tree != new_tree:
+    """Pairs of replaced arrays; ``None`` if ``new`` differs in another way.
+
+    An array in a new entry of a dictionary or list replaces ``None``.
+    """
+    if _holds_itself(old) or _holds_itself(new):
+        return None
+    old_leaves, old_tree = tree_flatten_with_path(old, is_leaf=_is_object)
+    new_leaves, new_tree = tree_flatten_with_path(new, is_leaf=_is_object)
+    partners = dict(old_leaves)
+    if old_tree != new_tree and (
+        len(old_leaves) == len(new_leaves)
+        or not partners.keys() <= {path for path, _ in new_leaves}
+    ):
         return None
     replaced: list[tuple[Any, Any]] = []
-    for before, after in zip(old_leaves, new_leaves):
+    for path, after in new_leaves:
+        before = partners.get(path)
         if before is after:
             continue
         if isinstance(after, (jax.Array, np.ndarray)):
@@ -148,6 +179,14 @@ def _new_arrays(old: object, new: object) -> list[tuple[Any, Any]] | None:
         elif _is_object(before) or _is_object(after) or not _equal(before, after):
             return None
     return replaced
+
+
+def _arrays(value: object) -> list[Any]:
+    """The arrays in a new entry of a dictionary or list."""
+    if _holds_itself(value):
+        return []
+    leaves = jax.tree.leaves(value, is_leaf=_is_object)
+    return [leaf for leaf in leaves if isinstance(leaf, (jax.Array, np.ndarray))]
 
 
 def _same_constant(first: Any, second: Any) -> bool:
@@ -170,13 +209,93 @@ def _number_of_draws(counters: dict[Any, Any]) -> int:
     )
 
 
-def _contains(value: object, module: linen.Module) -> bool:
-    """Whether an attribute is ``module`` or a collection with it."""
-    if isinstance(value, Mapping):
-        value = tuple(value.values())
-    if isinstance(value, (list, tuple)):
-        return any(_contains(part, module) for part in value)
-    return value is module
+def _contains(value: object, part: object) -> bool:
+    """Whether an attribute is ``part`` or a collection with it."""
+    collections: dict[int, object] = {}
+    pending = [value]
+    while pending:
+        value = pending.pop()
+        if value is part:
+            return True
+        if isinstance(value, (Mapping, list, tuple)) and id(value) not in collections:
+            collections[id(value)] = value
+            pending.extend(value.values() if isinstance(value, Mapping) else value)
+    return False
+
+
+class SavedContainer:
+    """A dictionary or list in a variable or module, with the content that it has now.
+
+    A program can change it in place. It stays the same object, because others hold it.
+    """
+
+    def __init__(
+        self,
+        container: dict[Any, Any] | list[Any],
+        owner: nnx.Variable[Any] | nnx.Pytree,
+        attribute: str,
+        names: SourceNames,
+    ) -> None:
+        self.container = container
+        self.owner = owner
+        self.attribute = attribute
+        self.names = names
+        self.entries = self.contents()
+
+    def contents(self) -> dict[Any, Any]:
+        """The entries that it has at the moment, those of a list by their positions.
+
+        The methods of a subclass are not used, because they can have side effects.
+        """
+        if isinstance(self.container, dict):
+            return dict(dict.items(self.container))
+        return dict(enumerate(list.__iter__(self.container)))
+
+    @property
+    def is_changed(self) -> bool:
+        old, new = self.entries, self.contents()
+        return list(new) != list(old) or not all(
+            map(operator.is_, new.values(), old.values())
+        )
+
+    @property
+    def is_replaced(self) -> bool:
+        """Whether the variable or module holds another object instead of it."""
+        if isinstance(self.owner, nnx.Variable):
+            return not _contains(self.owner.get_raw_value(), self.container)
+        return not _contains(vars(self.owner).get(self.attribute), self.container)
+
+    def new_arrays(self) -> list[tuple[Any, Any]] | None:
+        """Pairs of replaced arrays; ``None`` if other old content has changed.
+
+        An array in a new or empty entry replaces ``_REMOVED``.
+        """
+        entries = self.contents()
+        if not self.entries.keys() <= entries.keys():
+            return None
+        replaced: list[tuple[Any, Any]] = []
+        for key, after in entries.items():
+            before = self.entries.get(key)
+            if before is after:
+                continue
+            if before is None:
+                replaced += [(_REMOVED, array) for array in _arrays(after)]
+            elif (pairs := _new_arrays(before, after)) is None:
+                return None
+            else:
+                replaced += pairs
+        return replaced
+
+    def assign(self, entries: dict[Any, Any]) -> None:
+        self.container.clear()
+        if isinstance(self.container, dict):
+            self.container.update(entries)
+        else:
+            self.container.extend(entries.values())
+
+    def restore(self) -> None:
+        if self.is_changed:
+            self.assign(self.entries)
 
 
 class StateChanges:
@@ -191,6 +310,7 @@ class StateChanges:
         self._variables: list[tuple[SavedVariable, SourceNames]] = []
         self._positions: dict[int, int] = {}
         self._modules: list[tuple[SavedModule, SourceNames]] = []
+        self._containers: dict[int, SavedContainer] = {}
         # The bound Flax Linen modules that existed before the trace, and their scopes.
         self._linen: dict[int, SavedLinenModule] = {}
         self._linen_scopes: dict[int, SavedLinenScope] = {}
@@ -200,6 +320,7 @@ class StateChanges:
         self._watched: set[int] = set()
         # The marked counters of random streams, and their values.
         self._counters: dict[int, tuple[Any, Any]] = {}
+        self._initial_counters: set[int] = set()
         self._counts_in_calls: set[int] = set()
 
     def _mark_counter(self, value: Any, index: int) -> Any:
@@ -225,17 +346,45 @@ class StateChanges:
             saved: SavedVariable | SavedModule
             if isinstance(value, nnx.Variable):
                 saved = SavedVariable(value)
+                self._watch_containers(saved.value, value, "", names)
                 if isinstance(value, nnx.RngCount):
                     counter = self._counter_value(saved.value)
-                    saved.set_value(self._mark_counter(counter, len(self._variables)))
+                    counter = self._mark_counter(counter, len(self._variables))
+                    self._initial_counters.add(id(counter))
+                    saved.set_value(counter)
                 self._positions[id(value)] = len(self._variables)
                 self._variables.append((saved, names))
             elif isinstance(value, nnx.Pytree):
                 saved = SavedModule(value)
+                for name, attribute in saved.attributes.items():
+                    self._watch_containers(attribute, value, name, names)
                 self._modules.append((saved, names))
             else:
                 continue
             saved.set_level(self._level)
+
+    def _watch_containers(
+        self,
+        value: object,
+        owner: nnx.Variable[Any] | nnx.Pytree,
+        attribute: str,
+        names: SourceNames,
+    ) -> None:
+        """Remember the content of the dictionaries and lists in ``value``."""
+        parts: Sequence[object] = ()
+        if isinstance(value, tuple):
+            parts = value
+        elif isinstance(value, (dict, list)) and len(value) <= _MAX_ENTRIES:
+            if id(value) not in self._containers:
+                saved = SavedContainer(value, owner, attribute, names)
+                self._containers[id(value)] = saved
+                parts = [*saved.entries.values()]
+        for part in parts:
+            self._watch_containers(part, owner, attribute, names)
+
+    def is_part(self, value: object) -> bool:
+        """Whether ``value`` stays the same object when its content changes."""
+        return _is_object(value) or id(value) in self._containers
 
     def watch_linen(self, names: SourceNames) -> None:
         """Remember the Flax Linen modules that existed before the trace."""
@@ -326,14 +475,25 @@ class StateChanges:
             module.restore()
         for variable, _ in self._variables:
             variable.restore()
+        for container in self._containers.values():
+            container.restore()
         for saved in self._saved_linen():
             saved.restore()
         self._counters.clear()  # They belong to the trace, which ends here.
+        self._initial_counters.clear()
 
     def assigned_arrays(self) -> list[Any]:
         """Return every array that replaced another one, as results of the trace."""
         self._assignments = []
         arrays: list[Any] = []
+        for container in self._containers.values():
+            if not container.is_changed:
+                continue
+            if container.is_replaced:
+                container.restore()  # It is not a part of the model any more.
+            elif not isinstance(container.owner, nnx.Intermediate):
+                explain = functools.partial(self._explain_container, container)
+                arrays += self._register(explain, container.new_arrays())
         for index, (saved, names) in enumerate(self._variables):
             variable = saved.variable
             if isinstance(variable, nnx.Intermediate):
@@ -367,7 +527,14 @@ class StateChanges:
     ) -> list[Any]:
         if old is new:
             return []
-        replaced = _new_arrays(old, new)
+        return self._register(explain, _new_arrays(old, new), random_count)
+
+    def _register(
+        self,
+        explain: Callable[[], UnfaithfulExportError],
+        replaced: list[tuple[Any, Any]] | None,
+        random_count: int | None = None,
+    ) -> list[Any]:
         if replaced is None:
             raise explain()
         self._assignments += [
@@ -391,12 +558,19 @@ class StateChanges:
             return closed
         jaxpr = closed.jaxpr
         results = [forwarded_atom(jaxpr, atom) for atom in jaxpr.outvars[:count]]
+        computed: set[int] | None = None
         for assignment, atom in zip(self._assignments, jaxpr.outvars[count:]):
             if not random_counts.issuperset({assignment.random_count} - {None}):
                 continue
             source = forwarded_atom(jaxpr, atom)
             if any(source is kept for kept in (*jaxpr.invars, *results)):
                 continue
+            if assignment.old is _REMOVED:
+                # A program can store what it needs again, such as a table of positions.
+                if computed is None:
+                    computed = computed_from_inputs(jaxpr)
+                if id(source) not in computed:
+                    continue
             is_constant, value = constant_atom(closed, source)
             if not is_constant or not _same_constant(assignment.old, value):
                 raise assignment.explain()
@@ -407,6 +581,11 @@ class StateChanges:
     ) -> UnfaithfulExportError:
         return _lost_variable(_owner_of(variable, names), variable)
 
+    def _explain_container(self, saved: SavedContainer) -> UnfaithfulExportError:
+        if isinstance(saved.owner, nnx.Variable):
+            return self._explain_variable(saved.owner, saved.names)
+        return self._explain_attribute(saved.owner, saved.attribute, saved.names)
+
     def _explain_attribute(
         self, module: nnx.Pytree, attribute: str, names: SourceNames
     ) -> UnfaithfulExportError:
@@ -416,6 +595,15 @@ class StateChanges:
             "model would lose that change.",
             [_FUNCTIONAL_CHOICE],
         )
+
+
+def _full_name(
+    names: SourceNames, owner: nnx.Variable[Any] | nnx.Pytree, attribute: str = ""
+) -> str:
+    """The path of a variable, or of an attribute of a module."""
+    # The attributes of ``nnx.List`` have numbers as names.
+    parts = [names.path(owner), str(attribute)]
+    return ".".join(part for part in parts if part) or "state"
 
 
 def _owner_of(value: nnx.Variable[Any] | nnx.Pytree, names: SourceNames) -> str:
@@ -542,6 +730,8 @@ def trace_module_state(function: Callable[..., Any], *specs: Any) -> ClosedJaxpr
             result = function(*values)
             if names is not None and changes.watches_linen:
                 names.search_again()  # ``setup`` can have computed arrays.
+            # JAX reads the result later, when its variables have their old values again.
+            result = jax.tree.map(lambda leaf: leaf, result)
             return result, changes.assigned_arrays()
 
     name_in_errors(traced, function)
@@ -552,17 +742,17 @@ def trace_module_state(function: Callable[..., Any], *specs: Any) -> ClosedJaxpr
 
 @dataclass(frozen=True)
 class _Place:
-    """Place of an array that a call computed in the new content of an object."""
+    """Stands for a result of a call in the new content of an object."""
 
     index: int
 
 
 @dataclass(frozen=True)
 class _NewContent:
-    """A new value of a variable, or a new attribute of a module."""
+    """A new value of a variable, attribute of a module, or content of a container."""
 
-    target: SavedVariable | SavedModule
-    attribute: str
+    target: SavedVariable | SavedModule | SavedContainer
+    attribute: Any  # its name, or the keys of a dictionary
     value: Any  # with places instead of arrays; `_REMOVED` for a deleted attribute
 
 
@@ -572,9 +762,6 @@ class _NewVariable:
 
     variable: nnx.Variable[Any]
     value: Any
-
-
-_REMOVED: Final[object] = object()
 
 
 class CallState(CallStateProtocol):
@@ -611,9 +798,9 @@ class CallState(CallStateProtocol):
             new = variable.get_raw_value()
             counter = index if isinstance(variable, nnx.RngCount) else None
             old = saved.value
-            if new is old or (counter is not None and id(new) in changes._counters):
+            if new is old or id(new) in changes._initial_counters:
                 continue
-            name = names.path(variable) or "state"
+            name = _full_name(names, variable)
             value = self._split(old, new, name, counter, flags)
             if value is None:
                 raise changes._explain_variable(variable, names)
@@ -624,20 +811,36 @@ class CallState(CallStateProtocol):
                 new = after.get(name, _REMOVED)
                 if new is before.get(name, _REMOVED):
                     continue
-                path = names.path(module.module)
-                full_name = f"{path}.{name}" if path else name
+                full_name = _full_name(names, module.module, name)
                 value = self._split(before.get(name), new, full_name, None, flags)
                 if value is None:
                     raise changes._explain_attribute(module.module, name, names)
                 self._contents.append(_NewContent(module, name, value))
-        return self._arrays
+            if module.new_kinds is not None:
+                content = _NewContent(module, module.KINDS, module.new_kinds)
+                self._contents.append(content)
+        for container in changes._containers.values():
+            if not container.is_changed:
+                continue
+            old_entries, entries = container.entries, container.contents()
+            name = _full_name(container.names, container.owner, container.attribute)
+            value = self._split(
+                [*old_entries.values()], [*entries.values()], name, None, flags
+            )
+            if value is None:
+                raise changes._explain_container(container)
+            self._contents.append(_NewContent(container, tuple(entries), value))
+        # The trace ends after this. Nothing may hold its arrays then.
+        arrays, self._arrays = self._arrays, []
+        return arrays
 
     def _split(
         self, old: Any, new: Any, name: str, counter: int | None, flags: Sequence[Any]
     ) -> Any | None:
         """Take the arrays out of a new content; None if it holds another object."""
-        kept = {id(leaf) for leaf in jax.tree.leaves(old, is_leaf=_is_object)}
-        leaves, treedef = jax.tree.flatten(new, is_leaf=_is_object)
+        is_part = self._changes.is_part
+        kept = {id(leaf) for leaf in jax.tree.leaves(old, is_leaf=is_part)}
+        leaves, treedef = jax.tree.flatten(new, is_leaf=is_part)
         places = []
         for leaf in leaves:
             if id(leaf) in kept or not isinstance(leaf, (jax.Array, np.ndarray)):
@@ -645,6 +848,7 @@ class CallState(CallStateProtocol):
                     places.append(leaf)
                 elif isinstance(leaf, nnx.Variable):
                     content = self._split(None, leaf.get_raw_value(), name, None, flags)
+                    SavedVariable(leaf).set_value(content)
                     places.append(_NewVariable(leaf, content))
                 else:
                     return None
@@ -677,14 +881,14 @@ class CallState(CallStateProtocol):
         self._report_counters(used | self._changes._counts_in_calls)
 
         jaxpr = closed.jaxpr
+        returned = jaxpr.outvars[: len(returned)]
+        sources = [forwarded_atom(jaxpr, atom) for atom in returned]
         self._values = [None] * count
         kept: list[Any] = []
         names: list[str] = []
         for index, atom in zip(order, jaxpr.outvars[len(returned) :]):
             source = forwarded_atom(jaxpr, atom)
-            position = next(
-                (i for i, var in enumerate(jaxpr.invars) if var is source), None
-            )
+            position = atom_position(jaxpr.invars, source)
             is_constant, value = constant_atom(closed, source)
             if self._counter[index] is not None and not is_constant:
                 is_constant, value = computed_constant(closed, source)
@@ -694,8 +898,10 @@ class CallState(CallStateProtocol):
                 old = self._old[index]
                 unchanged = _same_constant(self._changes._counter_value(old), value)
                 self._values[index] = old if unchanged else value
+            elif (place := atom_position(sources, source)) is not None:
+                self._values[index] = _Place(place)  # The function returns it anyway.
             else:
-                self._values[index] = _Place(len(kept))
+                self._values[index] = _Place(len(returned) + len(kept))
                 kept.append(atom)
                 names.append(self._names[index])
         return closed.replace(jaxpr=jaxpr.replace(outvars=[*returned, *kept])), names
@@ -708,37 +914,43 @@ class CallState(CallStateProtocol):
                 if position is not None:
                     self._surrounding._counts_in_calls.add(position)
 
+    def _filled(self, content: Any, values: Sequence[Any]) -> Any:
+        """Return ``content`` with the ``values`` in their places."""
+
+        def fill(leaf: Any) -> Any:
+            if isinstance(leaf, _Place):
+                return values[leaf.index]
+            if isinstance(leaf, _NewVariable):
+                created = SavedVariable(leaf.variable)
+                created.set_level(current_trace_level())
+                created.set_value(self._filled(leaf.value, values))
+                return leaf.variable
+            return leaf
+
+        is_part = self._changes.is_part
+        return keep_order(content, jax.tree.map(fill, content, is_leaf=is_part))
+
     def assign(self, arrays: Sequence[Any]) -> None:
-        """Write the new contents; ``arrays`` are the additional results."""
+        """Write the new contents; ``arrays`` are all results of the function."""
         values = [
             arrays[value.index] if isinstance(value, _Place) else value
             for value in self._values
         ]
-
-        def filled(content: Any) -> Any:
-            def fill(leaf: Any) -> Any:
-                if isinstance(leaf, _Place):
-                    return values[leaf.index]
-                if isinstance(leaf, _NewVariable):
-                    created = SavedVariable(leaf.variable)
-                    created.set_level(current_trace_level())
-                    created.set_value(filled(leaf.value))
-                    return leaf.variable
-                return leaf
-
-            return keep_order(content, jax.tree.map(fill, content, is_leaf=_is_object))
-
         for content in self._contents:
             target = content.target
+            if isinstance(target, SavedContainer):
+                filled = self._filled(content.value, values)
+                target.assign(dict(zip(content.attribute, filled)))
+                continue
             if isinstance(target, SavedModule):
                 if content.value is _REMOVED:
                     target.remove(content.attribute)
                     continue
-                value = filled(content.value)
+                value = self._filled(content.value, values)
                 if value is not target.attributes.get(content.attribute, _REMOVED):
                     target.assign(content.attribute, value)
                 continue
-            value = filled(content.value)
+            value = self._filled(content.value, values)
             if value is not target.value:
                 target.assign(self._marked(target.variable, value))
         for saved, contents in self._linen:

@@ -279,12 +279,19 @@ def _children(value: object) -> Iterator[_Child]:
     wrapped = wrapped_function(value)
     if callable(wrapped):
         yield "", wrapped
+    variables, nnx_module, linen_module = _flax_types()
     if isinstance(value, FunctionType):
         if not _in_library(value):
             yield from _function_children(value)
+        elif wrapped is None:
+            # For example nnx.capture(model), which does not tell what it wraps.
+            for _, part in _function_children(value):
+                is_function = isinstance(part, (FunctionType, MethodType))
+                if isinstance(part, (*nnx_module, *linen_module)) or (
+                    is_function and not _in_library(part)
+                ):
+                    yield "", part
         return
-
-    variables, nnx_module, linen_module = _flax_types()
     if isinstance(value, linen_module) and value.scope is not None:
         yield "", value.variables  # The module was bound to its variables.
     try:

@@ -43,6 +43,7 @@ from jax2onnx._compat.jax import (
     live_equations,
     outside_named_scopes,
 )
+from jax2onnx.converter.faithfulness import UnfaithfulExportError
 from jax2onnx.converter.interface_names import default_output_names
 from jax2onnx.converter.name_scopes import inside_module, linen_scopes, module_path
 from jax2onnx.converter.pytree_io import leaves_with_paths, path_name, unique_names
@@ -286,6 +287,64 @@ def _split_arguments(
     return (positional, keywords), operands, names
 
 
+def _containers(value: Any) -> list[tuple[Any, dict[Any, Any]]]:
+    """The containers in ``value`` that can change, each with its parts."""
+    found: dict[int, tuple[Any, dict[Any, Any]]] = {}
+    pending = [value]
+    while pending:
+        value = pending.pop()
+        if id(value) in found or is_module(value):
+            continue  # For example a node of a tree that also knows its parent.
+        if isinstance(value, dict):
+            parts = dict(value)
+        elif isinstance(value, (list, tuple)):
+            parts = dict(enumerate(value))
+        elif jax.tree_util.treedef_is_leaf(jax.tree.structure(value)):
+            continue
+        else:
+            parts = dict(getattr(value, "__dict__", {}))
+        if not isinstance(value, tuple):
+            found[id(value)] = value, parts
+        pending.extend(parts.values())
+    return list(found.values())
+
+
+def _is_changed(container: Any, parts: dict[Any, Any]) -> bool:
+    if isinstance(container, dict):
+        now = container
+    elif isinstance(container, list):
+        now = dict(enumerate(container))
+    else:
+        # Other values of an object do not count, for example its stored hash.
+        parts = {k: part for k, part in parts.items() if not k.startswith("_")}
+        now = {name: getattr(container, name, None) for name in parts}
+    return now.keys() != parts.keys() or any(
+        now[key] is not part for key, part in parts.items()
+    )
+
+
+@contextmanager
+def _unchanged(function: str, arguments: Mapping[str, Any]) -> Iterator[None]:
+    """Raise an error if a call changes an argument in place.
+
+    The call receives a copy that contains the arrays of its own trace, so the calling
+    program would not see the change. Modules are not copied.
+    """
+    before = {name: _containers(value) for name, value in arguments.items()}
+    yield
+    for name, containers in before.items():
+        if any(_is_changed(*container) for container in containers):
+            raise UnfaithfulExportError(
+                f"The ONNX function '{function}'",
+                f"it changes its argument '{name}' in place. The program that calls it "
+                "would not see the change.",
+                [
+                    "return the new content, and use it after the call",
+                    "change a copy, if the program does not need the new content",
+                ],
+            )
+
+
 def _received_flags(
     function: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> dict[str, bool]:
@@ -405,6 +464,7 @@ class CallResult:
 
 
 def _trace(
+    settings: FunctionSettings,
     function: Callable[..., Any],
     place: str | None,
     arguments: tuple[tuple[Any, ...], dict[str, Any]],
@@ -423,7 +483,10 @@ def _trace(
         known = dict(zip(map(id, values[first:]), flags.values()))
         with context.restored():
             args, kwargs = _insert(arguments, values)
-            result, arrays = CallResult.split(function(*args, **kwargs), known)
+            named = dict(zip(_positional_names(function, len(args)), args))
+            with _unchanged(settings.name, {**named, **kwargs}):
+                result = function(*args, **kwargs)
+            result, arrays = CallResult.split(result, known)
         returned[:] = [result]
         return arrays
 
@@ -516,7 +579,9 @@ def _record_call(
     specs = [_specification(value) for value in (*operands, *flags.values())]
     path = module_path(owner)
     place = path if path or is_module(owner) else ""
-    body, state, result = _trace(function, place, arguments, specs, flags, context)
+    body, state, result = _trace(
+        settings, function, place, arguments, specs, flags, context
+    )
     taken = [value for value in body.consts if isinstance(value, Tracer)]
     if taken:
         with state.after_call():
@@ -544,7 +609,7 @@ def _record_call(
     )
 
     def finish(arrays: Sequence[Any]) -> Any:
-        state.assign(arrays[len(result.names) :])
+        state.assign(arrays)
         return result.restore(arrays)
 
     return call, operands, finish
@@ -558,6 +623,24 @@ def record_batched_call(
     with outside_named_scopes(), _recorded_types_kept(call.body.jaxpr):
         body = jax.make_jaxpr(batched)(*(_specification(x) for x in operands))
     return replace(call, body=body)
+
+
+def computed_from_inputs(jaxpr: Jaxpr) -> set[int]:
+    """The ids of the variables in ``jaxpr`` whose values depend on its inputs."""
+    computed = {id(var) for var in jaxpr.invars}
+    for eqn in jaxpr.eqns:
+        if computed.isdisjoint(map(id, eqn.invars)):
+            continue
+        results = list(eqn.outvars)
+        call = eqn.params.get("call")
+        if isinstance(call, FunctionCall):
+            body = call.body.jaxpr
+            inside = computed_from_inputs(body)
+            results = [
+                var for var, atom in zip(results, body.outvars) if id(atom) in inside
+            ]
+        computed.update(map(id, results))
+    return computed
 
 
 def drop_unused_state(closed: ClosedJaxpr) -> ClosedJaxpr:

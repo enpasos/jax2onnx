@@ -42,6 +42,18 @@ to_onnx(model, [("B", 3)])
 To export the training behavior, see
 [State that changes](../user_guide/faithful_inference.md#state-that-changes).
 
+## Dictionaries and lists in Flax NNX modules
+
+If a model changes the content of a dictionary or list in one of its modules and would
+lose the new content, the export raises `UnfaithfulExportError`. Version 0.23 gave a
+`FutureWarning`. Return the new content, or
+[pass the state](../user_guide/faithful_inference.md#state-that-changes). If you do not
+need it, use a copy of the module:
+
+```python
+to_onnx(lambda x: nnx.clone(model)(x), [("B", 3)])
+```
+
 ## Random numbers
 
 The default of `prng_mode` was `"onnx"` and is now `"threefry"`. Models that draw random
