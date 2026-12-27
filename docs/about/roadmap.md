@@ -1,7 +1,7 @@
 # Roadmap
 
-This page describes the goals for version 1.0.0 and the changes in the upcoming
-and the current version.
+This page describes the goals for version 1.0.0 and the changes in the current
+version.
 
 <a id="towards-jax2onnx-100"></a>
 
@@ -46,38 +46,13 @@ without surprises.
   [precise types](../developer_guide/advanced_topics/onnx_ir_typing_how_to.md) and
   explains where `Any` is necessary.
 
-## Upcoming version: 0.24.0
-
-Existing calls of `to_onnx` keep working. The inputs and outputs of an exported model keep
-their names and dtypes.
-
-### Models to export again
-
-Earlier versions exported the following programs without an error, but the models return
-other results than JAX. If you use a model that contains one of these programs, export it
-again.
-
-| The program contains | Wrong since |
-| --- | --- |
-| A class with two base classes: the first has `@onnx_function` and inherits its `__call__`, the second overrides this method | 0.9.0 |
-
-### ONNX functions
-
-- **A class with `@onnx_function` can inherit its `__call__`,** and the program can take
-  the method from the class before the export, as `nn.remat(Block)` and `block.__call__`
-  do. Before, such a class lost its ONNX function.
-- **A decorated class that only derives from a layer of Flax or Equinox,** as in
-  `class Drop(nnx.Dropout)`, is exported like this layer. In version 0.23.0, the model lost
-  the input `deterministic`, and an active dropout or a `BatchNorm` in training mode
-  stopped the export.
-
 <a id="upcoming-version-0230"></a>
 
 ## Current version: 0.23.0
 
 Existing calls of `to_onnx` keep working. The inputs and outputs of an exported model keep
 their names and dtypes. Inside a model, weights and nodes have
-[new names](#readable-names), and [ONNX functions](#onnx-functions-0230) can appear that were
+[new names](#readable-names), and [ONNX functions](#onnx-functions) can appear that were
 missing before.
 
 ### Models to export again
@@ -107,8 +82,6 @@ They follow modules, attributes, dictionary keys, `jax.named_scope` and `checkpo
 | Input of an ONNX function | `f_in_0` | `x` |
 
 Transformations such as `jax.jit` and `nnx.remat` do not change the names.
-
-<a id="onnx-functions-0230"></a>
 
 ### ONNX functions
 
