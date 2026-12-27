@@ -63,6 +63,8 @@ def lower(self, ctx, eqn):
     _builder_op(ctx, "ScatterND" if axis is None else "ScatterElements", [x])
     self._lower_pool(ctx, eqn, "MaxPool", global_operator=None if wide else "GlobalMaxPool")
     draw(ctx, "RandomUniform", shape, dtype)
+    _emit(ctx, "Clip", [x, low, high])
+    _emit(ctx, eqn, "GatherND", shared=1)
     ctx.fresh_name("Add")
 """,
     )
@@ -76,6 +78,8 @@ def lower(self, ctx, eqn):
             "GlobalMaxPool",
             "RandomUniform",
             "RandomUniformLike",
+            "Clip",
+            "GatherND",
         )
     }
 

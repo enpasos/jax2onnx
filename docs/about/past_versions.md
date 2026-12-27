@@ -4,6 +4,28 @@ This page lists the most important changes of each version. A version number lin
 to the complete release notes. The [Roadmap](roadmap.md) describes the current
 version.
 
+## 0.22
+
+**[0.22.0](https://github.com/enpasos/jax2onnx/releases/tag/v0.22.0)**, December 2026
+
+- Corrected many programs that exported without an error but gave other results than JAX.
+  The [release notes](https://github.com/enpasos/jax2onnx/releases/tag/v0.22.0) list the
+  models to export again.
+- The [names of outputs](../user_guide/api.md#names-of-inputs-and-outputs) follow from the
+  result of the function, for example `out_0`, and no longer from the last operation.
+- `jnp.linalg.inv`, `solve`, `slogdet`, `svd`, `eigh` and `qr` work for matrices of every
+  known size.
+- Sorting, `jnp.split`, `lax.top_k`, and convolutions and windows with `padding="SAME"`
+  work along axes of unknown size.
+- `jax.grad` and `jax.vmap` reach into `jax.jit`, `lax.scan`, `lax.cond` and
+  `jax.checkpoint`.
+- Operations without a plugin export if JAX computes them with other operations, for
+  example the solvers of Lineax and Diffrax.
+- An export needs only the libraries that the model uses, and the first one starts several
+  seconds earlier.
+- Requires a JAX version
+  [before 0.12.2](dependencies.md#jax-0122-does-not-work-with-flax-01212).
+
 ## 0.21
 
 **[0.21.0](https://github.com/enpasos/jax2onnx/releases/tag/v0.21.0)**, December 2026

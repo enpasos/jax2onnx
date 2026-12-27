@@ -565,9 +565,9 @@ def without_unused_state(
     return ClosedJaxpr(jaxpr, body.consts), equation, names
 
 
-# These parameters hold rules for derivatives, which an export does not evaluate.
-_DERIVATIVE_RULES: Final[frozenset[str]] = frozenset(
-    {"jvp_jaxpr_fun", "fwd_jaxpr_thunk", "bwd", "out_trees"}
+# Rules for derivatives and batches, which the export of a recorded body does not need.
+_RULES: Final[frozenset[str]] = frozenset(
+    {"jvp_jaxpr_fun", "fwd_jaxpr_thunk", "bwd", "out_trees", "rule"}
 )
 
 
@@ -659,7 +659,7 @@ def _same_jaxpr(first: Jaxpr, second: Jaxpr) -> bool:
             and same_used(a.invars, b.invars)
             and a.params.keys() == b.params.keys()
             and all(
-                name in _DERIVATIVE_RULES or _same_parameter(value, b.params[name])
+                name in _RULES or _same_parameter(value, b.params[name])
                 for name, value in a.params.items()
             )
             and same_new(a.outvars, b.outvars)
