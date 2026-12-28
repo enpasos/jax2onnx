@@ -189,6 +189,8 @@ np.testing.assert_allclose(draw, sample(key), rtol=1e-6, atol=1e-6)
 
 The random streams of a Flax NNX model change with each call. With `"threefry"`, the
 exported model [passes them on](faithful_inference.md#state-that-changes) to its next run.
+A bound Flax Linen model counts its draws in Python, so the export stops. Call
+`model.apply` in the exported function instead, with the key as an argument.
 
 The random bits match JAX exactly. Floating-point samples can differ by
 rounding. [Random numbers](known_limitations.md#random-numbers) lists the

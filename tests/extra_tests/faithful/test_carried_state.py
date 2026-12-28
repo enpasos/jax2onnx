@@ -541,9 +541,27 @@ class _LinenOffset(nn.Module):
         return x + self.offset
 
 
-def test_a_bound_linen_model_that_draws_numbers_is_explained() -> None:
-    def bound(kind: type[nn.Module]) -> Callable[[jax.Array], jax.Array]:
-        return kind().bind({}, rngs={"noise": jax.random.key(0)})
+class _LinenOffsets(nn.Module):
+    """The ``setup`` of a layer draws numbers when the layer is used for the first time."""
+
+    first: nn.Module = _LinenOffset()
+    second: nn.Module = _LinenOffset()
+
+    @nn.compact
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return self.first(x)
+
+    def both(self, x: jax.Array) -> jax.Array:
+        return self.second(self(x))
+
+
+@pytest.mark.parametrize("is_called", [False, True])
+def test_a_bound_linen_model_that_draws_numbers_is_explained(is_called: bool) -> None:
+    def bound(kind: type[nn.Module]) -> Any:
+        model = kind().bind({}, rngs={"noise": jax.random.key(0)})
+        if is_called:  # Flax gives the module another scope with the same numbers.
+            model(jnp.ones((4, 3)))
+        return model
 
     with pytest.raises(UnfaithfulExportError, match="other random numbers") as caught:
         to_onnx(bound(_LinenNoise), [(4, 3)])
@@ -551,6 +569,7 @@ def test_a_bound_linen_model_that_draws_numbers_is_explained() -> None:
     assert len(caught.value.choices) == 2
     # These programs have the same numbers in every call, or new ones in every run.
     assert_runs_match_jax(lambda: bound(_LinenOffset), _INPUTS)
+    assert_runs_match_jax(lambda: bound(_LinenOffsets).both, _INPUTS)
     assert_runs_match_jax(lambda: lambda x: bound(_LinenNoise)(x), _INPUTS)
     to_onnx(bound(_LinenNoise), [(4, 3)], prng_mode="onnx")
 
