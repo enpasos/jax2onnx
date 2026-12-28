@@ -341,15 +341,36 @@ class SavedDictionary:
     path: tuple[str, ...] | None  # of its variables; None if it holds collections
     collection: str = ""
     inserted: dict[str, Any] = field(default_factory=dict)
+    set_up: dict[str, Any] = field(default_factory=dict)  # Written by ``setup``.
+
+    @property
+    def before(self) -> dict[str, Any]:
+        """The entries that the call finds."""
+        return {**self.entries, **self.set_up, **self.inserted}
 
     def start(self, name: str) -> Any:
-        return self.inserted.get(name, self.entries.get(name))
+        return self.before.get(name)
 
     def insert(self, name: str, value: Any) -> None:
         self.inserted[name] = self.dictionary[name] = value
 
+    def take_out(self) -> set[str]:
+        """Undo ``insert`` for the values that are still there; return their names."""
+        current = self.dictionary
+        names = {n for n, value in self.inserted.items() if current.get(n) is value}
+        for name in names:
+            del self.inserted[name]
+        before = self.before
+        for name in names:
+            if name in before:
+                current[name] = before[name]
+            else:  # It is a variable that ``setup`` creates.
+                del current[name]
+        return names
+
     def write(self) -> None:
         self.inserted.clear()
+        self.set_up.clear()
         self.dictionary.clear()
         self.dictionary.update(self.entries)
 
@@ -413,10 +434,15 @@ class SavedLinenVariables:
         """The dictionaries that the modules can use now, also the new ones."""
         return self._dictionaries(self._scopes.values())
 
+    @property
+    def saved(self) -> list[SavedDictionary]:
+        """The dictionaries that existed before the trace."""
+        return list(self._saved.values())
+
     def before(self, dictionary: dict[str, Any]) -> dict[str, Any]:
-        """The entries of ``dictionary`` when the trace starts, if it is not new."""
+        """The entries of ``dictionary`` that the call finds, if it is not new."""
         saved = self._saved.get(id(dictionary))
-        return {} if saved is None else {**saved.entries, **saved.inserted}
+        return {} if saved is None else saved.before
 
     def restore(self) -> None:
         for saved in self._saved.values():

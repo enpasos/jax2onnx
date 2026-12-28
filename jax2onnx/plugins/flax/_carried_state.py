@@ -375,11 +375,16 @@ def call_with_state(
     read: Callable[[Any], _Result],
 ) -> tuple[_Result, list[StateArray]]:
     """Call ``function``, and ``read`` its result; its modules keep their old state."""
-    with watch_module_state(SourceNames(function)) as changes:
+    names = SourceNames(function)
+    with (
+        watch_module_state(names, outside=current_trace()) as changes,
+        linen.intercept_methods(interrupt_setup),
+    ):
         for argument in args:
             watch_argument(argument)
         before = changes.present_arrays()
         result = read(function(*args, **kwargs))
+        before |= changes.arrays_of_setup()
         after = changes.present_arrays()
     state = [
         StateArray(name, old, after.get(place, (name, old))[1])
