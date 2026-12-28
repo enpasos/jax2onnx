@@ -694,9 +694,11 @@ def to_onnx(
             assemble=arguments.assemble,
         )
         postprocess_ir_model(result)
-    for change in changes:
-        # The level skips the decorator of this function.
-        warnings.warn(change.value, FutureWarning, stacklevel=3)
+    model_inputs = {value.name for value in result.graph.inputs}
+    for change, new_input in changes.items():
+        if new_input not in model_inputs:
+            # The level skips the decorator of this function.
+            warnings.warn(change.value, FutureWarning, stacklevel=3)
 
     protected: set[ir.Value] = set()
     if state_inputs is not None:

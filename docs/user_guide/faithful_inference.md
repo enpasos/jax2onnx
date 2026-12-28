@@ -155,6 +155,9 @@ value that it has during the export if
 - only an attention layer receives it, or
 - the call of an `nnx.Dropout` layer also passes `rngs`.
 
+From version 1.0, the flag becomes an input of the model in the last two cases, too. Until
+then, a `FutureWarning` announces this.
+
 jax2onnx recognizes the flag by its name and its value. A layer that always receives this
 value under the same name follows the flag, too. To prevent this, export with the other
 value.

@@ -11,6 +11,7 @@ from flax import linen as nn
 
 from jax2onnx._compat.jax import Primitive, ShapedArray
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
+from jax2onnx.plugins.flax._flag_announcements import attention_weights
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     register_native_primitive,
@@ -116,6 +117,7 @@ class DotProductAttentionWeightsPlugin(PrimitiveLeafPlugin):
     @staticmethod
     def _make_patch(orig_fn: Callable[..., Any]) -> Callable[..., Any]:
         DotProductAttentionWeightsPlugin._ORIGINAL_CALL = orig_fn
+        orig_fn = attention_weights(orig_fn)
 
         def patched(query: Any, key: Any, *args: Any, **kwargs: Any) -> Any:
             bias = None

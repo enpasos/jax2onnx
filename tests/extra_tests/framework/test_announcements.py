@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import functools
 from typing import Any
 import warnings
 
@@ -107,6 +108,81 @@ def test_a_flag_that_is_an_input_stays_an_input() -> None:
         return nnx.Dropout(0.5)(x, deterministic=deterministic)
 
     assert _announced(dropout, input_params={"deterministic": False}) == []
+
+
+def _nnx_attention(rate: float = 0.5, deterministic: bool | None = None) -> Any:
+    return nnx.MultiHeadAttention(
+        num_heads=1,
+        in_features=3,
+        dropout_rate=rate,
+        deterministic=deterministic,
+        decode=False,
+        rngs=nnx.Rngs(0),
+    )
+
+
+def _attend(x: jax.Array, deterministic: bool, **options: Any) -> jax.Array:
+    x = x[:, :, None]
+    options = {"dropout_rate": 0.5, "dropout_rng": _key(), **options}
+    return nnx.dot_product_attention(x, x, x, deterministic=deterministic, **options)
+
+
+def _linen_attention(layer: type[nn.Module], rate: float = 0.5) -> Any:
+    model = layer(num_heads=1, dropout_rate=rate)
+    variables = model.init(jax.random.key(0), jnp.ones((2, 4, 3)), deterministic=True)
+
+    def attend(x: jax.Array, deterministic: bool) -> jax.Array:
+        return model.apply(variables, x, deterministic=deterministic)
+
+    return attend
+
+
+@onnx_function
+class _Block(nnx.Module):
+    def __init__(self) -> None:
+        self.attention = _nnx_attention()
+
+    def __call__(self, x: jax.Array, deterministic: bool) -> jax.Array:
+        return self.attention(x, deterministic=deterministic)
+
+
+@pytest.mark.parametrize(
+    "create",
+    [
+        _nnx_attention,
+        _Block,
+        lambda: _attend,
+        lambda: functools.partial(_attend, precision=jax.lax.Precision.HIGH),
+        lambda: _linen_attention(nn.MultiHeadDotProductAttention),
+        lambda: _linen_attention(nn.SelfAttention),
+        lambda: lambda x, deterministic: nnx.Dropout(0.5)(
+            x, deterministic=deterministic, rngs=_key()
+        ),
+    ],
+)
+def test_a_flag_that_becomes_an_input(create: Callable[[], Any]) -> None:
+    options = {"input_params": {"deterministic": True}}
+    assert _announced(create(), (2, 4, 3), **options) == [Change.FLAG]
+
+
+def test_a_flag_without_a_change() -> None:
+    options = {"input_params": {"deterministic": True}}
+    own_mode, dropout = _nnx_attention(deterministic=True), nnx.Dropout(0.5)
+
+    def attention_with_its_own_mode(x: jax.Array, deterministic: bool) -> jax.Array:
+        return own_mode(x)
+
+    def followed_by_dropout(x: jax.Array, deterministic: bool) -> jax.Array:
+        # The dropout layer makes the flag an input.
+        return dropout(_attend(x, deterministic), deterministic=deterministic)
+
+    for program in (
+        _nnx_attention(rate=0.0),
+        _linen_attention(nn.SelfAttention, rate=0.0),
+        attention_with_its_own_mode,
+        followed_by_dropout,
+    ):
+        assert _announced(program, (2, 4, 3), **options) == []
 
 
 @pytest.mark.parametrize("deterministic", [True, False])
