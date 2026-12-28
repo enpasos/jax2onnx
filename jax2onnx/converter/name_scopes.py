@@ -31,6 +31,7 @@ from jax2onnx._compat.jax import (
     called_function,
     named_scopes,
 )
+from jax2onnx.plugins._class_calls import bound_method, is_replacement
 from jax2onnx.plugins._optional_libraries import is_usable
 
 from .source_names import SourceNames, active_source_names, wrapped_function
@@ -82,13 +83,6 @@ def _relative(path: str, enclosing: str) -> str:
     if path == enclosing:
         return ""
     return path.removeprefix(f"{enclosing}.") if enclosing else path
-
-
-def bound_method(stored: Any, instance: object) -> Any:
-    """The method of ``instance`` for what its class stores: a function, a static
-    method or any other object that can be called."""
-    bind = getattr(type(stored), "__get__", None)
-    return stored if bind is None else bind(stored, instance, type(instance))
 
 
 def _wraps_function(module: object) -> bool:
@@ -319,7 +313,12 @@ def module_call_scopes() -> Iterator[None]:
         for owner in kind.__mro__
         if "__call__" in vars(owner)
     }
-    originals = [(owner, vars(owner)["__call__"]) for owner in owners]
+    # The method of a class with @onnx_function enters the scope itself.
+    originals = [
+        (owner, original)
+        for owner in owners
+        if not is_replacement(original := vars(owner)["__call__"])
+    ]
     try:
         for owner, original in originals:
             setattr(owner, "__call__", _scoped_call(original))
