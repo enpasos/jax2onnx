@@ -525,6 +525,102 @@ def test_a_bound_linen_model_can_create_a_table() -> None:
     assert _names(exported.graph.input) == ["in_0"]
 
 
+class _SetupState(nn.Module):
+    """``setup`` reads the state, writes it, and creates a part of it."""
+
+    def setup(self) -> None:
+        self.mean = self.variable("cache", "mean", jnp.zeros, 3)
+        self.start = self.mean.value
+        self.mean.value = 2 * self.start + 1
+        ones = lambda: (jnp.ones(3), jnp.ones(3))  # noqa: E731
+        self.steps = self.variable("cache", "steps", ones)
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        first, second = self.steps.value
+        self.steps.value = (0.5 * first, second)
+        self.mean.value += x[0]
+        return x * first + second * self.mean.value - self.start
+
+
+@onnx_function
+class _FunctionSetupState(_SetupState):
+    pass
+
+
+class _SetupLayers(nn.Module):
+    kind: type[_SetupState]
+
+    def setup(self) -> None:
+        self.first, self.last = self.kind(), self.kind()
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return self.last(self.first(x)) + self.first(2 * x)
+
+
+@pytest.mark.parametrize("is_called", [False, True])
+@pytest.mark.parametrize("kind", [_SetupState, _FunctionSetupState])
+def test_setup_of_a_linen_model_finds_the_present_state(
+    kind: type[_SetupState], is_called: bool, tmp_path: Path
+) -> None:
+    """Flax runs ``setup`` once, so the next calls do not compute its values again."""
+
+    def create() -> Callable[[jax.Array], jax.Array]:
+        module = _SetupLayers(kind)
+        variables = module.init(jax.random.key(0), jnp.ones((4, 3)))
+        del variables["cache"]["first"]["steps"]
+        model = module.bind(variables, mutable=["cache"])
+        if is_called:
+            model(jnp.ones((4, 3)))
+        return model
+
+    assert_runs_match_jax(create, _INPUTS, rtol=1e-5, atol=1e-5)
+    matches, message = allclose(create(), _exported(create, tmp_path), [_INPUTS[0]])
+    assert matches, message
+
+
+class _Offset(nn.Module):
+    """Its ``setup`` uses a variable of the module around it."""
+
+    change: Callable[[jax.Array], jax.Array]
+
+    def setup(self) -> None:
+        self.offset = self.change(self.parent.mean.value)
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return x + self.offset
+
+
+class _OffsetByMean(nn.Module):
+    change: Callable[[jax.Array], jax.Array]
+
+    def setup(self) -> None:
+        self.mean = self.variable("cache", "mean", jnp.zeros, 3)
+        self.offset = _Offset(self.change)
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        self.mean.value = 0.5 * (self.mean.value + x[0])
+        return self.offset(x)
+
+
+@pytest.mark.parametrize("change", [jnp.negative, lambda mean: mean])
+def test_setup_that_uses_a_value_of_the_first_call_is_explained(
+    change: Callable[[jax.Array], jax.Array],
+) -> None:
+    def create(is_called: bool = True) -> Callable[[jax.Array], jax.Array]:
+        module = _OffsetByMean(change)
+        variables = module.init(jax.random.key(0), jnp.ones((4, 3)))
+        model = module.bind(variables, mutable=["cache"])
+        if is_called:
+            model(jnp.ones((4, 3)))
+        return model
+
+    with pytest.raises(UnfaithfulExportError, match="that the call has computed") as e:
+        to_onnx(create(is_called=False), [(4, 3)])
+    assert e.value.operation == "_Offset at 'offset'"
+    assert "call the model once before the export" in e.value.choices[0]
+    assert_runs_match_jax(create, _INPUTS)
+
+
 class _LinenNoise(nn.Module):
     @nn.compact
     def __call__(self, x: jax.Array) -> jax.Array:

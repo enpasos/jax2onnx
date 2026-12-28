@@ -481,6 +481,26 @@ class SavedContainer:
 _Holder: TypeAlias = SavedVariable | SavedModule | SavedContainer | SavedDictionary
 
 
+# The number of an object, a key in it, its name, and the value under this key.
+_Content: TypeAlias = tuple[int, Hashable, Location | LinenLocation, Any]
+
+
+def _arrays_by_place(contents: Iterable[_Content]) -> dict[Place, tuple[str, Any]]:
+    """The arrays and numbers in ``contents``, with their names."""
+    return {
+        Place(number, key, path): (location.inside(path).name, leaf)
+        for number, key, location, value in sorted(contents, key=lambda x: x[0])
+        if not _holds_itself(value)
+        for path, leaf in tree_flatten_with_path(value, is_leaf=_is_object)[0]
+        if _is_array(leaf) or _is_number(leaf)
+    }
+
+
+def _insert(holder: _Holder, place: Place, array: Any) -> None:
+    start = holder.start(place.key)
+    holder.insert(place.key, with_array(start, place.path, array))
+
+
 class StateChanges:
     """Compare the modules of a callable before and after one trace of it."""
 
@@ -525,8 +545,7 @@ class StateChanges:
         number = self._numbers[id(value)] = len(self._holders)
         self._holders.append(holder)
         for place, array in self._inputs.get(number, ()):
-            start = holder.start(place.key)
-            holder.insert(place.key, with_array(start, place.path, array))
+            _insert(holder, place, array)
 
     def _place(self, value: object, key: Any, path: _Path) -> Place:
         """The place of an array, seen from the innermost container that is watched."""
@@ -698,13 +717,53 @@ class StateChanges:
         root = module.scope.root
         draws = number_of_draws(root)
         try:
-            with in_trace(self._outside):
+            with in_trace(self._outside), self._state_before_call():
                 if self._surrounding is None:
-                    return setup()
+                    return self._first_setup(module, setup)
                 return self._surrounding.set_up(module, setup)
         finally:
             _CHANGES.reset(token)
             self._linen_scopes[root].draws -= number_of_draws(root) - draws
+
+    @contextmanager
+    def _state_before_call(self) -> Iterator[None]:
+        """Let ``setup`` find the present variables, and not the inputs of the trace.
+
+        It runs once, before the first call, which then finds the values that it writes.
+        """
+        taken = [(saved, saved.take_out()) for saved in self.linen_variables.saved]
+        before = [dict(saved.dictionary) for saved, _ in taken]
+        try:
+            yield
+        finally:
+            for (saved, names), old in zip(taken, before):
+                for name, value in saved.dictionary.items():
+                    if value is not old.get(name, _REMOVED):
+                        saved.set_up[name] = value
+                for place, array in self._inputs.get(
+                    self._numbers[id(saved.dictionary)], ()
+                ):
+                    if place.key in names:
+                        _insert(saved, place, array)
+
+    def _first_setup(self, module: linen.Module, setup: Callable[[], Any]) -> Any:
+        """Run ``setup``, which cannot use what the call has computed."""
+        error: Exception | None = None
+        try:
+            result = setup()
+        except jax.errors.UnexpectedTracerError as unexpected:
+            error = unexpected
+        else:
+            leaves = jax.tree.leaves([*vars(module).values()], is_leaf=_is_object)
+            if not any(isinstance(leaf, Tracer) for leaf in leaves):
+                return result
+        names, _ = self._linen_models[module.scope.root][0]
+        raise UnfaithfulExportError(
+            LinenLocation(names, module, module.scope.path).operation,
+            "its setup uses a value that the call has computed. Flax runs setup only "
+            "once, so in JAX all later calls use the value of the first one.",
+            [ONCE_CHOICE, LinenLocation.COPY_CHOICE],
+        ) from error
 
     def linen_contents(self) -> list[tuple[SavedLinenModule | SavedLinenScope, Any]]:
         """What the Flax Linen modules and their scopes hold after the call."""
@@ -842,7 +901,7 @@ class StateChanges:
 
     def present_arrays(self) -> dict[Place, tuple[str, Any]]:
         """All arrays and numbers in the watched objects, with their names."""
-        found: list[tuple[int, Hashable, Location | LinenLocation, Any]] = []
+        found: list[_Content] = []
         for saved, names in self._variables:
             variable = saved.variable
             number = self._numbers[id(variable)]
@@ -854,20 +913,29 @@ class StateChanges:
                 location = Location(names, module.module, (name,))
                 found.append((number, name, location, value))
         for variables in self.linen_variables.contents():
-            place = self._linen_locations.get(id(variables.dictionary))
-            if place is None:
-                continue
-            number = self._numbers[id(variables.dictionary)]
-            for name, value in variables.entries.items():
-                if not isinstance(value, dict):
-                    found.append((number, name, place.inside((DictKey(name),)), value))
-        return {
-            Place(number, key, path): (location.inside(path).name, leaf)
-            for number, key, location, value in sorted(found, key=lambda x: x[0])
-            if not _holds_itself(value)
-            for path, leaf in tree_flatten_with_path(value, is_leaf=_is_object)[0]
-            if _is_array(leaf) or _is_number(leaf)
-        }
+            found += self._linen_contents(variables, variables.entries)
+        return _arrays_by_place(found)
+
+    def arrays_of_setup(self) -> dict[Place, tuple[str, Any]]:
+        """The arrays that ``setup`` of Flax Linen modules wrote before the first call."""
+        return _arrays_by_place(
+            content
+            for variables in self.linen_variables.saved
+            for content in self._linen_contents(variables, variables.set_up)
+        )
+
+    def _linen_contents(
+        self, variables: SavedDictionary, entries: Mapping[str, Any]
+    ) -> list[_Content]:
+        place = self._linen_locations.get(id(variables.dictionary))
+        if place is None:
+            return []
+        number = self._numbers[id(variables.dictionary)]
+        return [
+            (number, name, place.inside((DictKey(name),)), value)
+            for name, value in entries.items()
+            if not isinstance(value, dict)
+        ]
 
     def _linen_location(self, saved: SavedDictionary, path: _Path) -> LinenLocation:
         """The name of the variables in a dictionary, also in one that is new."""

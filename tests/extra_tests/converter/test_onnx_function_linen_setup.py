@@ -325,7 +325,7 @@ def test_an_export_leaves_a_bound_module_as_it_was() -> None:
     keys = {"params": jax.random.key(0), "noise": jax.random.key(1)}
     variables = model.init(keys, _X)
     bound = model.bind(variables, rngs=keys)
-    to_onnx(bound, [_X.shape], prng_mode="threefry")
+    to_onnx(bound, [_X.shape], prng_mode="onnx")
     expected = model.bind(variables, rngs=keys)(_X)
     np.testing.assert_array_equal(bound(_X), expected)
 
