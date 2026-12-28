@@ -20,9 +20,10 @@ from dataclasses import dataclass, replace
 import functools
 import itertools
 import operator
-from typing import Any, Final, TypeAlias
+from typing import Any, ClassVar, Final, TypeAlias
 
 from flax import linen, nnx
+from flax.core import Scope
 from flax.errors import TraceContextError
 import jax
 from jax.tree_util import DictKey, tree_flatten_with_path
@@ -68,10 +69,6 @@ _DOCS: Final[str] = (
 ONCE_CHOICE: Final[str] = (
     "if only the first call creates or changes this state, call the model once before "
     "the export"
-)
-COPY_CHOICE: Final[str] = (
-    "if every run may start with the present state, use a copy of the model in the "
-    "exported function, for example lambda x: nnx.clone(model)(x)"
 )
 _WRITE_CHOICE: Final[str] = (
     "write the new value into the variable that the module has, for example "
@@ -119,6 +116,11 @@ class Place:
 class Location:
     """The name of a part of a model, and the module that it belongs to."""
 
+    COPY_CHOICE: ClassVar[str] = (
+        "if every run may start with the present state, use a copy of the model in the "
+        "exported function, for example lambda x: nnx.clone(model)(x)"
+    )
+
     names: SourceNames
     owner: nnx.Variable[Any] | nnx.Pytree
     parts: tuple[Any, ...] = ()  # from the owner to the part
@@ -141,6 +143,11 @@ class Location:
 @dataclass(frozen=True)
 class LinenLocation:
     """The name of a Flax Linen variable, and the module that it belongs to."""
+
+    COPY_CHOICE: ClassVar[str] = (
+        "if every run may start with the present state, call the model with its "
+        "variables in the exported function: model.apply(variables, x, mutable=...)"
+    )
 
     names: SourceNames
     module: linen.Module  # a bound module of the model
@@ -193,7 +200,7 @@ def changed_structure(
         f"it creates or replaces its state '{location.name}' while it runs. The exported "
         "model can only carry numbers, and arrays with a fixed shape, from one run to "
         "the next.",
-        [choice, COPY_CHOICE, FUNCTIONAL_CHOICE],
+        [choice, location.COPY_CHOICE, FUNCTIONAL_CHOICE],
     )
 
 
@@ -493,9 +500,12 @@ class StateChanges:
         self._positions: dict[int, int] = {}
         self._modules: list[tuple[SavedModule, SourceNames]] = []
         self._containers: dict[int, SavedContainer] = {}
-        # The bound Flax Linen modules that existed before the trace, and their scopes.
+        # The bound Flax Linen modules that existed before the trace, and the scopes of
+        # their models. A call can give a module another scope with the same variables and
+        # random numbers. Flax regards the two scopes as equal.
         self._linen: dict[int, SavedLinenModule] = {}
-        self._linen_scopes: dict[int, SavedLinenScope] = {}
+        self._linen_scopes: dict[Scope, SavedLinenScope] = {}
+        self._linen_models: dict[Scope, list[tuple[SourceNames, linen.Module]]] = {}
         self.linen_variables = SavedLinenVariables()
         self._linen_locations: dict[int, LinenLocation] = {}
         self._linen_keys: set[int] = set()
@@ -609,10 +619,11 @@ class StateChanges:
             if not isinstance(module, linen.Module) or module.scope is None:
                 continue
             root = module.scope.root
+            self._linen_models.setdefault(root, []).append((names, module))
             if id(module) not in self._linen:
                 self._linen[id(module)] = SavedLinenModule(module)
-            if id(root) not in self._linen_scopes:
-                self._linen_scopes[id(root)] = SavedLinenScope(root)
+            if root not in self._linen_scopes:
+                self._linen_scopes[root] = SavedLinenScope(root)
             for saved in self.linen_variables.add(module.scope):
                 self._hold(saved.dictionary, saved)
                 if saved.path is not None:
@@ -639,7 +650,7 @@ class StateChanges:
         It existed before, or it is the copy of a module that the program passes to
         several others.
         """
-        is_known = id(module.scope.root) in self._linen_scopes
+        is_known = module.scope.root in self._linen_scopes
         if id(module) in self._linen or (is_known and is_adopted(module)):
             return module
         parent = module.parent
@@ -671,7 +682,7 @@ class StateChanges:
                 self._linen_without_setup.append(saved)
             return result
         if id(module) not in self._linen and (
-            id(kept) in self._linen or self._linen_scopes[id(kept.scope.root)].had(kept)
+            id(kept) in self._linen or self._linen_scopes[kept.scope.root].had(kept)
         ):
             self._linen[id(module)] = SavedLinenModule(module, runs_setup=True)
         token = _CHANGES.set(self._surrounding)
@@ -684,7 +695,7 @@ class StateChanges:
                 return self._surrounding.set_up(module, setup)
         finally:
             _CHANGES.reset(token)
-            self._linen_scopes[id(root)].draws -= number_of_draws(root) - draws
+            self._linen_scopes[root].draws -= number_of_draws(root) - draws
 
     def linen_contents(self) -> list[tuple[SavedLinenModule | SavedLinenScope, Any]]:
         """What the Flax Linen modules and their scopes hold after the call."""
@@ -852,17 +863,29 @@ class StateChanges:
             if _is_array(leaf) or _is_number(leaf)
         }
 
+    def _linen_location(self, saved: SavedDictionary, path: _Path) -> LinenLocation:
+        """The name of the variables in a dictionary, also in one that is new."""
+        location = self._linen_locations.get(id(saved.dictionary))
+        if location is not None:
+            return location
+        models = [
+            LinenLocation(names, module, path)
+            for names, module in self._linen_models[saved.scope.root]
+        ]
+        around = [
+            model
+            for model in models
+            if path[: len(model.module.scope.path)] == tuple(model.module.scope.path)
+        ]
+        return (*around, *models)[0]
+
     def _assigned_linen_variables(self) -> Iterator[tuple[Assignment, Any, Any]]:
         for saved in self.linen_variables.contents():
             if saved.path is None or saved.collection in _RECORDED:
                 continue
             dictionary = saved.dictionary
             before = self.linen_variables.before(dictionary)
-            if id(dictionary) not in self._linen_locations:
-                if any(map(_holds_tracers, saved.entries.values())):
-                    announce(Change.NEW_STATE)
-                continue
-            place = self._linen_locations[id(dictionary)]
+            place = self._linen_location(saved, saved.path)
             for name, new in saved.entries.items():
                 old = before.get(name, _REMOVED)
                 if isinstance(new, dict) or (

@@ -41,10 +41,12 @@ from jax2onnx.plugins._module_state import (
     TracedProgram,
     name_in_errors,
 )
-from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
+from jax2onnx.plugins.jax.random._prng_mode import (
+    announce_random_numbers,
+    threefry_enabled,
+)
 
 from ._module_state import (
-    COPY_CHOICE,
     ONCE_CHOICE,
     Assignment,
     Place,
@@ -115,9 +117,9 @@ class _Trace:
                 result = function(*values[: len(specs)])
                 if names is not None and changes.watches_linen:
                     names.search_again()  # ``setup`` can have computed arrays.
-                if changes.has_drawn and threefry_enabled():
+                if changes.has_drawn:
                     # The counter of the calls is a number that Flax hashes in Python.
-                    announce(Change.REPEATED_NUMBERS)
+                    announce_random_numbers(Change.REPEATED_NUMBERS)
                 # The variables in the result get their old values back after this.
                 results = dict(leaves_with_paths(result))
                 # A number of a returned module is an array if it is an input here.
@@ -287,15 +289,16 @@ def _later_calls(
         try:
             trace = _Trace(function, specs, inputs, trace.paths)
         except _VALUE_ERRORS as error:
+            location = changed[0].assignment.location
             raise UnfaithfulExportError(
-                changed[0].assignment.location.operation,
+                location.operation,
                 f"it changes its state {_names(changed)} while it runs, and Python code "
                 "reads it, for example in an if statement. The exported model cannot run "
                 "Python code.",
                 [
                     "use JAX operations with this state, such as jnp.where",
                     ONCE_CHOICE,
-                    COPY_CHOICE,
+                    location.COPY_CHOICE,
                 ],
             ) from error
         except UnfaithfulExportError:
@@ -304,8 +307,8 @@ def _later_calls(
             error.add_note(
                 f"The model changes its state {_names(changed)} while it runs. So this "
                 "state is an input of the exported model, and its value is not known "
-                "during the export. If every run may start with the present state, use a "
-                "copy of the model in the exported function: nnx.clone(model)."
+                "during the export. To proceed, "
+                f"{changed[0].assignment.location.COPY_CHOICE}."
             )
             raise
     return trace, {
@@ -324,7 +327,7 @@ def _varying_type(change: _Change, old: object, new: object) -> UnfaithfulExport
         "exported model can only carry state that keeps its shape and its type.",
         [
             "use an array with room for all entries, and count those that are in use",
-            COPY_CHOICE,
+            location.COPY_CHOICE,
         ],
     )
 

@@ -337,6 +337,7 @@ class SavedDictionary:
 
     dictionary: dict[str, Any]
     entries: dict[str, Any]
+    scope: Scope
     path: tuple[str, ...] | None  # of its variables; None if it holds collections
     collection: str = ""
     inserted: dict[str, Any] = field(default_factory=dict)
@@ -387,22 +388,25 @@ class SavedLinenVariables:
     def _dictionaries(scopes: Iterable[Scope]) -> list[SavedDictionary]:
         found: dict[int, SavedDictionary] = {}
 
-        def add(values: dict[str, Any], path: tuple[str, ...], kind: str) -> None:
+        def add(
+            values: dict[str, Any], scope: Scope, path: tuple[str, ...], kind: str
+        ) -> None:
             if id(values) in found:
                 return
-            found[id(values)] = SavedDictionary(values, dict(values), path, kind)
+            saved = SavedDictionary(values, dict(values), scope, path, kind)
+            found[id(values)] = saved
             for name, value in values.items():
                 if isinstance(value, dict):
-                    add(value, (*path, name), kind)
+                    add(value, scope, (*path, name), kind)
 
         for scope in scopes:
             collections = scope._variables
             found[id(collections)] = SavedDictionary(
-                collections, dict(collections), None
+                collections, dict(collections), scope, None
             )
             for name, values in collections.items():
                 if scope.is_mutable_collection(name) and isinstance(values, dict):
-                    add(values, scope.path, name)
+                    add(values, scope, scope.path, name)
         return list(found.values())
 
     def contents(self) -> list[SavedDictionary]:

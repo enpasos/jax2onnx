@@ -63,10 +63,11 @@ class Change(Enum):
     )
     REPEATED_NUMBERS = (
         "A bound Flax Linen model draws random numbers. In JAX, each call draws others, "
-        "but the exported model repeats those of the first call. From version 1.0, the "
-        "export stops with an error. Call model.apply in the exported function instead, "
-        "with the key as an argument if each run needs other numbers: "
-        f"{_DOCS}/faithful_inference/#state-that-changes"
+        'but a model with prng_mode="threefry" repeats those of the first call. From '
+        "version 1.0, this mode is the default, and the export stops with an error in "
+        "this case. Call model.apply in the exported function instead, with the key as "
+        'an argument if each run needs other numbers, or pass prng_mode="onnx": '
+        f"{_DOCS}/api/#random-numbers"
     )
     RANDOM_NUMBERS = (
         "Random numbers: the exported model draws its own numbers and ignores the key. "

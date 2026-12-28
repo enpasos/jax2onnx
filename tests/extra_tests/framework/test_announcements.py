@@ -345,17 +345,42 @@ class _LinenOffset(nn.Module):
         return x + self.offset
 
 
+class _LinenOffsets(nn.Module):
+    """The ``setup`` of a layer draws numbers when the layer is used for the first time."""
+
+    first: nn.Module = _LinenOffset()
+    second: nn.Module = _LinenOffset()
+
+    @nn.compact
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return self.first(x)
+
+    def both(self, x: jax.Array) -> jax.Array:
+        return self.second(self(x))
+
+
 def test_random_numbers_that_the_exported_model_repeats() -> None:
-    def bound(kind: type[nn.Module]) -> Program:
+    def bound(kind: type[nn.Module]) -> Any:
         return kind().bind({}, rngs={"noise": _key()})
 
-    repeated = [Change.REPEATED_NUMBERS]
-    assert _announced(bound(_LinenNoise), prng_mode="threefry") == repeated
-    assert _announced(bound(_LinenOffset), prng_mode="threefry") == []
-    # These programs have the same numbers in every call, or new ones in every run.
+    def called(kind: type[nn.Module]) -> Any:
+        """Flax gives the module another scope with the same random numbers."""
+        model = bound(kind)
+        model(jnp.ones((4, 3)))
+        return model
+
+    repeated = Change.REPEATED_NUMBERS
+    for create in (bound, called):
+        assert _announced(create(_LinenNoise), prng_mode="threefry") == [repeated]
+        assert repeated in _announced(create(_LinenNoise))
+        assert _announced(create(_LinenNoise), prng_mode="onnx") == []
+        # The next call uses the numbers of ``setup`` again.
+        assert _announced(create(_LinenOffset), prng_mode="threefry") == []
+        assert repeated not in _announced(create(_LinenOffset))
+        assert _announced(create(_LinenOffsets).both, prng_mode="threefry") == []
+    # This program has the same numbers in every call.
     copied = lambda x: bound(_LinenNoise)(x)  # noqa: E731
     assert _announced(copied, prng_mode="threefry") == []
-    assert _announced(bound(_LinenNoise), prng_mode="onnx") == []
 
 
 class _Positions(nnx.Module):
@@ -381,6 +406,36 @@ def test_a_stored_table_is_not_lost(kind: type[_Positions]) -> None:
     model = kind()
     assert _announced(lambda x: model(model(x))) == []
     assert model.tables == {}
+
+
+class _LinenStores(nn.Module):
+    """Stores a table that it needs again, or a value that depends on the input."""
+
+    table: bool
+
+    @nn.compact
+    def __call__(self, x: jax.Array) -> jax.Array:
+        def init() -> jax.Array:
+            return jnp.sin(jnp.arange(3.0)) if self.table else x.mean(0)
+
+        return x + self.variable("cache", "stored", init).value
+
+
+class _LinenLayers(nn.Module):
+    table: bool
+
+    @nn.compact
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return _LinenStores(self.table)(_LinenStores(self.table)(x))
+
+
+@pytest.mark.parametrize("kind", [_LinenStores, _LinenLayers])
+def test_new_variables_of_a_bound_linen_model(kind: type[nn.Module]) -> None:
+    def announced(table: bool) -> list[Change]:
+        return _announced(kind(table).bind({}, mutable=["cache"]))
+
+    assert announced(table=True) == []
+    assert announced(table=False) == [Change.NEW_STATE]
 
 
 def test_every_change_is_announced_once() -> None:
