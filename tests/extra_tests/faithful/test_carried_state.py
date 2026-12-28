@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import functools
 from pathlib import Path
 from typing import Any
 
@@ -308,7 +309,69 @@ def test_a_merged_model_can_share_its_variables() -> None:
         return lambda x: nnx.merge(*nnx.split(model))(x)
 
     model = assert_runs_match_jax(create, _INPUTS)
-    assert _names(model.graph.output) == ["out_0", "new_state.model.largest"]
+    assert _names(model.graph.output) == ["out_0", "new_state.largest"]
+
+
+class _Holder:
+    """An object of the program that holds a model, but is no module."""
+
+    def __init__(self, model: Callable[[jax.Array], jax.Array]) -> None:
+        self.model = model
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return self.model(x)
+
+
+def _merged(model: nnx.Module) -> Callable[[jax.Array], jax.Array]:
+    graphdef, state = nnx.split(model)
+    return lambda x: nnx.merge(graphdef, state)(x)  # type: ignore[operator]
+
+
+# Ways to export the same model.
+_PROGRAMS: tuple[Callable[[Any], Any], ...] = (
+    lambda model: model,
+    lambda model: model.__call__,
+    lambda model: lambda x: model(x),
+    lambda model: functools.partial(lambda module, x: module(x), model),
+    lambda model: _Holder(_Holder(model)),
+    _merged,
+)
+
+
+@pytest.mark.parametrize(
+    ("create", "name"),
+    [(_Count, "calls"), (_Difference, "last"), (_Jit, "block.calls")],
+)
+def test_the_state_has_the_same_name_in_every_program(
+    create: Callable[[], Any], name: str, tmp_path: Path
+) -> None:
+    for number, program in enumerate(_PROGRAMS):
+        path = _exported(lambda: program(create()), tmp_path)
+        model = onnx.load(path)
+        assert _names(model.graph.input) == ["in_0", f"state.{name}"]
+        assert _names(model.graph.output) == ["out_0", f"new_state.{name}"]
+        other = _PROGRAMS[number - 1](create())
+        matches, message = allclose(other, path, [_INPUTS[0]])
+        assert matches, message
+
+
+def test_the_names_of_the_state_tell_several_models_apart() -> None:
+    first, second = _Count(), _Difference()
+    exported = to_onnx(lambda x: first(second(x)), [(4, 3)])
+    names = ["state.first.calls", "state.second.last"]
+    assert _names(exported.graph.input) == ["in_0", *names]
+
+    layers = [_Count(), _Count()]
+    exported = to_onnx(lambda x: layers[1](layers[0](x)), [(4, 3)])
+    names = ["state.layers.0.calls", "state.layers.1.calls"]
+    assert _names(exported.graph.input) == ["in_0", *names]
+
+    rngs = nnx.Rngs(0)  # is no further model
+    exported = to_onnx(
+        lambda x: second(x) + rngs.normal((4, 3)), [(4, 3)], prng_mode="threefry"
+    )
+    names = ["state.last", "state.rngs.default.count"]
+    assert _names(exported.graph.input) == ["in_0", *names]
 
 
 def test_an_export_changes_no_model() -> None:
@@ -546,7 +609,7 @@ def test_allclose_compares_the_new_state(tmp_path: Path) -> None:
     assert "new_state.largest" in message
     matches, message = allclose(lambda x: x * 2, path, [_INPUTS[0]])
     assert not matches
-    assert "Output count mismatch" in message
+    assert "state that the JAX function does not change: state.largest." in message
 
 
 def test_allclose_finds_declared_state(tmp_path: Path) -> None:

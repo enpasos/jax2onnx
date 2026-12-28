@@ -72,6 +72,7 @@ class CarriedState:
     """An array that a call replaces, so that the next call needs the new one."""
 
     name: str  # The path in the model.
+    path: str  # The path that a weight at this place has in the graph.
     position: int  # Of the input with the old value.
     # Whether this input follows those of the callable. It has the present value then.
     is_new_input: bool = False

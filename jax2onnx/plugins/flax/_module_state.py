@@ -113,7 +113,29 @@ class Place:
 
 
 @dataclass(frozen=True)
-class Location:
+class _Named:
+    """A part of a model with its names."""
+
+    names: SourceNames
+
+    @property
+    def place(self) -> tuple[str, ...]:
+        """The parts of the path from the exported function."""
+        raise NotImplementedError
+
+    @property
+    def name(self) -> str:
+        """The path in the model; ``state`` for a variable that is the whole model."""
+        return self.names.state_name(self.place) or "state"
+
+    @property
+    def path_in_graph(self) -> str:
+        """The path that a weight at this place has inside of the exported model."""
+        return ".".join(self.names.path_in_model(self.place))
+
+
+@dataclass(frozen=True)
+class Location(_Named):
     """The name of a part of a model, and the module that it belongs to."""
 
     COPY_CHOICE: ClassVar[str] = (
@@ -121,15 +143,13 @@ class Location:
         "exported function, for example lambda x: nnx.clone(model)(x)"
     )
 
-    names: SourceNames
     owner: nnx.Variable[Any] | nnx.Pytree
     parts: tuple[Any, ...] = ()  # from the owner to the part
 
     @property
-    def name(self) -> str:
-        """The path in the model; ``state`` for a variable that is the whole model."""
-        parts = map(str, (self.names.name(self.owner) or "", *self.parts))
-        return ".".join(filter(None, parts)) or "state"
+    def place(self) -> tuple[str, ...]:
+        inner = ".".join(map(str, self.parts)).split(".")
+        return (*(self.names.place(self.owner) or ()), *filter(None, inner))
 
     @property
     def operation(self) -> str:
@@ -141,7 +161,7 @@ class Location:
 
 
 @dataclass(frozen=True)
-class LinenLocation:
+class LinenLocation(_Named):
     """The name of a Flax Linen variable, and the module that it belongs to."""
 
     COPY_CHOICE: ClassVar[str] = (
@@ -149,16 +169,15 @@ class LinenLocation:
         "variables in the exported function: model.apply(variables, x, mutable=...)"
     )
 
-    names: SourceNames
     module: linen.Module  # a bound module of the model
     path: tuple[str, ...]  # of the variable, as Flax gives it
 
     @property
-    def name(self) -> str:
-        path, start = self.path, tuple(self.module.scope.path)
-        if path[: len(start)] == start:
-            path = (*(self.names.place(self.module) or ()), *path[len(start) :])
-        return ".".join(self.names.path_in_model(path))
+    def place(self) -> tuple[str, ...]:
+        start = tuple(self.module.scope.path)
+        if self.path[: len(start)] != start:
+            return self.path
+        return (*(self.names.place(self.module) or ()), *self.path[len(start) :])
 
     @property
     def operation(self) -> str:
