@@ -30,9 +30,11 @@ The inputs and outputs of a model follow from the exported function alone:
 
 - **Inputs and outputs.** Every array among the arguments is one input, and every array in
   the result is one output. Their order is that of `jax.tree.leaves`. Declared
-  [state](../user_guide/state_inputs.md) comes after the arguments, and a
+  [state](../user_guide/state_inputs.md) comes after the arguments, followed by
+  [state that the model changes](../user_guide/faithful_inference.md#state-that-changes),
+  in the order of the names. A
   [flag](../user_guide/faithful_inference.md#a-flag-that-selects-the-mode-at-run-time) from
-  `input_params` comes last.
+  `input_params` comes last. The new state comes after the results.
 - **Names.** The [default names](../user_guide/api.md#names-of-inputs-and-outputs) follow
   from the arguments and the result. `input_names`, `output_names` and `StateInput` set
   other names.

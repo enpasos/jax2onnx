@@ -10,7 +10,7 @@ The package exports seven names:
 | [`allclose_onnxruntime_web`](#jax2onnx.user_interface.allclose_onnxruntime_web) | Compare ONNX Runtime Web with ONNX Runtime. |
 | [`StateInput`](state_inputs.md#reference) | Name a weight that becomes a [graph input](state_inputs.md). |
 | [`StateCaptureError`](state_inputs.md#reference) | Raised when a declared weight cannot be exported as an input. |
-| [`UnfaithfulExportError`](faithful_inference.md) | Raised when the exported model would behave differently from the JAX function. |
+| [`UnfaithfulExportError`](faithful_inference.md#if-the-export-stops) | Raised when the exported model would behave differently from the JAX function. |
 
 ## Export a model
 
@@ -105,6 +105,10 @@ pytree, each of its arrays adds its path. With `input_names=["params", "x"]`, th
 the first argument are called `params.encoder.kernel` and so on. `output_names` can also
 hold one name per array.
 
+[State that a Flax NNX model changes](faithful_inference.md#state-that-changes) follows
+after the other inputs and outputs, for example as `state.cache_index` and
+`new_state.cache_index`.
+
 ## Dtypes and precision
 
 The export keeps the dtypes of the JAX computation. A shape tuple always means
@@ -182,6 +186,9 @@ words = np.asarray(jax.random.key_data(key))
 (draw,) = session.run(None, {"key": words})
 np.testing.assert_allclose(draw, sample(key), rtol=1e-6, atol=1e-6)
 ```
+
+The random streams of a Flax NNX model change with each call. With `"threefry"`, the
+exported model [passes them on](faithful_inference.md#state-that-changes) to its next run.
 
 The random bits match JAX exactly. Floating-point samples can differ by
 rounding. [Random numbers](known_limitations.md#random-numbers) lists the

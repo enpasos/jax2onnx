@@ -406,6 +406,7 @@ class SourceNames:
         # The arrays of a shape by their first entries, after a conversion to a type.
         self._similar: dict[tuple[Any, ...], dict[bytes, _NumpyArrays]] = {}
         self._alive: list[object] = [function]
+        self._created: list[object] = []
         # The objects with weights: those of the callable, and those that it shares
         # with other code, for example through a global variable.
         layers: tuple[set[_Path], set[_Path]] = (set(), set())
@@ -462,7 +463,7 @@ class SourceNames:
         self._paths = {**later._paths, **self._paths}
         self._memory = {**later._memory, **self._memory}
         self._numpy_arrays, self._similar = later._numpy_arrays, {}
-        self._alive.extend(later._alive)
+        self._created += later._alive  # Their identities must stay unique.
         self._model = self._model or later._model
 
     @contextmanager
@@ -485,12 +486,16 @@ class SourceNames:
 
         It is None for the model itself and for an object around it.
         """
-        path = _names(self.place(value) or ())
+        return _path_name(self.path_in_model(self.place(value) or ()))
+
+    def path_in_model(self, path: _Path) -> _Path:
+        """Leave out the objects around the model from a path."""
+        path = _names(path)
         for part in self._model:
             if path[:1] != (part,):
                 break
             path = path[1:]
-        return _path_name(path)
+        return path
 
     def place(self, value: object) -> _Path | None:
         """The parts of the path: ``()`` is the callable itself, None is not in it."""

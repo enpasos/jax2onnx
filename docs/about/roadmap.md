@@ -55,11 +55,12 @@ your code.
 ### Faithful inference
 
 - **Training mode is no longer exported as inference.** BatchNorm and Dropout layers in
-  training mode compute what they compute in JAX. If a Flax NNX model would lose a state
-  update, new content of a dictionary or list, or a random draw, `to_onnx` raises
-  `UnfaithfulExportError`. Call `model.eval()` first, or
-  [pass the state](../user_guide/faithful_inference.md#state-that-changes) through the
-  model.
+  training mode compute what they compute in JAX. For Flax NNX, a warning says how to
+  select [inference mode](../user_guide/faithful_inference.md#inference-or-training-mode).
+- **Every model passes its state on to the next run,** also a bound Flax Linen model, and a
+  Flax NNX model that version 0.23.0 could already export. What a call changes
+  [becomes an input and an output](../user_guide/faithful_inference.md#state-that-changes)
+  of the exported model.
 - **Random numbers follow the key by default.** `prng_mode` is now `"threefry"`. Use
   `prng_mode="onnx"` for the ONNX random operators, which ignore the key.
 - **Dropout masks match JAX.** With `prng_mode="onnx"`, a layer draws a mask of its own.
@@ -98,6 +99,20 @@ again.
 | --- | --- |
 | A class with two base classes: the first has `@onnx_function` and inherits its `__call__`, the second overrides this method | 0.9.0 |
 
+### Models with state
+
+- **The exported model passes its state on to the next run.** If a call changes arrays of
+  a Flax NNX module, such as the cache of an attention layer, a counter or the random
+  state, these arrays [become inputs and outputs](../user_guide/faithful_inference.md#state-that-changes),
+  for example `state.cache_index` and `new_state.cache_index`. Before, the export stopped
+  with an `UnfaithfulExportError`. This error now appears only for state that a model
+  cannot pass on, for example a cache that grows.
+- **`allclose` also compares the new state.** It starts the exported model with the state
+  that the JAX model has at this moment.
+- **A bound Flax Linen model survives its export** if it changes its variables, as in
+  `net.bind(variables, mutable=["cache"])`. Before, the next call of this model in JAX
+  failed with an `UnexpectedTracerError`.
+
 ### ONNX functions
 
 - **Flax Linen modules can write to their variables,** for example to the cache of an
@@ -116,6 +131,10 @@ again.
 
 ### Announcements for version 1.0
 
+- **More models will pass on their state.** Models that version 0.23.0 could already export
+  keep their inputs and outputs. If such a model does not return its new state, for example
+  a bound Flax Linen model, a `FutureWarning` says how to
+  [keep or change this](migration.md#models-that-change-their-state).
 - **Another flag becomes an input.** If only an attention layer with dropout, or an
   `nnx.Dropout` whose call passes `rngs`, receives the flag `deterministic` from
   `input_params`, the exported model does not have this flag as an input. From version 1.0,

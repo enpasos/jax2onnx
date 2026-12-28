@@ -21,6 +21,7 @@ import inspect
 import logging
 import os
 import re
+import warnings
 
 import jax
 from jax import export as jax_export
@@ -43,7 +44,12 @@ from jax2onnx.plugins.plugin_system import (
 )
 from jax2onnx.plugins.jax._autodiff_utils import derive_missing_rules
 from jax2onnx.plugins._ir_shapes import _as_ir_dim_label
-from jax2onnx.plugins._module_state import name_in_errors, trace_module_state
+from jax2onnx.plugins._module_state import (
+    CarriedState,
+    name_in_errors,
+    trace_module_state,
+    watch_argument,
+)
 from jax2onnx.plugins._function_calls import drop_unused_state
 from jax2onnx.plugins._runtime_flags import runtime_flag_scope
 from jax2onnx.plugins.jax.random._physicalize import physicalize_closed_jaxpr
@@ -58,6 +64,7 @@ from .interface_names import (
     given_output_names,
     name_interface,
     name_results,
+    state_names,
 )
 from .name_scopes import module_call_scopes, program_scopes
 from .pytree_io import keep_order
@@ -66,7 +73,7 @@ from .int64_extrema import compare_int64_exactly
 from .random_seeds import seed_nested_random_operators
 from .source_names import SourceNames, source_names_scope
 from .unsupported_fusions import avoid_unsupported_fusions
-from .state_inputs import StateInputs
+from .state_inputs import RESERVED_METADATA_PREFIX, StateInputs, attach_default
 from .function_scope import FunctionRegistry
 from . import lowering_dispatch as _lowering_dispatch
 from .typing_support import IRBuilderAPI, LoweringContextProtocol
@@ -87,6 +94,11 @@ _UNDECIDED_SIZES_NOTE: str = (
     'multiple of 4, and "T + 7" for at least 8. For a largest size, use '
     "jax.export.symbolic_shape with constraints."
 )
+_TRAINING_NOTE: str = (
+    "The exported model computes what JAX computes in this mode. For inference, call "
+    "model.eval() before the export: https://enpasos.github.io/jax2onnx/user_guide/"
+    "faithful_inference/#inference-or-training-mode"
+)
 _current_eqn_scope: Callable[..., object] = _lowering_dispatch.current_eqn_scope
 _staged_lowering_metadata: Callable[..., object] = (
     _lowering_dispatch.staged_lowering_metadata
@@ -102,6 +114,10 @@ class _TraceResult:
     inputs_as_nchw: tuple[int, ...]
     outputs_as_nchw: tuple[int, ...]
     output_names: list[str]
+    # The inputs of ``fn``. Those for the state that it changes follow.
+    arguments: int
+    state: tuple[CarriedState, ...]
+    training: tuple[str, ...]
 
 
 # ---------------------------
@@ -564,12 +580,17 @@ def _trace_to_jaxpr(
     arguments = assemble(sds_list)
 
     def _wrapped(*xs: Any) -> Any:
-        result = fn(*map(keep_order, arguments, xs), **frozen_params)
-        traced_output_names[:] = (
-            default_output_names(result)
-            if output_names is None
-            else given_output_names(result, output_names)
-        )
+        values = [*map(keep_order, arguments, xs)]
+        for value in values:
+            watch_argument(value)
+        result = fn(*values, **frozen_params)
+        if not traced_output_names:
+            # In later traces, numbers of a returned module can be arrays, too.
+            traced_output_names[:] = (
+                default_output_names(result)
+                if output_names is None
+                else given_output_names(result, output_names)
+            )
         return result
 
     name_in_errors(_wrapped, fn if source is None else source)
@@ -581,27 +602,29 @@ def _trace_to_jaxpr(
         _explain_undecided_sizes(sds_list),
         runtime_flag_scope(frozen_params),
     ):
-        closed = trace_module_state(_wrapped, *arguments)
+        program = trace_module_state(_wrapped, *arguments)
+    closed = program.closed
     if os.environ.get("J2O_PRINT_JAXPR", "0") == "1":
         try:
             print(f"JAXPR: {closed.jaxpr.pretty_print()}")
         except Exception:
             pass
     jpr = closed.jaxpr
+    count = len(jpr.invars) - sum(entry.is_new_input for entry in program.state)
 
-    if input_names is not None and len(input_names) != len(jpr.invars):
+    if input_names is not None and len(input_names) != count:
         raise ValueError(
-            f"input_names length ({len(input_names)}) must match traced positional inputs ({len(jpr.invars)})."
+            f"input_names length ({len(input_names)}) must match traced positional inputs ({count})."
         )
     validated_inputs_as_nchw = _validate_layout_indices(
         inputs_as_nchw,
         kind="inputs_as_nchw",
-        upper_bound=len(jpr.invars),
+        upper_bound=count,
     )
     validated_outputs_as_nchw = _validate_layout_indices(
         outputs_as_nchw,
         kind="outputs_as_nchw",
-        upper_bound=len(jpr.outvars),
+        upper_bound=len(jpr.outvars) - len(program.state),
     )
 
     return _TraceResult(
@@ -612,6 +635,9 @@ def _trace_to_jaxpr(
         inputs_as_nchw=validated_inputs_as_nchw,
         outputs_as_nchw=validated_outputs_as_nchw,
         output_names=traced_output_names,
+        arguments=count,
+        state=program.state,
+        training=program.training,
     )
 
 
@@ -666,6 +692,13 @@ def to_onnx(
             source=source,
             assemble=assemble,
         )
+    if trace.training:
+        layers = ", ".join(trace.training[:3])
+        others = f" and {count} more" if (count := len(trace.training) - 3) > 0 else ""
+        warnings.warn(
+            f"In training mode: {layers}{others}. {_TRAINING_NOTE}",
+            stacklevel=4,  # past the public function and its decorator
+        )
     # Typed PRNG keys have no ONNX dtype; in every prng_mode they travel as
     # their uint32 key data.
     physical = drop_unused_state(physicalize_closed_jaxpr(trace.closed_jaxpr))
@@ -683,7 +716,11 @@ def to_onnx(
     ctx.enter_module(None, program_scopes(source_names, trace.jaxpr))
     _bind_closed_jaxpr_constants(ctx, trace.jaxpr, trace.closed_jaxpr.consts)
     _bind_jaxpr_inputs(ctx, trace.jaxpr, inputs_as_nchw=trace.inputs_as_nchw)
-    ctx.locate_state(trace.jaxpr.invars)
+    inputs = trace.jaxpr.invars
+    ctx.locate_state(
+        inputs[: trace.arguments],
+        {inputs[entry.position]: entry.name for entry in trace.state},
+    )
 
     _lower_jaxpr_equations(ctx, trace.jaxpr)
     _bind_jaxpr_outputs(ctx, trace.jaxpr, outputs_as_nchw=trace.outputs_as_nchw)
@@ -693,10 +730,34 @@ def to_onnx(
         model_name=model_name,
         protective_clone=protective_clone,
     )
+    _name_and_store_state(model, trace, state, input_names, output_names is not None)
+    return model
+
+
+def _name_and_store_state(
+    model: ir.Model,
+    trace: _TraceResult,
+    declared: Optional[StateInputs],
+    input_names: Optional[Sequence[str]],
+    outputs_given: bool,
+) -> None:
+    """Name the inputs and outputs, and store the present state as defaults."""
+    graph, count = model.graph, trace.arguments
+    given: Sequence[Optional[str]] = input_names or [None] * count
+    named = [name or str(value.name) for name, value in zip(given, graph.inputs)]
+    new_inputs = [entry for entry in trace.state if entry.is_new_input]
+    flags = [str(value.name) for value in graph.inputs[count + len(new_inputs) :]]
+    old, new = state_names(named, [*trace.output_names, *flags], trace.state)
     name_interface(
         model,
-        input_names=input_names,
-        output_names=trace.output_names,
-        outputs_given=output_names is not None,
+        input_names=[*given, *old],
+        output_names=[*trace.output_names, *new],
+        outputs_given=outputs_given,
     )
-    return model
+    for entry in new_inputs:
+        attach_default(graph, graph.inputs[entry.position], entry.value)
+    for entry, name in zip(trace.state, new):
+        if declared is not None and not entry.is_new_input:
+            if declared.returns_new_value(named[entry.position]):
+                # The declared name does not tell where the model holds the array.
+                model.metadata_props[f"{RESERVED_METADATA_PREFIX}{name}"] = entry.name

@@ -15,7 +15,10 @@ import jax.numpy as jnp
 import numpy as np
 
 from jax2onnx._web import WebModel, run_on_web
+from jax2onnx.converter.interface_names import NEW_PREFIX, STATE_PREFIX
 from jax2onnx.converter.pytree_io import flat_values
+from jax2onnx.converter.state_inputs import RESERVED_METADATA_PREFIX
+from jax2onnx.plugins._module_state import StateArray
 
 Runtime = Literal["cpu", "node", "chromium", "firefox", "webkit"]
 
@@ -87,9 +90,13 @@ def _key_words(value: Any) -> Any:
 
 def session_inputs(session: Any) -> dict[str, Any]:
     """Return the dtypes of the inputs of a session by name."""
+    return _element_types(session.get_inputs())
+
+
+def _element_types(entries: Sequence[Any]) -> dict[str, Any]:
     names = {
         entry.name: entry.type.removeprefix("tensor(").removesuffix(")")
-        for entry in session.get_inputs()
+        for entry in entries
     }
     return {
         name: jnp.dtype(_ELEMENT_TYPES.get(element, element))
@@ -132,6 +139,63 @@ def model_inputs(
     return {
         name: _model_input(arguments[name], dtype) for name, dtype in inputs.items()
     }
+
+
+def without_state(inputs: Mapping[str, Any], count: int) -> dict[str, Any]:
+    """Leave out the ``inputs`` for the state of a model, which follow ``count`` others.
+
+    The model has them if somebody removed the state that was stored in it.
+    """
+    state = {name for name in [*inputs][count:] if name.startswith(STATE_PREFIX)}
+    return {name: dtype for name, dtype in inputs.items() if name not in state}
+
+
+class ModelState:
+    """The state of a JAX model, before and after a call, for its exported model.
+
+    ``arguments`` are the arrays that the call received, by the names of the inputs.
+    """
+
+    def __init__(
+        self,
+        session: Any,
+        arrays: Sequence[StateArray],
+        arguments: Mapping[str, Any],
+    ) -> None:
+        self._arguments = arguments
+        self._required = session_inputs(session)
+        self._optional = _element_types(session.get_overridable_initializers())
+        self._arrays: dict[str, StateArray] = {}
+        inputs = {id(value): name for name, value in arguments.items()}
+        paths: dict[str, StateArray] = {}
+        for array in arrays:
+            path, count = array.name, 0
+            while path in paths:
+                count += 1
+                path = f"{array.name}_{count}"
+            paths[path] = array
+            self._arrays[f"{STATE_PREFIX}{path}"] = array
+            if id(array.old) in inputs:
+                self._arrays[inputs[id(array.old)]] = array
+        metadata = session.get_modelmeta().custom_metadata_map
+        for key, path in metadata.items():
+            name = key.removeprefix(f"{RESERVED_METADATA_PREFIX}{NEW_PREFIX}")
+            if name != key and path in paths:
+                self._arrays.setdefault(name, paths[path])
+
+    def inputs(self, *, replaces_defaults: bool) -> dict[str, np.ndarray]:
+        """The present state as inputs of the exported model."""
+        inputs = {**self._required, **(self._optional if replaces_defaults else {})}
+        return {
+            name: _model_input(self._arrays[name].old, dtype)
+            for name, dtype in inputs.items()
+            if name in self._arrays and name not in self._arguments
+        }
+
+    def outputs(self, names: Sequence[str]) -> list[np.ndarray]:
+        """The new state for those of the outputs ``names`` that return it."""
+        arrays = (self._arrays.get(name.removeprefix(NEW_PREFIX)) for name in names)
+        return jax_outputs([array.new for array in arrays if array is not None])
 
 
 def run_model(

@@ -24,6 +24,7 @@ import onnxruntime as ort
 import pytest
 
 from jax2onnx import UnfaithfulExportError, onnx_function, to_onnx
+from tests.extra_tests.helpers.runtime import assert_runs_match_jax
 from jax2onnx.plugins import plugin_system
 from jax2onnx.plugins.flax import _module_state
 from jax2onnx.plugins.plugin_system import PLUGIN_REGISTRY
@@ -931,21 +932,14 @@ def test_functional_state_passes_through_functions(module: type[nnx.Module]) -> 
     _check(program, np.arange(8, dtype=np.float32).reshape(4, 2) / 3)
 
 
-@pytest.mark.parametrize(
-    "module, reason",
-    [
-        (_Normalized, "running statistics"),
-        (_Memory, "calls"),
-        (_Noisy, "random numbers"),
-        (_Everything, "attribute 'calls'"),
-    ],
-)
-def test_a_lost_state_of_the_exported_model_is_refused(
-    module: type[nnx.Module], reason: str
+@pytest.mark.parametrize("module", [_Normalized, _Memory, _Noisy, _Everything])
+def test_new_state_goes_through_functions_to_the_next_run(
+    module: type[nnx.Module],
 ) -> None:
-    model = module()
-    with pytest.raises(UnfaithfulExportError, match=reason):
-        to_onnx(lambda x: model(x), [(4, 2)])
+    generator = np.random.default_rng(0)
+    inputs = [generator.normal(size=(4, 2)).astype(np.float32) for _ in range(3)]
+    model = assert_runs_match_jax(module, inputs, rtol=1e-4, atol=1e-4)
+    assert len(model.graph.input) > 1
 
 
 def test_unread_state_is_not_a_result_of_the_function() -> None:
@@ -980,22 +974,21 @@ def _uses_current_memory(x: jax.Array) -> jax.Array:
 
 
 def test_a_function_can_change_a_module_that_it_does_not_hold() -> None:
-    def program(x: jax.Array) -> Any:
-        memory = nnx.clone(stored)
-        return memory(x), stored_result(x)
+    def create() -> Callable[[jax.Array], Any]:
+        stored = _Memory()
 
-    stored = _Memory()
+        def stored_result(x: jax.Array) -> jax.Array:
+            token = _CURRENT_MEMORY.set(stored)
+            try:
+                return _uses_current_memory(x)
+            finally:
+                _CURRENT_MEMORY.reset(token)
 
-    def stored_result(x: jax.Array) -> jax.Array:
-        token = _CURRENT_MEMORY.set(stored)
-        try:
-            return _uses_current_memory(x)
-        finally:
-            _CURRENT_MEMORY.reset(token)
+        return lambda x: (nnx.clone(stored)(x), stored_result(x))
 
-    # The exported function holds the module, but would lose its new state.
-    with pytest.raises(UnfaithfulExportError, match="_Memory at 'stored"):
-        to_onnx(program, [(4, 2)])
+    # The exported function holds the module, so its new state is not lost.
+    model = assert_runs_match_jax(create, [_X, _X + 1, _X])
+    assert len(model.graph.output) == 4
 
 
 def test_the_export_time_grows_with_the_number_of_calls_only() -> None:

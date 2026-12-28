@@ -28,21 +28,45 @@ def runtime_array(value: Any) -> np.ndarray:
     return array
 
 
-def run_onnx(
-    model: onnx.ModelProto, inputs: Sequence[Any], *, optimize: bool = True
-) -> list[np.ndarray]:
+def _session(model: onnx.ModelProto, *, optimize: bool) -> ort.InferenceSession:
     options = ort.SessionOptions()
     options.intra_op_num_threads = options.inter_op_num_threads = 1
     options.log_severity_level = 3
     if not optimize:
         level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
         options.graph_optimization_level = level
-    session = ort.InferenceSession(
+    return ort.InferenceSession(
         model.SerializeToString(), options, providers=["CPUExecutionProvider"]
     )
+
+
+def run_onnx(
+    model: onnx.ModelProto, inputs: Sequence[Any], *, optimize: bool = True
+) -> list[np.ndarray]:
+    session = _session(model, optimize=optimize)
     names = [entry.name for entry in session.get_inputs()]
     arrays = [runtime_array(leaf) for leaf in jax.tree.leaves(list(inputs))]
     return session.run(None, dict(zip(names, arrays, strict=True)))
+
+
+def _assert_close(
+    actual: Sequence[np.ndarray],
+    expected: Sequence[np.ndarray],
+    rtol: float | None,
+    atol: float | None,
+) -> None:
+    for got, want in zip(actual, expected, strict=True):
+        assert (got.dtype, got.shape) == (want.dtype, want.shape)
+        if not np.issubdtype(want.dtype, np.floating):
+            np.testing.assert_array_equal(got, want)
+            continue
+        epsilon = float(np.finfo(want.dtype).eps)
+        np.testing.assert_allclose(
+            got,
+            want,
+            rtol=64 * epsilon if rtol is None else rtol,
+            atol=64 * epsilon if atol is None else atol,
+        )
 
 
 def assert_matches_jax(
@@ -65,18 +89,43 @@ def assert_matches_jax(
     onnx.checker.check_model(model, full_check=True)
     for optimize in (True, False):
         actual = run_onnx(model, inputs, optimize=optimize)
-        for got, want in zip(actual, expected, strict=True):
-            assert (got.dtype, got.shape) == (want.dtype, want.shape)
-            if not np.issubdtype(want.dtype, np.floating):
-                np.testing.assert_array_equal(got, want)
-                continue
-            epsilon = float(np.finfo(want.dtype).eps)
-            np.testing.assert_allclose(
-                got,
-                want,
-                rtol=64 * epsilon if rtol is None else rtol,
-                atol=64 * epsilon if atol is None else atol,
-            )
+        _assert_close(actual, expected, rtol, atol)
+    return model
+
+
+def assert_runs_match_jax(
+    create: Callable[[], Callable[[jax.Array], Any]],
+    inputs: Sequence[np.ndarray],
+    *,
+    spec: Any = None,
+    rtol: float | None = None,
+    atol: float | None = None,
+    **options: Any,
+) -> onnx.ModelProto:
+    """Export a program with state, and compare one run for each input with JAX.
+
+    Each run of the exported model gets the state that the last one returned. ``create``
+    makes the program with a model in its first state. ``spec`` replaces the input of the
+    export.
+    """
+    model = to_onnx(create(), [inputs[0] if spec is None else spec], **options)
+    onnx.checker.check_model(model, full_check=True)
+    for optimize in (True, False):
+        session = _session(model, optimize=optimize)
+        names = [entry.name for entry in session.get_outputs()]
+        program = create()
+        state: dict[str, np.ndarray] = {}
+        for x in inputs:
+            actual = session.run(None, {"in_0": x, **state})
+            result = program(jnp.asarray(x))
+            expected = [runtime_array(leaf) for leaf in jax.tree.leaves(result)]
+            count = len(expected)
+            _assert_close(actual[:count], expected, rtol, atol)
+            assert all(name.startswith("new_") for name in names[count:])
+            state = {
+                name.removeprefix("new_"): array
+                for name, array in zip(names[count:], actual[count:])
+            }
     return model
 
 

@@ -30,26 +30,36 @@ model = nnx.Sequential(
 BatchNorm layers in training mode were exported in inference mode. Active Dropout layers
 drew random numbers of their own, and `nnx.dot_product_attention` left out its dropout.
 Version 0.24 gives a `FutureWarning` in these cases. Now the model computes what JAX
-computes. If a Flax NNX model would lose its new statistics or random state, the export
-raises `UnfaithfulExportError`.
+computes, and the new statistics and the random state of a Flax NNX model
+[become inputs and outputs](../user_guide/faithful_inference.md#state-that-changes).
 
-Switch to inference mode before the export:
+For the former inputs and outputs, switch to inference mode before the export:
 
 ```python
 model.eval()
-to_onnx(model, [("B", 3)])
+inference = to_onnx(model, [("B", 3)])
+print([value.name for value in inference.graph.input])  # ['in_0']
 ```
 
-To export the training behavior, see
-[State that changes](../user_guide/faithful_inference.md#state-that-changes).
+## Models that change their state
 
-## Dictionaries and lists in Flax NNX modules
+Version 0.24 passes the state of a Flax NNX model on to the next run, but not in every
+case: a model that version 0.23 could already export kept its inputs and outputs, with a
+`FutureWarning`. Now every array that a call changes
+[becomes an input and an output](../user_guide/faithful_inference.md#state-that-changes).
+This concerns
 
-If a model changes the content of a dictionary or list in one of its modules and would
-lose the new content, the export raises `UnfaithfulExportError`. Version 0.24 gives a
-`FutureWarning`. Return the new content, or
-[pass the state](../user_guide/faithful_inference.md#state-that-changes). If you do not
-need it, use a copy of the module:
+- bound Flax Linen models with variables that they may change,
+- Flax NNX modules that change only the content of a dictionary or list,
+- modules that are an argument of the exported function, and
+- new state that is also a result or an argument of this function.
+
+If the state cannot be passed on, the export
+[stops](../user_guide/faithful_inference.md#if-the-export-stops).
+
+For the former inputs and outputs, start with the same state in every run. For Flax NNX,
+use a copy of the module in the exported function. For Flax Linen, call `apply` there and
+do not return the changed variables:
 
 ```python
 to_onnx(lambda x: nnx.clone(model)(x), [("B", 3)])

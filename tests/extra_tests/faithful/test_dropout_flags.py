@@ -413,10 +413,12 @@ def test_two_flags_do_not_change_the_random_numbers() -> None:
 
 
 def test_an_export_leaves_the_random_numbers_of_a_bound_module() -> None:
-    bound = _LinenDraw().bind({}, rngs={"noise": jax.random.key(1)})
-    model = to_onnx(bound, [_X], prng_mode="threefry")
-    expected = bound(jnp.asarray(_X))
-    np.testing.assert_allclose(_run(model, _X), expected, rtol=1e-5, atol=1e-6)
+    def create() -> nn.Module:
+        return _LinenDraw().bind({}, rngs={"noise": jax.random.key(1)})
+
+    bound = create()
+    to_onnx(bound, [_X], prng_mode="onnx")
+    np.testing.assert_array_equal(bound(jnp.asarray(_X)), create()(jnp.asarray(_X)))
 
 
 @pytest.mark.parametrize("dropout", [_equinox, _nnx, _nnx_shared_mask, _linen])

@@ -2,55 +2,12 @@
 
 An exported model computes what the JAX function computes. This includes state, random
 numbers and [precision](api.md#dtypes-and-precision). Where ONNX cannot do the same, the
-export stops with an `UnfaithfulExportError`.
-
-## The error
-
-The error names the operation, explains the difference and lists the ways to proceed:
-
-```python
-from flax import nnx
-import jax
-
-from jax2onnx import UnfaithfulExportError, to_onnx
-
-
-class Model(nnx.Module):
-    def __init__(self, rngs: nnx.Rngs) -> None:
-        self.linear = nnx.Linear(30, 20, rngs=rngs)
-        self.norm = nnx.BatchNorm(20, rngs=rngs)
-        self.dropout = nnx.Dropout(0.1, rngs=rngs)
-
-    def __call__(self, x: jax.Array) -> jax.Array:
-        return self.dropout(self.norm(self.linear(x)))
-
-
-model = Model(nnx.Rngs(0))
-try:
-    to_onnx(model, [("B", 30)])
-except UnfaithfulExportError as error:
-    print(error)
-```
-
-```text
-nnx.BatchNorm at 'norm' in training mode: it normalizes with the statistics of the
-current batch and updates the running statistics. The exported model would lose that
-update.
-To proceed, choose one:
-  - export inference behavior: call model.eval() before the export, or pass
-    use_running_average=True
-  - make the changing state an input and an output of the model with nnx.split and
-    nnx.merge, as shown in
-    https://enpasos.github.io/jax2onnx/user_guide/faithful_inference/#state-that-changes
-```
-
-A script can read `error.operation`, `error.difference` and `error.choices`. The error is
-a `NotImplementedError`.
+[export stops](#if-the-export-stops) with an `UnfaithfulExportError`.
 
 ## Inference or training mode
 
-Layers such as BatchNorm and Dropout behave differently during training. The export uses
-the mode of the model. For inference, set it before the export:
+Layers such as BatchNorm and Dropout behave differently during training. The exported model
+has the mode of your model. For inference, set it before the export:
 
 | Library | Inference mode |
 | --- | --- |
@@ -58,58 +15,80 @@ the mode of the model. For inference, set it before the export:
 | Flax Linen | The arguments `deterministic=True` and `use_running_average=True` |
 | Equinox | `eqx.nn.inference_mode(model)` |
 
-```python
-model.eval()
-inference = to_onnx(model, [("B", 30)])
-```
+A Flax NNX model starts in training mode, so the export gives a warning if you forget this.
+In training mode, BatchNorm uses the statistics of the batch and Dropout draws a mask, as in
+JAX. The new statistics and the random state are [passed on to the next
+run](#state-that-changes).
 
 ## State that changes
 
-An ONNX model has no memory. A value that must survive until the next call is therefore
-an output of one call and an input of the next one.
+An ONNX model has no memory. If a call changes the state of a model, for example the cache
+of an attention layer, the new state must be an output of one run and an input of the next
+one.
 
-**Flax NNX.** A module changes its variables in place. Take these variables out of the
-module with `nnx.split`, and return them after the call:
+**Flax NNX.** A module changes its own variables. Each array that a call changes becomes an
+input and an output of the exported model:
 
 ```python
-graphdef, params, state = nnx.split(Model(nnx.Rngs(0)), nnx.Param, ...)
+from flax import nnx
 
+from jax2onnx import to_onnx
 
-def step(state: nnx.State, x: jax.Array) -> tuple[jax.Array, nnx.State]:
-    model = nnx.merge(graphdef, params, state)
-    y = model(x)
-    return y, nnx.state(model, nnx.Not(nnx.Param))
+attention = nnx.MultiHeadAttention(2, 8, decode=True, rngs=nnx.Rngs(0))
+attention.init_cache((1, 5, 8))
+decoder = to_onnx(attention, [(1, 1, 8)], input_names=["token"], output_names=["y"])
 
-
-training = to_onnx(step, [state, ("B", 30)], input_names=["state", "x"])
-print([value.name for value in training.graph.input])
-# ['state.dropout.rngs.count', 'state.dropout.rngs.key', 'state.norm.mean',
-#  'state.norm.var', 'x']
+print([value.name for value in decoder.graph.input])
+# ['token', 'state.cache_index', 'state.cached_key', 'state.cached_value']
+print([value.name for value in decoder.graph.output])
+# ['y', 'new_state.cache_index', 'new_state.cached_key', 'new_state.cached_value']
 ```
 
-The model returns `y`, followed by the new state in the same order. The parameters remain
-constants. A key consists of its two `uint32` words, which `jax.random.key_data` returns.
+The state at the export is the default value of these inputs, so the first run does not need
+them. Pass the new state of each run to the next one:
 
-**Flax Linen.** The function `apply` returns the changed variables itself:
+```python
+import numpy as np
+import onnxruntime as ort
+
+session = ort.InferenceSession(decoder.SerializeToString())
+names = [value.name for value in session.get_outputs()]
+tokens = np.random.default_rng(0).normal(size=(5, 1, 1, 8)).astype(np.float32)
+
+state: dict[str, np.ndarray] = {}
+for token in tokens:
+    results = dict(zip(names, session.run(None, {"token": token, **state})))
+    y = results.pop("y")
+    state = {name.removeprefix("new_"): value for name, value in results.items()}
+```
+
+`session.get_inputs()` lists only `token`. The state is listed by
+`session.get_overridable_initializers()`. For ONNX Runtime Web,
+[remove the default values](browser_wasm.md#models-that-change-their-state).
+
+If every run may start with the same state, use a copy of the module in the exported
+function: `lambda x: nnx.clone(attention)(x)`. The model then has no inputs and outputs for
+the state.
+
+**Flax Linen.** The function `apply` takes the variables and returns the changed ones:
 
 ```python
 from flax import linen as nn
+import jax
 import jax.numpy as jnp
 
-norm = nn.BatchNorm(use_running_average=False)
-variables = norm.init(jax.random.key(0), jnp.ones((2, 20)))
+layer = nn.MultiHeadDotProductAttention(2, decode=True)
+variables = layer.init(jax.random.key(0), jnp.ones((1, 5, 8)))
 
 
-def linen_step(batch_stats, x):
-    y, updates = norm.apply(
-        {"params": variables["params"], "batch_stats": batch_stats},
-        x,
-        mutable=["batch_stats"],
+def linen_step(cache, token):
+    y, updates = layer.apply(
+        {"params": variables["params"], "cache": cache}, token, mutable=["cache"]
     )
-    return y, updates["batch_stats"]
+    return y, updates["cache"]
 
 
-linen_training = to_onnx(linen_step, [variables["batch_stats"], ("B", 20)])
+linen_decoder = to_onnx(linen_step, [variables["cache"], (1, 1, 8)])
 ```
 
 **Equinox.** Layers with state take and return an `eqx.nn.State`:
@@ -117,18 +96,18 @@ linen_training = to_onnx(linen_step, [variables["batch_stats"], ("B", 20)])
 ```python
 import equinox as eqx
 
-layer, layer_state = eqx.nn.make_with_state(eqx.nn.BatchNorm)(
+norm, norm_state = eqx.nn.make_with_state(eqx.nn.BatchNorm)(
     20, axis_name="batch", mode="batch"
 )
 
 
 def equinox_step(state, x):
-    return jax.vmap(layer, axis_name="batch", in_axes=(0, None), out_axes=(0, None))(
+    return jax.vmap(norm, axis_name="batch", in_axes=(0, None), out_axes=(0, None))(
         x, state
     )
 
 
-equinox_training = to_onnx(equinox_step, [layer_state, ("B", 20)])
+equinox_model = to_onnx(equinox_step, [norm_state, ("B", 20)])
 ```
 
 All three ways also work if a module is an [ONNX function](onnx_functions.md). Its new
@@ -136,6 +115,54 @@ state is then a further output of the function.
 
 For arrays that do not change during a call, such as weights, use
 [Model State as Inputs](state_inputs.md).
+
+### Pass the state of a Flax NNX module yourself
+
+This lets you choose the names of the state, or a variable batch size. Take the variables
+that change out of the module with `nnx.split`, and return them after the call:
+
+```python
+graphdef, params, cache = nnx.split(attention, nnx.Param, ...)
+
+
+def step(cache: nnx.State, token: jax.Array) -> tuple[jax.Array, nnx.State]:
+    model = nnx.merge(graphdef, params, cache)
+    y = model(token)
+    return y, nnx.state(model, nnx.Not(nnx.Param))
+
+
+def any_batch_size(array: jax.Array) -> jax.ShapeDtypeStruct:
+    shape = ("B", *array.shape[1:]) if array.ndim else ()
+    return jax.ShapeDtypeStruct(shape, array.dtype)
+
+
+step_model = to_onnx(
+    step,
+    [jax.tree.map(any_batch_size, cache), ("B", 1, 8)],
+    input_names=["cache", "token"],
+)
+print([value.name for value in step_model.graph.input])
+# ['cache.cache_index', 'cache.cached_key', 'cache.cached_value', 'token']
+```
+
+The model returns `y`, followed by the new cache in the same order. The parameters remain
+constants.
+
+### If the export stops
+
+An exported model can only pass on arrays that keep their shape and dtype. The export
+otherwise raises an `UnfaithfulExportError`, which names the module and the state:
+
+| The call | What to do |
+| --- | --- |
+| Makes the state longer, for example a cache that starts empty | Use an array with room for all entries, and count those in use |
+| Reads the state in Python code, for example `if self.calls > 3:` | Use JAX operations such as `jnp.where` |
+| Creates the state, if only the first call does this | Call the model once before the export |
+| Replaces a variable by a new one | Write into the variable that exists: `self.mean[...] = mean` |
+| Draws random numbers in a bound Flax Linen model | Call `apply` in the exported function, with the key as an argument |
+
+A script can read `error.operation`, `error.difference` and `error.choices`. The error is
+a `NotImplementedError`.
 
 ## Random numbers
 
@@ -170,23 +197,18 @@ value.
 
 ## Compare with JAX
 
-`allclose` accepts pytrees and keys as JAX does:
+`allclose` also compares the new state:
 
 ```python
-import numpy as np
-
 from jax2onnx import allclose
 
-to_onnx(
-    step,
-    [state, ("B", 30)],
-    return_mode="file",
-    output_path="step.onnx",
-)
-x = np.random.default_rng(0).normal(size=(4, 30)).astype(np.float32)
-matches, message = allclose(step, "step.onnx", [state, x])
+to_onnx(attention, [(1, 1, 8)], return_mode="file", output_path="decoder.onnx")
+matches, message = allclose(attention, "decoder.onnx", [tokens[0]])
 assert matches, message
 ```
+
+It accepts pytrees and keys as JAX does, for example `[cache, tokens[0]]` for the function
+`step`.
 
 [Validation](validation.md) describes the checks before a deployment, and
 [Numerical Accuracy](numerical_accuracy.md#known-differences) lists the inputs for which

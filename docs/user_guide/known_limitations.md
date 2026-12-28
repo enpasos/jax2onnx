@@ -8,14 +8,15 @@ implement every operator for every dtype.
 | --- | --- |
 | A function or an argument without support | [Use a replacement or write a plugin](#unsupported-functions-and-arguments) |
 | Python code, for example `jax.pure_callback` | [Remove the call](#calls-of-python-code) |
-| State that changes, or layers in training mode | [Choose the behavior before the export](faithful_inference.md) |
+| State that grows, or that Python code needs | [Change the model](faithful_inference.md#if-the-export-stops) |
+| Layers in training mode | [Choose the mode before the export](faithful_inference.md#inference-or-training-mode) |
 | Variable dimensions | [Fix the sizes that some operations need](#variable-dimensions) |
 | `jnp.linalg` | [Check signs and supported sizes](#linear-algebra) |
 | Random numbers | [Use opset 18 or newer, and the default generator of JAX](#random-numbers) |
 | Complex numbers | [Avoid the listed operations](#complex-numbers) |
 | Token or array positions that can be invalid | [Check or limit them](#positions-outside-of-an-array) |
 | `bfloat16` | [Use `float32` on the CPU](#bfloat16) |
-| `float16` weights with `state=` | [Use ONNX Runtime 1.30 or newer](#float16-state-inputs) |
+| `float16` weights with `state=`, or `float16` state that changes | [Use ONNX Runtime 1.30 or newer](#float16-state-inputs) |
 | Quantized layers | [Check the target CPU and the opset](quantization_qdq.md#limits) |
 
 This page describes version 1.0.0, which is in development. Earlier versions have more
@@ -287,9 +288,11 @@ check them before you call the model, or limit them in the function with `jnp.cl
 
 ### float16 state inputs
 
-ONNX Runtime before 1.30 can crash with a segmentation fault when it loads a
-model with `float16` weights exported through [`state=`](state_inputs.md). Each
-of these four ways avoids the crash:
+ONNX Runtime before 1.30 can crash with a segmentation fault when it loads a model with a
+`float16` input that has a default value. The export creates such inputs for weights that
+you pass with [`state=`](state_inputs.md), and for
+[state that changes](faithful_inference.md#state-that-changes). Each of these ways avoids
+the crash:
 
 - Use ONNX Runtime 1.30 or newer.
 - Set the graph optimization level to `ORT_ENABLE_EXTENDED`.
@@ -297,8 +300,10 @@ of these four ways avoids the crash:
   `disabled_optimizers=["FuseFp16InitializerToFp32NodeTransformer"]`.
 - Set `overridable=False` on the `float16` `StateInput` entries. This makes them
   [fixed weights](state_inputs.md#fixed-inference-files).
+- [Pass changing state yourself](faithful_inference.md#pass-the-state-of-a-flax-nnx-module-yourself).
+  The inputs then have no default value.
 
-Exports without `state=` are not affected. The
+Other exports are not affected. The
 [dependency guide](../about/dependencies.md#the-float16-initializer-optimizer-before-onnx-runtime-130)
 explains the cause.
 

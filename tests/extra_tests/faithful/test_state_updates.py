@@ -1,11 +1,12 @@
 # tests/extra_tests/faithful/test_state_updates.py
 
-"""Models that update their own state while they run."""
+"""Programs whose arguments and results contain the state of a model."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from typing import Any
+import warnings
 
 import equinox as eqx
 from flax import linen as nn
@@ -195,51 +196,28 @@ def test_layouts_refer_to_arguments() -> None:
         to_onnx(fn, [{"scale": (3,)}, (1, 8, 6, 3)], inputs_as_nchw=[0])
 
 
-@pytest.mark.parametrize(
-    ("prepare", "operation", "difference"),
-    [
-        (
-            lambda model: None,
-            "nnx.BatchNorm at 'blocks.0.norm' in training mode",
-            "running statistics",
-        ),
-        (
-            lambda model: setattr(model.blocks[0].norm, "use_running_average", True),
-            "nnx.Dropout at 'blocks.0.dropout'",
-            "random",
-        ),
-    ],
-)
-def test_training_mode_is_explained(
-    prepare: Callable[[_Model], None], operation: str, difference: str
-) -> None:
+def test_training_mode_gives_a_warning() -> None:
     model = _Model(nnx.Rngs(0))
-    prepare(model)
-    with pytest.raises(UnfaithfulExportError) as caught:
+    layers = "nnx.BatchNorm at 'blocks.0.norm', nnx.Dropout at 'blocks.0.dropout'"
+    with pytest.warns(UserWarning, match=f"In training mode: {layers}.*eval") as caught:
         to_onnx(model, [("B", 6)])
-    assert caught.value.operation == operation
-    assert difference in caught.value.difference
-    assert any("model.eval()" in choice for choice in caught.value.choices)
-    assert "faithful_inference" in str(caught.value)
+    assert [warning.filename for warning in caught] == [__file__]
 
 
 def test_eval_mode_exports_inference() -> None:
     model = _Model(nnx.Rngs(0))
     model.eval()
-    exported = to_onnx(model, [("B", 6)])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        exported = to_onnx(model, [("B", 6)])
     batch = _batches(6)[0]
     session = ort.InferenceSession(exported.SerializeToString())
     (actual,) = session.run(None, {"in_0": batch})
     np.testing.assert_allclose(actual, np.asarray(model(batch)), rtol=1e-5, atol=1e-5)
 
 
-def test_assigned_variables_are_explained() -> None:
-    with pytest.raises(UnfaithfulExportError, match="assigns a new value") as caught:
-        to_onnx(_Counter(), [(2, 3)])
-    assert caught.value.operation == "_Counter"
-
-    counter = _Counter()
-    graphdef, state = nnx.split(counter)
+def test_a_model_can_return_its_variables() -> None:
+    graphdef, state = nnx.split(_Counter())
 
     def step(state: nnx.State, x: jax.Array) -> tuple[jax.Array, nnx.State]:
         counter = nnx.merge(graphdef, state)
