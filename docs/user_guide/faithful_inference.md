@@ -91,6 +91,9 @@ def linen_step(cache, token):
 linen_decoder = to_onnx(linen_step, [variables["cache"], (1, 1, 8)])
 ```
 
+A bound model, such as `layer.bind(variables, mutable=["cache"])`, changes its own
+variables. Its state becomes inputs and outputs in the same way as for Flax NNX.
+
 **Equinox.** Layers with state take and return an `eqx.nn.State`:
 
 ```python

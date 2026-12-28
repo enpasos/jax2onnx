@@ -192,6 +192,12 @@ class ModelState:
             if name in self._arrays and name not in self._arguments
         }
 
+    def unknown(self, outputs: Sequence[str]) -> list[str]:
+        """The state that these ``outputs`` return, but that the JAX model does not have."""
+        names = (name.removeprefix(NEW_PREFIX) for name in outputs)
+        inputs = {**self._required, **self._optional}
+        return [name for name in names if name in inputs and name not in self._arrays]
+
     def outputs(self, names: Sequence[str]) -> list[np.ndarray]:
         """The new state for those of the outputs ``names`` that return it."""
         arrays = (self._arrays.get(name.removeprefix(NEW_PREFIX)) for name in names)

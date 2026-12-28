@@ -36,8 +36,8 @@ The inputs and outputs of a model follow from the exported function alone:
   [flag](../user_guide/faithful_inference.md#a-flag-that-selects-the-mode-at-run-time) from
   `input_params` comes last. The new state comes after the results.
 - **Names.** The [default names](../user_guide/api.md#names-of-inputs-and-outputs) follow
-  from the arguments and the result. `input_names`, `output_names` and `StateInput` set
-  other names.
+  from the arguments and the result, and for changing state from its place in the model.
+  `input_names`, `output_names` and `StateInput` set other names.
 - **Dtypes and shapes.** The dtypes are those of JAX. A variable dimension keeps the name
   that you gave it.
 - **Operators.** The nodes are standard operators of the requested opset, or calls of

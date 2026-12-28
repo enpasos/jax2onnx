@@ -105,9 +105,10 @@ pytree, each of its arrays adds its path. With `input_names=["params", "x"]`, th
 the first argument are called `params.encoder.kernel` and so on. `output_names` can also
 hold one name per array.
 
-[State that a Flax NNX model changes](faithful_inference.md#state-that-changes) follows
-after the other inputs and outputs, for example as `state.cache_index` and
-`new_state.cache_index`.
+[State that a model changes](faithful_inference.md#state-that-changes) follows after the
+other inputs and outputs. The names contain its path in the model, for example
+`state.cache_index` and `new_state.cache_index`. If the function uses several models, the
+path starts with the name of the model, as in `state.encoder.cache_index`.
 
 ## Dtypes and precision
 

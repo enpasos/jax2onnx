@@ -9,7 +9,9 @@ or ``params.dense.bias`` for a function that reads the variable ``params``. A pa
 through a global variable or a class attribute starts with its name.
 
 A name leaves out the objects around a model. If two wrappers hold the array at
-``model.model.encoder.kernel``, its name is still ``encoder.kernel``.
+``model.model.encoder.kernel``, its name is still ``encoder.kernel``. The name of a single
+layer stays, as in ``linear.kernel``. Changing state leaves it out, too: this state names
+inputs and outputs, and their names must not depend on the number of layers.
 
 The program can hold any object, such as an open file, an endless iterator or the proxy
 of a server. The search therefore reads what an object stores, and leaves out what it
@@ -259,6 +261,22 @@ def _flax_types() -> tuple[tuple[type, ...], tuple[type, ...], tuple[type[Any], 
     return (nnx.Variable,), (nnx.Pytree,), (linen.Module,)
 
 
+@functools.cache
+def _model_types() -> tuple[tuple[type, ...], tuple[type, ...]]:
+    """The types with state that a call can change, and those of random streams."""
+    if not is_usable("flax"):
+        return (), ()
+    from flax import linen, nnx
+
+    return (nnx.Pytree, nnx.State, linen.Module), (nnx.Rngs, nnx.RngStream)
+
+
+def _is_model(value: object) -> bool:
+    """Whether ``value`` is a model, not only a random stream that a program uses."""
+    models, streams = _model_types()
+    return issubclass(type(value), models) and not issubclass(type(value), streams)
+
+
 def _children(value: object) -> Iterator[_Child]:
     """The parts that ``value`` holds."""
     if type(value) in (list, tuple, dict):
@@ -394,6 +412,38 @@ def _path_to_model(layers: Collection[_Path]) -> _Path:
     return model
 
 
+def _is_inside(path: _Path, holder: _Path) -> bool:
+    return path[: len(holder)] == holder
+
+
+def _path_to_state(layers: Collection[_Path], modules: Collection[_Path]) -> _Path:
+    """Path of the object in which the names of changing state start.
+
+    This is the model, also if it has a single layer. If the callable uses several
+    models, it is the innermost object that contains them.
+    """
+    places = {*modules}
+    models = {
+        path
+        for path in places
+        if not any(path[:length] in places for length in range(len(path)))
+    }
+    if len(models) != 1:
+        return _path_to_model(models or layers)
+    (model,) = models
+    inner = _path_to_model([layer for layer in layers if _is_inside(layer, model)])
+    return max(model, inner, key=len)
+
+
+def _without(path: _Path, holder: _Path) -> _Path:
+    """Leave out what ``path`` has in common with the path of ``holder``."""
+    for part in holder:
+        if path[:1] != (part,):
+            break
+        path = path[1:]
+    return path
+
+
 class SourceNames:
     """Paths from an exported callable to its arrays and modules."""
 
@@ -407,13 +457,16 @@ class SourceNames:
         self._similar: dict[tuple[Any, ...], dict[bytes, _NumpyArrays]] = {}
         self._alive: list[object] = [function]
         self._created: list[object] = []
-        # The objects with weights: those of the callable, and those that it shares
-        # with other code, for example through a global variable.
+        # The objects with weights, and the modules: those of the callable, and those
+        # that it shares with other code, for example through a global variable.
         layers: tuple[set[_Path], set[_Path]] = (set(), set())
+        modules: tuple[set[_Path], set[_Path]] = (set(), set())
         pending: deque[_Pending] = deque([((), function, False)])
         functions = 0
         while pending and len(self._alive) < _MAX_OBJECTS:
             path, value, is_shared = pending.popleft()
+            if path is not None and _is_model(value):
+                modules[is_shared].add(path)
             functions += isinstance(value, FunctionType)
             if isinstance(value, FunctionType) and functions > _MAX_FUNCTIONS:
                 continue
@@ -426,6 +479,7 @@ class SourceNames:
                 self._add(_joined((), name), part, pending, True)
         own, shared = layers
         self._model = _path_to_model(own or shared)
+        self._state = _path_to_state(own or shared, modules[0] or modules[1])
 
     def _add(
         self,
@@ -465,6 +519,7 @@ class SourceNames:
         self._numpy_arrays, self._similar = later._numpy_arrays, {}
         self._created += later._alive  # Their identities must stay unique.
         self._model = self._model or later._model
+        self._state = self._state or later._state
 
     @contextmanager
     def including(self, copy: Callable[..., Any]) -> Iterator[None]:
@@ -490,12 +545,15 @@ class SourceNames:
 
     def path_in_model(self, path: _Path) -> _Path:
         """Leave out the objects around the model from a path."""
+        return _without(_names(path), self._model)
+
+    def state_name(self, path: _Path) -> str:
+        """Name of the state at ``path`` for the inputs and outputs of the model."""
         path = _names(path)
-        for part in self._model:
-            if path[:1] != (part,):
-                break
-            path = path[1:]
-        return path
+        inside = _without(path, self._state)
+        if inside and inside[0].isdecimal():  # A number names nothing.
+            inside = path[-len(inside) - 1 :]
+        return ".".join(inside)
 
     def place(self, value: object) -> _Path | None:
         """The parts of the path: ``()`` is the callable itself, None is not in it."""

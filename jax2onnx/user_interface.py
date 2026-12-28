@@ -904,13 +904,19 @@ def allclose(
             return False, f"Failed to evaluate JAX function: {exc}"
     names = [name for name in feeds if name not in parameters]
     state = ModelState(session, arrays, dict(zip(names, args)))
+    new_state = [entry.name for entry in session.get_outputs()][len(expected) :]
+    if unknown := state.unknown(new_state):
+        return False, (
+            f"The exported model has state that the JAX function does not change: "
+            f"{', '.join(unknown)}. Compare it with the function that was exported."
+        )
     # ONNX Runtime Web cannot replace the state that is stored in the model.
     feeds.update(state.inputs(replaces_defaults=runtime == "cpu"))
     try:
         outputs = run_model(onnx_model_path, session, feeds, runtime, optimize=optimize)
     except (ModelRunError, WebRuntimeError) as error:
         return False, str(error)
-    expected += state.outputs([*outputs][len(expected) :])
+    expected += state.outputs(new_state)
     problem = compare_outputs(
         expected,
         outputs,

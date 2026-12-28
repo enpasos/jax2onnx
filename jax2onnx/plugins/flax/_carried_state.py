@@ -205,7 +205,7 @@ class _Trace:
         inputs = [*self.arguments]
         carried: list[CarriedState] = []
         for change in state:
-            name = change.assignment.location.name
+            location = change.assignment.location
             is_new_input = change.place in values
             if is_new_input:
                 position: int | None = len(inputs)
@@ -214,7 +214,11 @@ class _Trace:
                 position = atom_position(self.arguments, change.old)
             assert position is not None
             value = values.get(change.place)
-            carried.append(CarriedState(name, position, is_new_input, value))
+            carried.append(
+                CarriedState(
+                    location.name, location.path_in_graph, position, is_new_input, value
+                )
+            )
         kept = set(map(id, inputs))
         constants = {
             var: values[place]

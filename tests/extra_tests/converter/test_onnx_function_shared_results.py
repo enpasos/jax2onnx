@@ -202,10 +202,10 @@ class _NnxMean(nnx.Module):
 
 
 def test_flax_nnx_modules_share_statistics() -> None:
-    graphdef, state = nnx.split(_NnxMean())
+    stored = _NnxMean()
 
     def program(x: jax.Array) -> tuple[jax.Array, jax.Array]:
-        model = nnx.merge(graphdef, state)
+        model = nnx.clone(stored)
         axes: Sequence[Any] = (nnx.StateAxes({...: None}), 0)
         batched = nnx.vmap(lambda m, x: m(x), in_axes=axes, axis_name="batch")
         return batched(model, x), model.mean.value
