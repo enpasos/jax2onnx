@@ -16,7 +16,7 @@ import onnxruntime as ort  # type: ignore[import-untyped]
 import pytest
 
 from jax2onnx import StateInput, UnfaithfulExportError, onnx_function, to_onnx
-from tests.extra_tests.helpers.runtime import assert_matches_jax
+from tests.extra_tests.helpers.runtime import assert_matches_jax, assert_runs_match_jax
 
 
 class _Jit(nnx.Module):
@@ -180,15 +180,6 @@ class _Cache(nnx.Module):
     def __call__(self, x: jax.Array) -> jax.Array:
         self.total.value = self.total.value + x.sum(axis=0)
         return self.total.value
-
-
-class _Attribute(nnx.Module):
-    def __init__(self, rngs: nnx.Rngs) -> None:
-        self.calls = 0
-
-    def __call__(self, x: jax.Array) -> jax.Array:
-        self.calls += 1
-        return x * self.calls
 
 
 @onnx_function
@@ -376,30 +367,13 @@ class _FunctionTraining(nnx.Module):
         return self.block(x)
 
 
-@pytest.mark.parametrize(
-    ("kind", "operation", "difference"),
-    [
-        (_TrainingNorm, "nnx.BatchNorm at 'norm' in training mode", "statistics"),
-        (_Cache, "_Cache", "assigns a new value to a Cache"),
-        (_Attribute, "_Attribute", "changes its attribute 'calls'"),
-        (
-            _FunctionTraining,
-            "nnx.BatchNorm at 'block.norm' in training mode",
-            "statistics",
-        ),
-    ],
-)
-def test_lost_state_is_explained(
-    kind: Callable[..., Any], operation: str, difference: str
-) -> None:
-    model = kind(nnx.Rngs(0))
-    arrays, _ = _state(model)
-    with pytest.raises(UnfaithfulExportError) as caught:
-        to_onnx(model, [(4, 3)])
-    assert caught.value.operation == operation
-    assert difference in caught.value.difference
-    after, _ = _state(model)
-    assert all(before is now for before, now in zip(arrays, after, strict=True))
+@pytest.mark.parametrize("kind", [_TrainingNorm, _FunctionTraining])
+def test_new_statistics_go_from_run_to_run(kind: Callable[..., Any]) -> None:
+    generator = np.random.default_rng(0)
+    inputs = [generator.normal(size=(4, 3)).astype(np.float32) for _ in range(3)]
+    model = assert_runs_match_jax(lambda: kind(nnx.Rngs(0)), inputs, atol=1e-5)
+    names = ["in_0", "state.norm.mean", "state.norm.var"]
+    assert [value.name for value in model.graph.input] == names
 
 
 class _Noise(nnx.Module):
@@ -419,11 +393,8 @@ class _FunctionNoise(_Noise):
 @pytest.mark.parametrize("kind", [_Noise, _FunctionNoise])
 def test_random_operators_of_onnx_need_no_state(kind: Callable[..., Any]) -> None:
     model = nnx.Sequential(kind(nnx.Rngs(0)))
-    with pytest.raises(UnfaithfulExportError, match="random numbers") as caught:
-        to_onnx(model, [(4, 3)], prng_mode="threefry")
-    assert any('prng_mode="onnx"' in choice for choice in caught.value.choices)
-
     exported = to_onnx(model, [(4, 3)], prng_mode="onnx", opset=21)
+    assert [value.name for value in exported.graph.input] == ["in_0"]
     session = ort.InferenceSession(exported.SerializeToString())
     feed = {"in_0": np.zeros((4, 3), np.float32)}
     assert not np.array_equal(session.run(None, feed), session.run(None, feed))
@@ -452,8 +423,12 @@ def test_every_draw_from_a_stream_gives_new_numbers(kind: Callable[..., Any]) ->
     expected = jax.tree.leaves(program(jnp.asarray(x)))
     for value, wanted in zip(actual, expected, strict=True):
         np.testing.assert_allclose(value, wanted, atol=1e-6)
-    with pytest.raises(UnfaithfulExportError, match="random numbers"):
-        to_onnx(lambda x: model(model(x)), [(4, 3)], prng_mode="threefry")
+
+    def create() -> Callable[[jax.Array], jax.Array]:
+        model = kind(nnx.Rngs(0))
+        return lambda x: model(model(x))
+
+    assert_runs_match_jax(create, [x, x + 1, x], prng_mode="threefry", atol=1e-5)
 
 
 @onnx_function
@@ -489,14 +464,16 @@ def test_a_function_can_return_the_counter_of_a_random_stream() -> None:
     assert session.run(None, {"in_0": np.zeros((4, 3), np.float32)})[0] == 0
 
 
-def test_declared_state_does_not_hide_a_lost_update() -> None:
+def test_new_state_follows_declared_state() -> None:
     model = _TrainingNorm(nnx.Rngs(0))
     state = [StateInput(model.norm.scale.get_value(), "scale")]
-    with pytest.raises(UnfaithfulExportError, match="BatchNorm at 'norm'"):
-        to_onnx(model, [(4, 3)], state=state)
+    exported = to_onnx(model, [(4, 3)], state=state)
+    names = ["in_0", "scale", "state.norm.mean", "state.norm.var"]
+    assert [value.name for value in exported.graph.input] == names
 
     model.eval()
     exported = to_onnx(model, [(4, 3)], state=state)
+    assert [value.name for value in exported.graph.input] == names[:2]
     x = np.random.default_rng(0).normal(size=(4, 3)).astype(np.float32)
     np.testing.assert_allclose(_run(exported, x), np.asarray(model(x)), atol=1e-6)
 
