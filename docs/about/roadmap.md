@@ -77,6 +77,12 @@ again.
   the input `deterministic`, and an active dropout or a `BatchNorm` in training mode
   stopped the export.
 
+### Models with state
+
+An export no longer damages a bound Flax Linen model that changes its variables, as in
+`net.bind(variables, mutable=["cache"])`. Before, the next call of this model in JAX failed
+with an `UnexpectedTracerError`.
+
 ### Announcements for version 1.0
 
 - **Another flag becomes an input.** If only an attention layer with dropout, or an
