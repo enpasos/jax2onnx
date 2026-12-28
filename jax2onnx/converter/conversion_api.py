@@ -747,7 +747,7 @@ def to_onnx(
     inputs = trace.jaxpr.invars
     ctx.locate_state(
         inputs[: trace.arguments],
-        {inputs[entry.position]: entry.name for entry in trace.state},
+        {inputs[entry.position]: entry.path for entry in trace.state},
     )
 
     _lower_jaxpr_equations(ctx, trace.jaxpr)
