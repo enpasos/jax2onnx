@@ -69,8 +69,9 @@ def test_a_class_still_inherits_its_call_after_an_export() -> None:
         (_Double, _InheritsItsCall),
         (_EquinoxDouble, _InheritsItsEquinoxCall),
     ):
+        stored = vars(derived)["__call__"]
         to_onnx(derived(), [(3,)])
-        assert "__call__" not in vars(derived)
+        assert vars(derived)["__call__"] is stored
         original = base.__call__
         try:
             base.__call__ = lambda self, x: x * 3  # type: ignore[method-assign]

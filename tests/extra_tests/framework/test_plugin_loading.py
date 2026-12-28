@@ -8,10 +8,15 @@ import importlib
 import logging
 import os
 from pathlib import Path
+import re
+import shlex
 import subprocess
 import sys
 import textwrap
+import tomllib
 
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 import pytest
 
 from jax2onnx.plugins import _optional_libraries, plugin_system
@@ -118,6 +123,30 @@ def test_export_without_optional_libraries(missing: list[str]) -> None:
         """
     )
     assert output.splitlines() == ["done []"]
+
+
+def test_the_documented_installation_without_them_is_complete() -> None:
+    """Each requirement is either installed or left out by the documented commands."""
+    page = (_ROOT / "docs/about/dependencies.md").read_text(encoding="utf-8")
+    (command,) = re.findall(r"^pip install (\S+ ml_dtypes .*)$", page, re.M)
+    (excluded,) = re.findall(r"^(exclude-dependencies = \[.*?\])", page, re.M | re.S)
+    project = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+    required = {
+        canonicalize_name(requirement.name): requirement.specifier
+        for requirement in map(Requirement, project["project"]["dependencies"])
+    }
+    installed = {
+        canonicalize_name(requirement.name): requirement.specifier
+        for requirement in map(Requirement, shlex.split(command))
+    }
+    left_out = set(tomllib.loads(excluded)["exclude-dependencies"])
+    assert sorted([*installed, *left_out]) == sorted(required)
+    # pip does not know the limits of jax2onnx here.
+    for name, specifier in required.items():
+        if name in installed:
+            limits = {limit for limit in specifier if limit.operator in {"<", "<="}}
+            assert limits == set(installed[name])
 
 
 def test_a_broken_library_is_reported_with_the_repair(

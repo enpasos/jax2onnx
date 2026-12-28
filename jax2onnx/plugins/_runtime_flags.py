@@ -17,6 +17,8 @@ from typing import Final
 import jax
 import numpy as np
 
+from jax2onnx._compat.jax import Tracer
+
 # Pairs of a name and a value. The recordings that ``jax.jit`` keeps of a function are
 # separate for each value of this setting.
 _RUNTIME_FLAGS: Final = jax.make_user_context(default_value=())
@@ -37,3 +39,15 @@ def runtime_flag_scope(parameters: Mapping[str, object]) -> Iterator[None]:
 def runtime_flags() -> Mapping[str, bool]:
     """The flags that are inputs of the model, with their values in the trace."""
     return dict(_RUNTIME_FLAGS.value)
+
+
+def is_runtime_flag(name: str, value: object) -> bool:
+    """Whether the exported model decides about ``value`` when it runs.
+
+    A flag with the other value, such as that of a dropout which is always active, is
+    not the input of the model.
+    """
+    if isinstance(value, Tracer):
+        return True
+    flag = runtime_flags().get(name)
+    return isinstance(value, (bool, np.bool_)) and flag is not None and value == flag
