@@ -61,6 +61,20 @@ again.
 | --- | --- |
 | A class with two base classes: the first has `@onnx_function` and inherits its `__call__`, the second overrides this method | 0.9.0 |
 
+### Models with state
+
+- **The exported model passes its state on to the next run.** If a call changes arrays of
+  a Flax NNX module, such as the cache of an attention layer, a counter or the random
+  state, these arrays [become inputs and outputs](../user_guide/faithful_inference.md#state-that-changes),
+  for example `state.cache_index` and `new_state.cache_index`. Before, the export stopped
+  with an `UnfaithfulExportError`. This error now appears only for state that a model
+  cannot pass on, for example a cache that grows.
+- **`allclose` also compares the new state.** It starts the exported model with the state
+  that the JAX model has at this moment.
+- **A bound Flax Linen model survives its export** if it changes its variables, as in
+  `net.bind(variables, mutable=["cache"])`. Before, the next call of this model in JAX
+  failed with an `UnexpectedTracerError`.
+
 ### ONNX functions
 
 - **Flax Linen modules can write to their variables,** for example to the cache of an
@@ -77,14 +91,12 @@ again.
   the input `deterministic`, and an active dropout or a `BatchNorm` in training mode
   stopped the export.
 
-### Models with state
-
-An export no longer damages a bound Flax Linen model that changes its variables, as in
-`net.bind(variables, mutable=["cache"])`. Before, the next call of this model in JAX failed
-with an `UnexpectedTracerError`.
-
 ### Announcements for version 1.0
 
+- **More models will pass on their state.** Models that version 0.23.0 could already export
+  keep their inputs and outputs. If such a model does not return its new state, for example
+  a bound Flax Linen model, a `FutureWarning` says how to
+  [keep or change this](../user_guide/faithful_inference.md#models-that-do-not-pass-on-their-state-yet).
 - **Another flag becomes an input.** If only an attention layer with dropout, or an
   `nnx.Dropout` whose call passes `rngs`, receives the flag `deterministic` from
   `input_params`, the exported model does not have this flag as an input. From version 1.0,
