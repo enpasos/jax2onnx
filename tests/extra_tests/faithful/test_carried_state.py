@@ -450,6 +450,25 @@ def test_allclose_finds_declared_state(tmp_path: Path) -> None:
         model(jnp.asarray(x))
 
 
+def test_allclose_passes_state_that_the_model_does_not_store(tmp_path: Path) -> None:
+    """ONNX Runtime Web needs such models, because it cannot replace a default value."""
+    path = _exported(_Record, tmp_path)
+    exported = onnx.load(path)
+    inputs = _names(exported.graph.input)
+    weights = [t for t in exported.graph.initializer if t.name not in inputs]
+    del exported.graph.initializer[:]
+    exported.graph.initializer.extend(weights)
+    onnx.save(exported, path)
+
+    model = _Record()
+    for x in _INPUTS:
+        matches, message = allclose(model, path, [x])
+        assert matches, message
+        model(jnp.asarray(x))
+    with pytest.raises(ValueError, match="needs a list of 1 inputs"):
+        allclose(model, path, [])
+
+
 # ---------------------------------------------------- State that cannot be carried
 
 
@@ -466,6 +485,21 @@ class _Deciding(_PythonCount):
     def __call__(self, x: jax.Array) -> jax.Array:
         self.calls += 1
         return x if self.calls > 2 else x * 2
+
+
+class _Starting(nnx.Module):
+    """Starts with the mean of the first input, in a variable that exists before."""
+
+    def __init__(self) -> None:
+        self.is_first = True
+        self.mean = nnx.Variable(jnp.zeros(3))
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        if self.is_first:
+            self.mean[...] = x.mean(axis=0)
+            self.is_first = False
+        self.mean[...] = 0.9 * self.mean[...] + 0.1 * x.mean(axis=0)
+        return x - self.mean[...]
 
 
 class _Creating(nnx.Module):
@@ -517,7 +551,8 @@ class _Separating(nnx.Module):
             "_Growing",
             r"the shape of its state 'seen' changes from \(1, 3\) to \(5, 3\)",
         ),
-        (_Deciding, "_Deciding", "its state 'calls' .* Python code needs the value"),
+        (_Deciding, "_Deciding", "its state 'calls' .* Python code reads it"),
+        (_Starting, "_Starting", "state 'mean', 'is_first' .* Python code reads it"),
         (_Creating, "_Creating", "it creates or replaces its state 'mean'"),
         (_Replacing, "_Replacing", "it creates or replaces its state 'mean'"),
         (
@@ -540,15 +575,17 @@ def test_other_changes_are_explained(
     to_onnx(lambda x: nnx.clone(model)(x), [(4, 3)])
 
 
-def test_the_first_call_can_create_the_state() -> None:
-    def create() -> _Creating:
-        model = _Creating()
+@pytest.mark.parametrize("kind", [_Creating, _Starting])
+def test_the_first_call_can_create_the_state(kind: type[nnx.Module]) -> None:
+    def create() -> nnx.Module:
+        model = kind()
         model(jnp.zeros((4, 3)))
         return model
 
     with pytest.raises(UnfaithfulExportError) as caught:
-        to_onnx(_Creating(), [(4, 3)])
-    assert "call the model once before the export" in caught.value.choices[0]
+        to_onnx(kind(), [(4, 3)])
+    advice = "call the model once before the export"
+    assert any(advice in choice for choice in caught.value.choices)
     model = assert_runs_match_jax(create, _INPUTS)
     assert _names(model.graph.output) == ["out_0", "new_state.mean"]
 

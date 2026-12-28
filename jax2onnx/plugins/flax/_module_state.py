@@ -65,8 +65,9 @@ _DOCS: Final[str] = (
     "https://enpasos.github.io/jax2onnx/user_guide/faithful_inference/"
     "#state-that-changes"
 )
-_ONCE_CHOICE: Final[str] = (
-    "if only the first call creates this state, call the model once before the export"
+ONCE_CHOICE: Final[str] = (
+    "if only the first call creates or changes this state, call the model once before "
+    "the export"
 )
 COPY_CHOICE: Final[str] = (
     "if every run may start with the present state, use a copy of the model in the "
@@ -184,7 +185,7 @@ class Assignment:
 
 
 def changed_structure(
-    location: Location | LinenLocation, choice: str = _ONCE_CHOICE
+    location: Location | LinenLocation, choice: str = ONCE_CHOICE
 ) -> UnfaithfulExportError:
     """The error for a state that is not the same arrays with new values."""
     return UnfaithfulExportError(
@@ -197,7 +198,7 @@ def changed_structure(
 
 
 def report_structure(
-    location: Location | LinenLocation, is_announced: bool, choice: str = _ONCE_CHOICE
+    location: Location | LinenLocation, is_announced: bool, choice: str = ONCE_CHOICE
 ) -> None:
     """Report a change that the exported model loses."""
     if not is_announced:
@@ -889,10 +890,10 @@ class StateChanges:
             return []
         arrays = _new_arrays(old, new)
         if arrays is None:
-            are_variables = isinstance(old, nnx.Variable) and isinstance(
+            is_replaced = isinstance(old, nnx.Variable) and isinstance(
                 new, nnx.Variable
             )
-            choice = _WRITE_CHOICE if are_variables else _ONCE_CHOICE
+            choice = _WRITE_CHOICE if is_replaced else ONCE_CHOICE
             report_structure(location, is_announced, choice)
         return [
             self._assignment(owner, key, location, is_announced, counter, *array)

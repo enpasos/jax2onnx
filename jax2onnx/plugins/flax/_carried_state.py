@@ -45,6 +45,7 @@ from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
 
 from ._module_state import (
     COPY_CHOICE,
+    ONCE_CHOICE,
     Assignment,
     Place,
     StateChanges,
@@ -140,15 +141,12 @@ class _Trace:
         count = len(closed.jaxpr.outvars) - len(assignments) - sum(is_traced)
         others = sum(a.random_count is None for a in assignments)
         # The next random numbers of the model matter only if something depends on them.
-        # The random operators of ONNX ignore the key.
-        lost_counters, used = (
-            (
-                used_counters(closed.jaxpr, results) | changes.counts_in_calls
-                if threefry_enabled()
-                else set()
-            )
-            for results in (count, count + others)
-        )
+        lost_counters: set[int] = set()
+        used: set[int] = set()
+        if threefry_enabled():  # The random operators of ONNX ignore the key.
+            in_calls = changes.counts_in_calls
+            lost_counters = used_counters(closed.jaxpr, count) | in_calls
+            used = used_counters(closed.jaxpr, count + others) | in_calls
         closed = without_marks(closed)
         jaxpr = closed.jaxpr
         self.closed = closed
@@ -292,10 +290,11 @@ def _later_calls(
             raise UnfaithfulExportError(
                 changed[0].assignment.location.operation,
                 f"it changes its state {_names(changed)} while it runs, and Python code "
-                "needs the value, for example in an if statement. The exported model "
-                "cannot run Python code.",
+                "reads it, for example in an if statement. The exported model cannot run "
+                "Python code.",
                 [
                     "use JAX operations with this state, such as jnp.where",
+                    ONCE_CHOICE,
                     COPY_CHOICE,
                 ],
             ) from error

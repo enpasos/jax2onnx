@@ -142,6 +142,15 @@ def model_inputs(
     }
 
 
+def without_state(inputs: Mapping[str, Any], count: int) -> dict[str, Any]:
+    """Leave out the ``inputs`` for the state of a model, which follow ``count`` others.
+
+    The model has them if somebody removed the state that was stored in it.
+    """
+    state = {name for name in [*inputs][count:] if name.startswith(STATE_PREFIX)}
+    return {name: dtype for name, dtype in inputs.items() if name not in state}
+
+
 class ModelState:
     """The state of a JAX model, before and after a call, for its exported model.
 
@@ -154,8 +163,9 @@ class ModelState:
         arrays: Sequence[StateArray],
         arguments: Mapping[str, Any],
     ) -> None:
+        self._arguments = arguments
+        self._required = session_inputs(session)
         self._optional = _element_types(session.get_overridable_initializers())
-        self._metadata = session.get_modelmeta().custom_metadata_map
         self._arrays: dict[str, StateArray] = {}
         inputs = {id(value): name for name, value in arguments.items()}
         paths: dict[str, StateArray] = {}
@@ -168,17 +178,19 @@ class ModelState:
             self._arrays[f"{STATE_PREFIX}{path}"] = array
             if id(array.old) in inputs:
                 self._arrays[inputs[id(array.old)]] = array
-        for key, path in self._metadata.items():
+        metadata = session.get_modelmeta().custom_metadata_map
+        for key, path in metadata.items():
             name = key.removeprefix(f"{RESERVED_METADATA_PREFIX}{NEW_PREFIX}")
             if name != key and path in paths:
                 self._arrays.setdefault(name, paths[path])
 
-    def inputs(self) -> dict[str, np.ndarray]:
+    def inputs(self, *, replaces_defaults: bool) -> dict[str, np.ndarray]:
         """The present state as inputs of the exported model."""
+        inputs = {**self._required, **(self._optional if replaces_defaults else {})}
         return {
             name: _model_input(self._arrays[name].old, dtype)
-            for name, dtype in self._optional.items()
-            if name in self._arrays
+            for name, dtype in inputs.items()
+            if name in self._arrays and name not in self._arguments
         }
 
     def outputs(self, names: Sequence[str]) -> list[np.ndarray]:

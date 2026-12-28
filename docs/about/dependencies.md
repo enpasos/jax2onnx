@@ -127,7 +127,7 @@ loading it fails with `NOT_IMPLEMENTED`.
 | `Erf` of NaN is 1 in `float32` | Wrong in 1.24.1, correct in 1.32.0 | `jax.scipy.special.erf` and `ndtr` | Use a newer version |
 | No kernel for `TensorScatter` | Missing in 1.24.1, present from 1.25.1 | `lax.dynamic_update_slice` along one axis, from opset 24 | Use opset 23 or a newer version |
 | `MaxPool` can return the lowest finite number instead of `-inf` if a window contains only `-inf` or padding | 1.24.1, 1.32.0 | `lax.reduce_window` with a maximum or minimum, pooling layers | Keep the values finite |
-| A `float16` graph input with a default value crashes the process | Crashes in 1.24.1 and 1.29.0, works from 1.30.0 | `float16` weights with `state=` | [Four ways to avoid it](../user_guide/known_limitations.md#float16-state-inputs) |
+| A `float16` graph input with a default value crashes the process | Crashes in 1.24.1 and 1.29.0, works from 1.30.0 | `float16` weights with `state=`, and `float16` state that changes | [Ways to avoid it](../user_guide/known_limitations.md#float16-state-inputs) |
 | `MaxPool` after an `int8` activation does not load from opset 21 | Fails in 1.27.0 to 1.32.0, works in 1.24.1 to 1.26.0 | Quantized models | [Use opset 20 or a session entry](../user_guide/quantization_qdq.md#if-the-model-does-not-load) |
 | Sums of `uint8` × `int8` products are cut off at 16 bits on x86 CPUs without VNNI | 1.28.0 and 1.32.0 with graph optimizations | `int8` weights of quantized models | [Use a session entry](../user_guide/quantization_qdq.md#x86-cpus-without-vnni) |
 | `MatMulNBits` also quantizes the activations | 1.28.0 and 1.32.0 with graph optimizations | 4-bit weights | [Use a session entry](../user_guide/quantization_qdq.md#fixed-four-bit-kernels) |
@@ -261,8 +261,8 @@ step (`FuseFp16InitializerToFp32NodeTransformer`) ends the process in two cases:
 - **`CastLike` on a constant.** The export therefore always uses `Cast`, which
   ONNX Runtime evaluates before this step. A test rejects `CastLike` in the code
   of jax2onnx.
-- **A graph input with a default value**, as created by `state=`. The export
-  cannot avoid this case. See
+- **A graph input with a default value**, as created by `state=` and for state
+  that changes. The export cannot avoid this case. See
   [float16 state inputs](../user_guide/known_limitations.md#float16-state-inputs)
   for solutions.
 

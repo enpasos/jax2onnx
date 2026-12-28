@@ -88,6 +88,7 @@ from jax2onnx._comparison import (
     model_inputs,
     run_model,
     session_inputs,
+    without_state,
 )
 from jax2onnx._compat.jax import preserve_precision_globals
 from jax2onnx._web import WebRuntimeError
@@ -458,6 +459,10 @@ def to_onnx(
     The exported model keeps the dtypes of the JAX computation. An input that is
     given as a shape has the dtype `float32`.
 
+    An array that a call changes in a Flax NNX module, such as a cache, becomes an
+    input `state.<path>` and an output `new_state.<path>`. The default value of the
+    input is the state during the export.
+
     Args:
         fn: The JAX function, or the Flax or Equinox module, to export.
         inputs: One entry for each positional argument of `fn`. An entry is a
@@ -817,6 +822,7 @@ def allclose(
     is different. By default, ONNX Runtime runs on the CPU without graph optimizations.
     If `fn` changes the state of a Flax module, the exported model starts with the
     present state, too, and the new state is also compared. `fn` keeps its old state.
+    ONNX Runtime Web always starts with the state that is stored in the model.
 
     Args:
         fn: The JAX function or module.
@@ -887,7 +893,7 @@ def allclose(
     onnx_model_path = os.fspath(onnx_model_path)
     session = cpu_session(onnx_model_path, optimize=optimize)
     feeds = model_inputs(
-        session_inputs(session),
+        without_state(session_inputs(session), len(values)),
         values,
         parameters,
         _leaf_layout_indices(arguments, inputs_as_nchw) or (),
@@ -902,9 +908,8 @@ def allclose(
             return False, f"Failed to evaluate JAX function: {exc}"
     names = [name for name in feeds if name not in parameters]
     state = ModelState(session, arrays, dict(zip(names, args)))
-    if runtime == "cpu":
-        # ONNX Runtime Web cannot replace the state that is stored in the model.
-        feeds.update(state.inputs())
+    # ONNX Runtime Web cannot replace the state that is stored in the model.
+    feeds.update(state.inputs(replaces_defaults=runtime == "cpu"))
     try:
         outputs = run_model(onnx_model_path, session, feeds, runtime, optimize=optimize)
     except (ModelRunError, WebRuntimeError) as error:
