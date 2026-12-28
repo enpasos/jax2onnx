@@ -804,8 +804,8 @@ def _batch_call(
     axes: Sequence[int | None],
     *,
     call: FunctionCall,
-) -> tuple[list[Any], list[int]]:
-    batched = record_batched_call(
+) -> tuple[list[Any], list[int | None]]:
+    batched, result_axes = record_batched_call(
         call,
         operands,
         [None if axis is NOT_MAPPED else axis for axis in axes],
@@ -813,7 +813,7 @@ def _batch_call(
         axis_size=size,
     )
     results = primitive.bind(*operands, call=batched)
-    return results, [0] * len(results)
+    return results, [NOT_MAPPED if axis is None else axis for axis in result_axes]
 
 
 # ------------------------------------------------------------------------------

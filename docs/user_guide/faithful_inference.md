@@ -127,6 +127,9 @@ def equinox_step(state, x):
 equinox_model = to_onnx(equinox_step, [norm_state, ("B", 20)])
 ```
 
+All three ways also work if a module is an [ONNX function](onnx_functions.md). Its new
+state is then a further output of the function.
+
 For arrays that do not change during a call, such as weights, use
 [Model State as Inputs](state_inputs.md).
 
