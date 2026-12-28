@@ -11,7 +11,7 @@ restores Flax Linen modules, because an ONNX function can be traced several time
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, MutableMapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Final, TypeAlias
 import weakref
 
@@ -35,11 +35,15 @@ def _check_level(level: TraceState, target: object) -> None:
 
 
 class SavedVariable:
-    """A variable with the value and the trace level that it has now."""
+    """A variable with the value and the trace level that it has now.
+
+    ``insert`` lets a trace start with another value.
+    """
 
     def __init__(self, variable: nnx.Variable[Any]) -> None:
         self.variable = variable
         self.value: Any = variable.get_raw_value()
+        self._original = self.value
         self._level = variable._trace_state
         self._metadata = variable._var_metadata
         self._metadata_items = dict(self._metadata)
@@ -50,6 +54,13 @@ class SavedVariable:
     def set_value(self, value: Any) -> None:
         object.__setattr__(self.variable, "_raw_value", value)
 
+    def start(self, key: None) -> Any:
+        return self.value
+
+    def insert(self, key: None, value: Any) -> None:
+        self.value = value
+        self.set_value(value)
+
     def assign(self, value: Any) -> None:
         """Assign a value where the variable may be changed, as Flax does."""
         _check_level(self._level, self.variable)
@@ -57,14 +68,17 @@ class SavedVariable:
 
     def restore(self) -> None:
         self.set_level(self._level)
-        self.set_value(self.value)
+        self.insert(None, self._original)
         self._metadata.clear()
         self._metadata.update(self._metadata_items)
         object.__setattr__(self.variable, "_var_metadata", self._metadata)
 
 
 class SavedModule:
-    """A module, or another NNX pytree, with the attributes that it has now."""
+    """A module, or another NNX pytree, with the attributes that it has now.
+
+    ``insert`` lets a trace start with another value of an attribute.
+    """
 
     # Tells for each attribute whether it is a part of the state. Flax replaces it when
     # a module gets or loses an attribute.
@@ -72,7 +86,8 @@ class SavedModule:
 
     def __init__(self, module: nnx.Pytree) -> None:
         self.module = module
-        self._attributes = dict(vars(module))
+        self._original = dict(vars(module))
+        self._attributes = self._original
         self._state = module._pytree__state
         self._level = self._state._trace_state
 
@@ -87,7 +102,7 @@ class SavedModule:
 
     @property
     def attributes(self) -> dict[str, Any]:
-        """The saved attributes."""
+        """The attributes when the trace starts."""
         return self._public(self._attributes)
 
     @property
@@ -102,6 +117,18 @@ class SavedModule:
     def set_level(self, level: TraceState) -> None:
         self._state._trace_state = level
 
+    def start(self, name: str) -> Any:
+        return self._attributes[name]
+
+    def insert(self, name: str, value: Any) -> None:
+        changed = {name: value}
+        if self.KINDS in self._attributes:
+            # Flax allows no array in an attribute that it regards as static.
+            kinds = self._attributes[self.KINDS]
+            changed[self.KINDS] = kinds.update({name: True})
+        self._attributes = {**self._attributes, **changed}
+        vars(self.module).update(changed)
+
     def assign(self, name: str, value: Any) -> None:
         """Assign an attribute where the module may be changed, as Flax does."""
         _check_level(self._level, self.module)
@@ -113,9 +140,15 @@ class SavedModule:
 
     def restore(self) -> None:
         self.set_level(self._level)
+        self._attributes = self._original
         attributes = vars(self.module)
         attributes.clear()
-        attributes.update(self._attributes)
+        attributes.update(self._original)
+
+
+def is_length(module: object, name: str) -> bool:
+    """Whether an attribute is the number of entries that Flax keeps for a list."""
+    return isinstance(module, nnx.List) and name == "_length"
 
 
 class _WeakModules:
@@ -232,13 +265,32 @@ def running_modules() -> list[linen.Module]:
     return [module for module in stack if module is not None]
 
 
+def number_of_draws(root: Scope) -> int:
+    """How often the modules of a Flax Linen model have drawn random numbers."""
+
+    def total(counters: Mapping[Any, Any]) -> int:
+        return sum(
+            total(value) if isinstance(value, dict) else value
+            for value in counters.values()
+        )
+
+    return total(root.rng_counters)
+
+
 class SavedLinenScope:
     """What the modules of a bound Flax Linen model share, besides the variables."""
 
     def __init__(self, root: Scope) -> None:
         self._root = root
+        # Those of a call. The numbers that ``setup`` draws are the same in every call.
+        self.draws = -number_of_draws(root)
         self._counters, adopted = self.contents()
         self._adopted = _WeakModules(adopted)
+
+    @property
+    def has_drawn(self) -> bool:
+        """Whether a call has drawn random numbers since then."""
+        return self.draws + number_of_draws(self._root) != 0
 
     def contents(self) -> tuple[dict[Any, Any], dict[Any, linen.Module]]:
         """The counters of the random numbers, and the copies of passed modules."""
@@ -278,13 +330,47 @@ class SavedLinenScope:
 
 @dataclass(frozen=True)
 class SavedDictionary:
-    """A dictionary with the entries that it has now. It stays the same object."""
+    """A dictionary with the entries that it has now. It stays the same object.
+
+    ``insert`` lets a trace start with another value of an entry.
+    """
 
     dictionary: dict[str, Any]
     entries: dict[str, Any]
+    scope: Scope
     path: tuple[str, ...] | None  # of its variables; None if it holds collections
+    collection: str = ""
+    inserted: dict[str, Any] = field(default_factory=dict)
+    set_up: dict[str, Any] = field(default_factory=dict)  # Written by ``setup``.
+
+    @property
+    def before(self) -> dict[str, Any]:
+        """The entries that the call finds."""
+        return {**self.entries, **self.set_up, **self.inserted}
+
+    def start(self, name: str) -> Any:
+        return self.before.get(name)
+
+    def insert(self, name: str, value: Any) -> None:
+        self.inserted[name] = self.dictionary[name] = value
+
+    def take_out(self) -> set[str]:
+        """Undo ``insert`` for the values that are still there; return their names."""
+        current = self.dictionary
+        names = {n for n, value in self.inserted.items() if current.get(n) is value}
+        for name in names:
+            del self.inserted[name]
+        before = self.before
+        for name in names:
+            if name in before:
+                current[name] = before[name]
+            else:  # It is a variable that ``setup`` creates.
+                del current[name]
+        return names
 
     def write(self) -> None:
+        self.inserted.clear()
+        self.set_up.clear()
         self.dictionary.clear()
         self.dictionary.update(self.entries)
 
@@ -300,47 +386,63 @@ class SavedLinenVariables:
         self._scopes: dict[int, Scope] = {}
         self._saved: dict[int, SavedDictionary] = {}
 
-    def add(self, scope: Scope) -> None:
-        """Remember the variables of a module and of those around it."""
+    def add(self, scope: Scope) -> list[SavedDictionary]:
+        """Remember the variables of a module and of those around it.
+
+        Return the dictionaries that were not known.
+        """
         added: list[Scope] = []
         outer: Scope | None = scope
         while outer is not None and id(outer._variables) not in self._scopes:
             self._scopes[id(outer._variables)] = outer
             added.append(outer)
             outer = outer.parent
-        for saved in self._dictionaries(added):
-            self._saved.setdefault(id(saved.dictionary), saved)
+        new = [
+            saved
+            for saved in self._dictionaries(added)
+            if id(saved.dictionary) not in self._saved
+        ]
+        self._saved.update((id(saved.dictionary), saved) for saved in new)
+        return new
 
     @staticmethod
     def _dictionaries(scopes: Iterable[Scope]) -> list[SavedDictionary]:
         found: dict[int, SavedDictionary] = {}
 
-        def add(values: dict[str, Any], path: tuple[str, ...]) -> None:
+        def add(
+            values: dict[str, Any], scope: Scope, path: tuple[str, ...], kind: str
+        ) -> None:
             if id(values) in found:
                 return
-            found[id(values)] = SavedDictionary(values, dict(values), path)
+            saved = SavedDictionary(values, dict(values), scope, path, kind)
+            found[id(values)] = saved
             for name, value in values.items():
                 if isinstance(value, dict):
-                    add(value, (*path, name))
+                    add(value, scope, (*path, name), kind)
 
         for scope in scopes:
             collections = scope._variables
             found[id(collections)] = SavedDictionary(
-                collections, dict(collections), None
+                collections, dict(collections), scope, None
             )
             for name, values in collections.items():
                 if scope.is_mutable_collection(name) and isinstance(values, dict):
-                    add(values, scope.path)
+                    add(values, scope, scope.path, name)
         return list(found.values())
 
     def contents(self) -> list[SavedDictionary]:
         """The dictionaries that the modules can use now, also the new ones."""
         return self._dictionaries(self._scopes.values())
 
+    @property
+    def saved(self) -> list[SavedDictionary]:
+        """The dictionaries that existed before the trace."""
+        return list(self._saved.values())
+
     def before(self, dictionary: dict[str, Any]) -> dict[str, Any]:
-        """The entries that ``dictionary`` had, if it is not new."""
+        """The entries of ``dictionary`` that the call finds, if it is not new."""
         saved = self._saved.get(id(dictionary))
-        return {} if saved is None else saved.entries
+        return {} if saved is None else saved.before
 
     def restore(self) -> None:
         for saved in self._saved.values():

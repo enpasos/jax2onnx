@@ -1,20 +1,23 @@
 # jax2onnx/plugins/_module_state.py
 
-"""Trace callables that can hold Flax NNX modules, with or without Flax."""
+"""Trace callables that can hold Flax modules, with or without Flax."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass
 from functools import partial
 import inspect
 from types import BuiltinFunctionType, FunctionType, MethodType
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
 import jax
 
 from jax2onnx._compat.jax import ClosedJaxpr
 from jax2onnx.plugins._optional_libraries import is_usable
+
+_Result = TypeVar("_Result")
 
 
 def name_in_errors(wrapper: Callable[..., Any], function: Callable[..., Any]) -> None:
@@ -47,6 +50,14 @@ def watch_callable(function: Callable[..., Any]) -> None:
         _module_state.watch_callable(function)
 
 
+def watch_argument(value: object) -> None:
+    """Include the modules in an argument of the exported callable."""
+    if is_usable("flax") and not isinstance(value, jax.Array):
+        from jax2onnx.plugins.flax import _module_state
+
+        _module_state.watch_argument(value)
+
+
 def is_watched(value: object) -> bool:
     """Whether ``value`` is a module that receives its new state after a call."""
     if not is_usable("flax"):
@@ -56,13 +67,59 @@ def is_watched(value: object) -> bool:
     return _module_state.is_watched(value)
 
 
-def trace_module_state(function: Callable[..., Any], *specs: Any) -> ClosedJaxpr:
+@dataclass(frozen=True)
+class CarriedState:
+    """An array that a call replaces, so that the next call needs the new one."""
+
+    name: str  # The path in the model.
+    position: int  # Of the input with the old value.
+    # Whether this input follows those of the callable. It has the present value then.
+    is_new_input: bool = False
+    value: Any = None
+
+
+@dataclass(frozen=True)
+class TracedProgram:
+    """A traced callable. The new values of ``state`` follow its results."""
+
+    closed: ClosedJaxpr
+    state: tuple[CarriedState, ...] = ()
+
+
+def trace_module_state(function: Callable[..., Any], *specs: Any) -> TracedProgram:
     """Trace ``function``, which can change the state of modules."""
     if is_usable("flax"):
-        from jax2onnx.plugins.flax import _module_state
+        from jax2onnx.plugins.flax import _carried_state
 
-        return _module_state.trace_module_state(function, *specs)
-    return jax.make_jaxpr(function)(*specs)
+        return _carried_state.trace_module_state(function, *specs)
+    return TracedProgram(jax.make_jaxpr(function)(*specs))
+
+
+@dataclass(frozen=True)
+class StateArray:
+    """An array of a model before and after a call."""
+
+    name: str  # The path in the model.
+    old: Any
+    new: Any
+
+
+def call_with_state(
+    function: Callable[..., Any],
+    args: Sequence[Any],
+    kwargs: Mapping[str, Any],
+    read: Callable[[Any], _Result],
+) -> tuple[_Result, list[StateArray]]:
+    """Call ``function`` outside of an export, and ``read`` its result.
+
+    Return also the arrays in its modules, those that the call replaced first. The
+    modules get their old state back.
+    """
+    if is_usable("flax"):
+        from jax2onnx.plugins.flax import _carried_state
+
+        return _carried_state.call_with_state(function, args, kwargs, read)
+    return read(function(*args, **kwargs)), []
 
 
 class CallState(Protocol):

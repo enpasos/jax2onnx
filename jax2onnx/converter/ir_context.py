@@ -19,6 +19,7 @@ from typing import overload
 from collections.abc import Mapping, MutableSequence
 from contextlib import contextmanager
 import os
+from types import MappingProxyType
 import jax
 import numpy as np
 import onnx_ir as ir
@@ -690,13 +691,19 @@ class IRContext:
             stored.append(value)
             self._captured_paths[value] = path
 
-    def locate_state(self, inputs: Sequence[Var]) -> None:
-        """Keep the paths of the arrays that are declared state among ``inputs``."""
-        if self._state_inputs is None:
-            return
-        for var, array in self._state_inputs.arrays(inputs):
+    def locate_state(
+        self, inputs: Sequence[Var], carried: Mapping[Var, str] = MappingProxyType({})
+    ) -> None:
+        """Keep the paths of the arrays of the exported callable that are inputs.
+
+        These are the declared state among ``inputs``, and the ``carried`` state.
+        """
+        paths: dict[Var, str | None] = {**carried}
+        if self._state_inputs is not None:
+            declared = self._state_inputs.arrays(inputs)
+            paths.update((var, self._source_path(array)) for var, array in declared)
+        for var, path in paths.items():
             value = self.lookup_value_for_var(var)
-            path = self._source_path(array)
             if value is not None and path is not None:
                 self._captured_paths[value] = path
 

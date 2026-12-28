@@ -12,14 +12,21 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterator, Sequence
-from typing import Any
+from typing import Any, Final
 
 from jax.tree_util import DictKey, FlattenedIndexKey, SequenceKey
 import onnx_ir as ir
 
+from jax2onnx.plugins._module_state import CarriedState
+
 from .branch_outputs import copy_output
 from .pytree_io import leaves_with_paths, path_name, unique_names
 from .work_types import FreshNames, attribute_graphs, model_graphs
+
+
+# The output ``new_state.cache`` returns the new value of the input ``state.cache``.
+STATE_PREFIX: Final[str] = "state."
+NEW_PREFIX: Final[str] = "new_"
 
 
 def _paths(result: Any) -> list[tuple[Any, ...]]:
@@ -55,6 +62,34 @@ def given_output_names(result: Any, given: Sequence[str]) -> list[str]:
     else:
         paths = [(DictKey(given[0]), *path) for path in paths]
     return unique_names(map(path_name, paths))
+
+
+def state_names(
+    inputs: Sequence[str], others: Sequence[str], state: Sequence[CarriedState]
+) -> tuple[list[str], list[str]]:
+    """Name the inputs with the old, and the outputs with the new values of ``state``.
+
+    ``inputs`` are the names of the inputs before them, and ``others`` are further names
+    that are taken.
+    """
+    taken = {*inputs, *others}
+    old: list[str] = []
+    new: list[str] = []
+    for entry in state:
+        name = base = (
+            f"{STATE_PREFIX}{entry.name}"
+            if entry.is_new_input
+            else inputs[entry.position]
+        )
+        count = 0
+        while f"{NEW_PREFIX}{name}" in taken or (entry.is_new_input and name in taken):
+            count += 1
+            name = f"{base}_{count}"
+        taken |= {name, f"{NEW_PREFIX}{name}"}
+        new.append(f"{NEW_PREFIX}{name}")
+        if entry.is_new_input:
+            old.append(name)
+    return old, new
 
 
 def _values(graph: ir.Graph) -> Iterator[ir.Value]:

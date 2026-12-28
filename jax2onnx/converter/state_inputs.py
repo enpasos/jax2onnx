@@ -15,6 +15,7 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 import re
+from types import MappingProxyType
 from typing import Any, Final
 
 import jax
@@ -108,6 +109,28 @@ class StateInput:
             )
 
 
+def attach_default(
+    graph: ir.Graph,
+    value: ir.Value,
+    array: Any,
+    metadata: Mapping[str, str] = MappingProxyType({}),
+) -> None:
+    """Store ``array`` as the default of the input ``value``, which has its name.
+
+    This is the last step for state. It keeps the array invisible to constant
+    evaluation, so the optimizer cannot fold or copy state.
+    """
+    if jax.dtypes.issubdtype(array.dtype, jax.dtypes.prng_key):
+        array = jax.random.key_data(array)
+    array = np.asarray(array)
+    if np.iscomplexobj(array):
+        array = np.stack([array.real, array.imag], axis=-1)
+    tensor = ir.tensor(array, name=value.name)
+    tensor.metadata_props.update(metadata)
+    value.const_value = tensor
+    graph.register_initializer(value)
+
+
 class StateInputs:
     """The declared state of one export.
 
@@ -128,6 +151,7 @@ class StateInputs:
         self._entries: tuple[StateInput, ...] = tuple(entries)
         self._data_input_count = data_input_count
         self._allow_unused = allow_unused
+        self._changed: set[str] = set()
 
         names = [entry.name for entry in self._entries]
         duplicates = sorted({name for name in names if names.count(name) > 1})
@@ -217,20 +241,34 @@ class StateInputs:
                 "Pass the state to this part of the program as an argument."
             )
 
+    def returns_new_value(self, name: str) -> bool:
+        """Register that an output has the new value of the input ``name``.
+
+        It is false if the input is not declared state.
+        """
+        entry = next((entry for entry in self._entries if entry.name == name), None)
+        if entry is None:
+            return False
+        if not entry.overridable:
+            raise StateCaptureError(
+                f"State {name!r} changes while the model runs. The next run needs the "
+                "new value, so declare it without overridable=False."
+            )
+        self._changed.add(name)
+        return True
+
     def attach_defaults(
         self, model: ir.Model, values: Sequence[ir.Value]
     ) -> set[ir.Value]:
-        """Store each array and return the values whose layout must stay fixed.
-
-        Attaching last keeps the values invisible to constant evaluation, so
-        the optimizer cannot fold or copy state.
-        """
+        """Store each array and return the values whose layout must stay fixed."""
         graph = model.graph
         protected: set[ir.Value] = set()
         unused = {
             entry.name
             for entry, value in zip(self._entries, values)
-            if not value.uses() and not value.is_graph_output()
+            if not value.uses()
+            and not value.is_graph_output()
+            and entry.name not in self._changed
         }
         if unused and not self._allow_unused:
             raise StateCaptureError(
@@ -242,10 +280,7 @@ class StateInputs:
             if entry.name in unused:
                 graph.inputs.remove(value)
                 continue
-            tensor = ir.tensor(np.asarray(entry.array), name=entry.name)
-            tensor.metadata_props.update(entry.metadata)
-            value.const_value = tensor
-            graph.register_initializer(value)
+            attach_default(graph, value, entry.array, entry.metadata)
             if not entry.overridable:
                 graph.inputs.remove(value)
             if not entry.allow_layout_change:

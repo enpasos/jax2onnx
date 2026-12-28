@@ -1,6 +1,6 @@
 # tests/extra_tests/faithful/test_state_updates.py
 
-"""Models that update their own state while they run."""
+"""Programs whose arguments and results contain the state of a model."""
 
 from __future__ import annotations
 
@@ -175,12 +175,6 @@ def test_eval_mode_exports_inference() -> None:
     session = ort.InferenceSession(exported.SerializeToString())
     (actual,) = session.run(None, {"in_0": batch})
     np.testing.assert_allclose(actual, np.asarray(model(batch)), rtol=1e-5, atol=1e-5)
-
-
-def test_assigned_variables_are_explained() -> None:
-    with pytest.raises(UnfaithfulExportError, match="assigns a new value") as caught:
-        to_onnx(_Counter(), [(2, 3)])
-    assert caught.value.operation == "_Counter"
 
 
 @pytest.mark.parametrize(

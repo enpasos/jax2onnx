@@ -262,11 +262,11 @@ def _unchanged_operand(eqn: JaxprEqn, index: int) -> Any | None:
     return eqn.invars[offset + operand]
 
 
-def forwarded_atom(jaxpr: Jaxpr, atom: Any) -> Any:
-    """Follow ``atom`` through the equations of ``jaxpr`` that only pass it on.
+def forwarded_atoms(jaxpr: Jaxpr, atoms: Sequence[Any]) -> list[Any]:
+    """Follow ``atoms`` through the equations of ``jaxpr`` that only pass them on.
 
-    Return the first input, constant, literal or computed variable that has its
-    value. Calls such as ``jit`` and ``checkpoint`` return state that they do
+    Return for each the first input, constant, literal or computed variable that has
+    its value. Calls such as ``jit`` and ``checkpoint`` return state that they do
     not change.
     """
     producers = {
@@ -274,12 +274,21 @@ def forwarded_atom(jaxpr: Jaxpr, atom: Any) -> Any:
         for eqn in jaxpr.eqns
         for index, var in enumerate(eqn.outvars)
     }
-    while (producer := producers.get(id(atom))) is not None:
-        operand = _unchanged_operand(*producer)
-        if operand is None:
-            break
-        atom = operand
-    return atom
+
+    def followed(atom: Any) -> Any:
+        while (producer := producers.get(id(atom))) is not None:
+            operand = _unchanged_operand(*producer)
+            if operand is None:
+                break
+            atom = operand
+        return atom
+
+    return [followed(atom) for atom in atoms]
+
+
+def forwarded_atom(jaxpr: Jaxpr, atom: Any) -> Any:
+    """Follow one atom as ``forwarded_atoms`` does."""
+    return forwarded_atoms(jaxpr, [atom])[0]
 
 
 def live_equations(jaxpr: Jaxpr, results: int) -> list[JaxprEqn]:
@@ -623,6 +632,7 @@ __all__ = [
     "ensure_batching_not_mapped_attr",
     "explicit_x64_dtypes",
     "forwarded_atom",
+    "forwarded_atoms",
     "fresh_var_like",
     "is_mapped",
     "jax_core",

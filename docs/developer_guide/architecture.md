@@ -42,7 +42,8 @@ These rules keep both parts separate and the exports correct:
   (`plugins/jax/lax/_formulas.py`). The formula can be tested without an export.
 - **The target opset decides, not the installed runtime.** A model is often exported on
   one machine and run on another.
-- **An export stops if the model would lose a state update.** An error is better than a
+- **State that a module changes becomes an input and an output.** An ONNX model has no
+  memory. If an update cannot be passed on, the export stops: an error is better than a
   model that computes something else.
 - **A call of an `@onnx_function` is recorded when it happens.** Python code can change
   weights between two calls. If the function was traced later, both calls would use the
@@ -72,6 +73,7 @@ These rules keep both parts separate and the exports correct:
 | `converter/ir_postprocess.py` | Removes shape details that could be wrong at run time |
 | `plugins/plugin_system.py` | Registers plugins, activates their patches, implements `@onnx_function` |
 | `plugins/_function_calls.py` | Records the calls of decorated functions |
+| `plugins/_module_state.py`, `plugins/flax/_module_state.py`, `_carried_state.py` | Find the arrays that a call changes in Flax modules, and turn them into inputs and outputs |
 | `plugins/_announcements.py` | Contains the warnings about what version 1.0 will do differently |
 | `_comparison.py`, `validation/` | Compares exported models with JAX |
 | `_web/` | Runs models with ONNX Runtime Web |
@@ -91,8 +93,9 @@ These rules keep both parts separate and the exports correct:
 - `jax.make_jaxpr` records the function. A call of a decorated function
   [records a JAXPR of its own](advanced_topics/subgraph_input_handling.md#functions).
   Then the patches are removed.
-- If the function changes a Flax module and the model would lose the change, the export
-  stops with [`UnfaithfulExportError`](../user_guide/faithful_inference.md).
+- The first trace also shows which arrays the function changes in Flax modules. In the
+  next trace, these are [inputs and outputs](../user_guide/faithful_inference.md#state-that-changes).
+  This is repeated until no other array changes.
 - Typed PRNG keys are replaced by their `uint32` data, because ONNX has no dtype
   for them.
 

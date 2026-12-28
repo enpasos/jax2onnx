@@ -51,6 +51,44 @@ const output = results.out_0;
 `output_names`. The model accepts any batch size, but each tensor needs a concrete
 shape such as `[2, 8]`.
 
+## Models that change their state
+
+A model can [pass its state on to the next run](faithful_inference.md#state-that-changes),
+for example the cache of an attention layer. The exported file stores the first state as
+the default value of the inputs. ONNX Runtime Web cannot replace default values, so remove
+them:
+
+```python
+from flax import nnx
+import onnx
+
+attention = nnx.MultiHeadAttention(2, 8, decode=True, rngs=nnx.Rngs(0))
+attention.init_cache((1, 5, 8))
+decoder = to_onnx(attention, [(1, 1, 8)], input_names=["token"], output_names=["y"])
+
+inputs = {value.name for value in decoder.graph.input}
+for tensor in list(decoder.graph.initializer):
+    if tensor.name in inputs:
+        decoder.graph.initializer.remove(tensor)
+onnx.save(decoder, "decoder.onnx")
+```
+
+The first run then needs the state, too. An empty cache consists of zeros:
+
+```javascript
+let state = {
+  "state.cache_index": new ort.Tensor("int32", [0], []),
+  "state.cached_key": new ort.Tensor("float32", new Float32Array(40), [1, 5, 2, 4]),
+  "state.cached_value": new ort.Tensor("float32", new Float32Array(40), [1, 5, 2, 4]),
+};
+for (const token of tokens) {
+  const { y, ...changed } = await session.run({ token, ...state });
+  state = Object.fromEntries(
+    Object.entries(changed).map(([name, value]) => [name.replace("new_", ""), value]),
+  );
+}
+```
+
 ## Compare with JAX
 
 `allclose` can run the file in Node.js or in a browser. This needs Node.js 20 or newer

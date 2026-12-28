@@ -24,11 +24,16 @@ _KEY = np.asarray([0, 7], dtype=np.uint32)
 Program = Callable[[jax.Array], jax.Array]
 
 
-def _announced(function: Program, shape: tuple[int, ...] = (4, 3), **options: Any):
+def _announced(
+    function: Callable[..., Any],
+    shape: tuple[int, ...] = (4, 3),
+    *others: Any,
+    **options: Any,
+) -> list[Change]:
     """The changes that an export announces, each with the file of the caller."""
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        to_onnx(function, [shape], **options)
+        to_onnx(function, [shape, *others], **options)
     announced = [entry for entry in caught if entry.category is FutureWarning]
     assert all(entry.filename == __file__ for entry in announced)
     return [Change(str(entry.message)) for entry in announced]
@@ -217,11 +222,79 @@ def test_random_numbers_of_the_default_mode(
         assert _announced(program, prng_mode=mode) == []
 
 
-def test_lost_content_of_a_dictionary() -> None:
-    class Model(nnx.Module):
-        def __init__(self) -> None:
-            self.cache = nnx.data({"last": jnp.zeros(3)})
+class _Last(nnx.Module):
+    """Keeps a part of its input in a dictionary."""
 
+    def __init__(self) -> None:
+        self.cache = nnx.data({"last": jnp.zeros(3)})
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        result = x - self.cache["last"]
+        self.cache["last"] = x[0]
+        return result
+
+
+class _Average(nnx.Module):
+    """Returns its new state."""
+
+    def __init__(self) -> None:
+        self.mean = nnx.Variable(jnp.zeros(3))
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        self.mean[...] = 0.5 * (self.mean[...] + x[0])
+        return self.mean[...]
+
+
+class _LinenAverage(nn.Module):
+    @nn.compact
+    def __call__(self, x: jax.Array) -> jax.Array:
+        mean = self.variable("cache", "mean", jnp.zeros, 3)
+        mean.value = 0.5 * (mean.value + x[0])
+        return x - mean.value
+
+
+def _bound_average() -> nn.Module:
+    module = _LinenAverage()
+    return module.bind(module.init(_key(), jnp.ones((4, 3))), mutable=["cache"])
+
+
+@pytest.mark.parametrize(
+    ("create", "copied"),
+    [
+        (_Last, nnx.clone),
+        (_Average, nnx.clone),
+        (
+            _bound_average,
+            lambda model: lambda x: model.apply(model.variables, x, mutable=["cache"]),
+        ),
+    ],
+)
+def test_state_that_the_model_does_not_pass_on(
+    create: Callable[[], Any], copied: Callable[..., Any]
+) -> None:
+    model = create()
+    before = jax.tree.leaves(getattr(model, "variables", None) or nnx.state(model))
+    exported = to_onnx(model, [(4, 3)])
+    assert [value.name for value in exported.graph.input] == ["in_0"]
+    assert [value.name for value in exported.graph.output] == ["out_0"]
+    assert _announced(model) == [Change.STATE]
+    assert _announced(lambda x: copied(model)(x)) == []
+    after = jax.tree.leaves(getattr(model, "variables", None) or nnx.state(model))
+    assert all(new is old for new, old in zip(after, before, strict=True))
+
+
+def test_state_of_a_module_in_the_arguments() -> None:
+    def program(x: jax.Array, model: _Average) -> jax.Array:
+        return model(x) * 2
+
+    assert _announced(program, (4, 3), _Average()) == [Change.STATE]
+    # The caller gets the new state, or does not need it.
+    assert _announced(lambda x, m: (m(x) * 2, m), (4, 3), _Average()) == []
+    assert _announced(lambda x, m: nnx.clone(m)(x) * 2, (4, 3), _Average()) == []
+
+
+def test_state_that_the_next_run_does_not_need() -> None:
+    class Recorder(_Last):
         def __call__(self, x: jax.Array) -> jax.Array:
             self.cache["last"] = x[0]
             return x
@@ -230,11 +303,84 @@ def test_lost_content_of_a_dictionary() -> None:
     def values(x: jax.Array) -> Any:
         return model(x), dict(model.cache)
 
-    model = Model()
-    assert _announced(model) == [Change.CONTAINER]
+    model = Recorder()
     assert _announced(lambda x: (model(x), model.cache["last"])) == []
     assert _announced(values) == []
-    assert _announced(lambda x: nnx.clone(model)(x)) == []
+
+
+def test_new_state() -> None:
+    class Creates(nnx.Module):
+        def __init__(self, in_dictionary: bool) -> None:
+            self.table = nnx.data({"sum": jnp.zeros(3)})
+            self.in_dictionary = in_dictionary
+
+        def __call__(self, x: jax.Array) -> Any:
+            if self.in_dictionary:
+                self.table["last"] = x[0]
+                return x
+            self.last = nnx.data(x[0] * 2)
+            return x, self.last
+
+    for in_dictionary in (True, False):
+        model = Creates(in_dictionary)
+        assert _announced(model) == [Change.NEW_STATE]
+        assert _announced(lambda x: nnx.clone(model)(x)) == []
+        model(jnp.ones((4, 3)))
+        assert Change.NEW_STATE not in _announced(model)
+
+
+class _LinenNoise(nn.Module):
+    @nn.compact
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return x + jax.random.normal(self.make_rng("noise"), x.shape)
+
+
+class _LinenOffset(nn.Module):
+    """Draws its numbers only once."""
+
+    def setup(self) -> None:
+        self.offset = jax.random.normal(self.make_rng("noise"), (3,))
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return x + self.offset
+
+
+class _LinenOffsets(nn.Module):
+    """The ``setup`` of a layer draws numbers when the layer is used for the first time."""
+
+    first: nn.Module = _LinenOffset()
+    second: nn.Module = _LinenOffset()
+
+    @nn.compact
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return self.first(x)
+
+    def both(self, x: jax.Array) -> jax.Array:
+        return self.second(self(x))
+
+
+def test_random_numbers_that_the_exported_model_repeats() -> None:
+    def bound(kind: type[nn.Module]) -> Any:
+        return kind().bind({}, rngs={"noise": _key()})
+
+    def called(kind: type[nn.Module]) -> Any:
+        """Flax gives the module another scope with the same random numbers."""
+        model = bound(kind)
+        model(jnp.ones((4, 3)))
+        return model
+
+    repeated = Change.REPEATED_NUMBERS
+    for create in (bound, called):
+        assert _announced(create(_LinenNoise), prng_mode="threefry") == [repeated]
+        assert repeated in _announced(create(_LinenNoise))
+        assert _announced(create(_LinenNoise), prng_mode="onnx") == []
+        # The next call uses the numbers of ``setup`` again.
+        assert _announced(create(_LinenOffset), prng_mode="threefry") == []
+        assert repeated not in _announced(create(_LinenOffset))
+        assert _announced(create(_LinenOffsets).both, prng_mode="threefry") == []
+    # This program has the same numbers in every call.
+    copied = lambda x: bound(_LinenNoise)(x)  # noqa: E731
+    assert _announced(copied, prng_mode="threefry") == []
 
 
 class _Positions(nnx.Module):
@@ -260,6 +406,36 @@ def test_a_stored_table_is_not_lost(kind: type[_Positions]) -> None:
     model = kind()
     assert _announced(lambda x: model(model(x))) == []
     assert model.tables == {}
+
+
+class _LinenStores(nn.Module):
+    """Stores a table that it needs again, or a value that depends on the input."""
+
+    table: bool
+
+    @nn.compact
+    def __call__(self, x: jax.Array) -> jax.Array:
+        def init() -> jax.Array:
+            return jnp.sin(jnp.arange(3.0)) if self.table else x.mean(0)
+
+        return x + self.variable("cache", "stored", init).value
+
+
+class _LinenLayers(nn.Module):
+    table: bool
+
+    @nn.compact
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return _LinenStores(self.table)(_LinenStores(self.table)(x))
+
+
+@pytest.mark.parametrize("kind", [_LinenStores, _LinenLayers])
+def test_new_variables_of_a_bound_linen_model(kind: type[nn.Module]) -> None:
+    def announced(table: bool) -> list[Change]:
+        return _announced(kind(table).bind({}, mutable=["cache"]))
+
+    assert announced(table=True) == []
+    assert announced(table=False) == [Change.NEW_STATE]
 
 
 def test_every_change_is_announced_once() -> None:
