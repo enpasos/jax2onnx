@@ -134,6 +134,9 @@ with jax.enable_x64():
 - **x64 mode permits `float64`; it does not convert anything.** Weights and
   operations with a fixed `float32` dtype stay `float32`. Casting such weights to
   `float64` later does not restore the digits they lost.
+- **A part of a model can use 64 bits.** Calculate it inside the model in
+  `with jax.enable_x64():`, for example `jnp.linalg.inv(x.astype(jnp.float64))`. You can
+  export the model without x64 mode, and its other parts stay `float32`.
 - **Inputs are never narrowed silently.** A `float64` input outside x64 mode
   raises `ValueError`.
 - **Python scalars stay weakly typed.** As in JAX, `x * 2.0` keeps the dtype of a

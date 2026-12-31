@@ -97,6 +97,14 @@ again.
   Before, `onnx.inliner` returned the model unchanged, and ONNX IR stopped with the
   message `Opset mismatch when inlining function`.
 
+### Dtypes
+
+- **A part of a model can calculate in 64 bits,** as in `with jax.enable_x64():` around
+  `jnp.linalg.inv(x.astype(jnp.float64))`. The rest of the model
+  [keeps its dtypes](../user_guide/api.md#dtypes-and-precision). Before, the export of many
+  such parts failed with a message like
+  `The decomposition of lu returns float32[3,3] instead of float64[3,3]`.
+
 ### Announcements for version 1.0
 
 - **More models will pass on their state.** Models that version 0.23.0 could already export

@@ -279,6 +279,7 @@ class ConverterContext(NativeLoweringContext, Protocol):
     """Converter bookkeeping and the historical dynamic plugin surface."""
 
     record_primitive_calls_file: str | None
+    _program_x64: bool
     _current_eqn: JaxprEqn | None
     _primitive_call_records: list[RecordedPrimitiveCallLog]
     _lowering_record_depth: int
