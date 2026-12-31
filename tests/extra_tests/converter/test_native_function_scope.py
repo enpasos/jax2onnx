@@ -64,13 +64,32 @@ def test_function_finalization_owns_its_body_and_preserves_metadata():
     assert node.outputs[0] is function.outputs[0]
     assert node.doc_string == "Node documentation"
     assert node.metadata_props["node"] == "preserved"
-    assert function.opset_imports == {"": 21, "custom.Activation.1": 21}
+    assert function.opset_imports == {"": 21, "custom.Activation.1": 1}
 
     # Changes of the finalized function and of the staging IR stay apart.
     node.attributes["alpha"] = ir.AttrFloat32("alpha", 0.4)
     assert tuple(staging_graph)[0].attributes["alpha"].as_float() == pytest.approx(0.2)
     staging_graph.metadata_props["body"] = "changed after finalization"
     assert function.graph.metadata_props["body"] == "preserved"
+
+
+def test_a_function_imports_the_domains_of_all_its_operators():
+    parent = IRContext(opset=23)
+    scope = FunctionScope(parent, name="Layer", domain="custom.Layer.1")
+    formal = scope.begin([ir.Value(name="x", type=ir.TensorType(ir.DataType.FLOAT))])[0]
+    activated = ir.Value(name="activated", type=formal.type)
+    scope.ctx.builder.op(
+        "QuickGelu", [formal], {"alpha": 1.0}, domain="com.microsoft", output=activated
+    )
+    result = ir.Value(name="result", type=formal.type)
+    scope.ctx.builder.op("Block", [activated], domain="custom.Block.1", output=result)
+
+    assert scope.end([result]).opset_imports == {
+        "": 23,
+        "custom.Layer.1": 1,
+        "com.microsoft": 1,
+        "custom.Block.1": 1,
+    }
 
 
 def test_function_scope_finalizes_once_and_registry_retains_the_native_definition():

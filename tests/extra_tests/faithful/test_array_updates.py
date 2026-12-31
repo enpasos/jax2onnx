@@ -173,6 +173,14 @@ def test_scatter_operations_with_any_layout_match_jax(seed: int) -> None:
 
     assert_matches_jax(scatter, x, indices, updates)
     assert_matches_jax(lambda x, updates: scatter(x, indices, updates), x, updates)
+    # The number of windows can depend on an input.
+    updates_shape[max(set(range(rank)) - set(window_dims))] = "N"
+    specs = [
+        jax.ShapeDtypeStruct(shape, x.dtype),
+        jax.ShapeDtypeStruct((*batch[:-1], "N", len(named)), indices.dtype),
+        jax.ShapeDtypeStruct(updates_shape, updates.dtype),
+    ]
+    assert_matches_jax(scatter, x, indices, updates, specs=specs)
 
 
 @pytest.mark.parametrize("mode", ["clip", "drop"])

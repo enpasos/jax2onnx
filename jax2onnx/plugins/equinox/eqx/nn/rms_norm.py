@@ -377,7 +377,8 @@ class RMSNormPlugin(PrimitiveLeafPlugin):
                     "`RMSNorm(shape)(x)` requires `x.shape == shape`; consider jax.vmap."
                 )
 
-            orig_dtype = getattr(x, "dtype", None) or jnp.result_type(x)
+            # Outside of x64 mode, JAX narrows the result.
+            orig_dtype = jax.dtypes.canonicalize_dtype(x.dtype)
             compute_dtype = jnp.result_type(orig_dtype, jnp.float32)
             x_cast = jnp.asarray(x, dtype=compute_dtype)
 

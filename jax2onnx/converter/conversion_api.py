@@ -74,7 +74,7 @@ from .random_seeds import seed_nested_random_operators
 from .source_names import SourceNames, source_names_scope
 from .unsupported_fusions import avoid_unsupported_fusions
 from .state_inputs import RESERVED_METADATA_PREFIX, StateInputs, attach_default
-from .function_scope import FunctionRegistry
+from .function_scope import CUSTOM_DOMAIN_VERSION, FunctionRegistry
 from . import lowering_dispatch as _lowering_dispatch
 from .typing_support import IRBuilderAPI, LoweringContextProtocol
 
@@ -237,8 +237,9 @@ def _attach_ir_functions(ir_model: ir.Model, ctx: IRContext) -> None:
     model_imports.setdefault("", int(ctx.builder.opset) or 23)
     for fn_ir in ir_funcs:
         dom = (fn_ir.domain or "").strip()
-        if dom and dom not in model_imports:
-            model_imports[dom] = 1
+        if dom:
+            version = fn_ir.opset_imports.get(dom, CUSTOM_DOMAIN_VERSION)
+            model_imports.setdefault(dom, version)
     ir_model.opset_imports.update(model_imports)
 
 

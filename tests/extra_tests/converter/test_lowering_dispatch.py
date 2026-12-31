@@ -343,6 +343,47 @@ def test_lower_jaxpr_with_plugins_records_nested_calls_once(tmp_path) -> None:
     assert len(ctx._primitive_call_records) == 2
 
 
+class _ModeRecordingPlugin:
+    """Note which mode of JAX is active while an equation is lowered."""
+
+    def __init__(self) -> None:
+        self.modes: list[tuple[str, bool]] = []
+
+    def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
+        self.modes.append((eqn.primitive.name, bool(jax.config.jax_enable_x64)))
+        if eqn.primitive.name == "jit":
+            body = eqn.params["jaxpr"].jaxpr
+            child = ctx.create_child_context(scope="control_flow")
+            child.add_input_for_invar(body.invars[0], 0)
+            registry = {inner.primitive.name: self for inner in body.eqns}
+            lower_jaxpr_with_plugins(
+                ctx=child, jaxpr=body, registry=registry, source="inner"
+            )
+        ctx.bind_value_for_var(eqn.outvars[0], ctx.builder.inputs[0])
+
+
+@pytest.mark.parametrize("x64", [False, True])
+def test_a_part_in_64_bits_is_lowered_in_x64_mode(x64: bool) -> None:
+    @jax.jit
+    def program(x: jax.Array) -> jax.Array:
+        with jax.enable_x64(True):
+            part = jnp.sin(x.astype(jnp.float64)).astype(jnp.float32)
+        return jnp.cos(part)
+
+    plugin = _ModeRecordingPlugin()
+    with jax.enable_x64(x64):
+        jaxpr = jax.make_jaxpr(program)(jax.ShapeDtypeStruct((2,), jnp.float32)).jaxpr
+        ctx = IRContext(opset=21)
+        ctx.add_input_for_invar(jaxpr.invars[0], 0)
+        lower_jaxpr_with_plugins(
+            ctx=ctx, jaxpr=jaxpr, registry={"jit": plugin}, source="outer"
+        )
+        assert jax.config.jax_enable_x64 == x64
+
+    in_64_bits = ["jit", "convert_element_type", "sin", "convert_element_type"]
+    assert plugin.modes == [*((name, True) for name in in_64_bits), ("cos", x64)]
+
+
 def test_function_body_recording_shares_the_parent_log(tmp_path) -> None:
     plugin_system.onnx_function(_recorded_function)
     qualified = f"{_recorded_function.__module__}.{_recorded_function.__name__}"

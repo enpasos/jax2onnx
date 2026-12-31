@@ -36,9 +36,9 @@ from jax2onnx._compat.jax import (
     Literal,
     ShapedArray,
     Tracer,
-    bodies,
     explicit_x64_dtypes,
     fresh_var_like,
+    has_long_types,
     is_mapped,
     jaxpr_as_fun,
     live_equations,
@@ -92,31 +92,13 @@ class TraceContext:
             yield
 
 
-_DOUBLE_PRECISION: Final[frozenset[np.dtype[Any]]] = frozenset(
-    map(np.dtype, (np.float64, np.int64, np.uint64, np.complex128))
-)
-
-
-def _has_double_precision(jaxpr: Jaxpr) -> bool:
-    atoms = [*jaxpr.constvars, *jaxpr.invars, *jaxpr.outvars]
-    for equation in jaxpr.eqns:
-        atoms += [*equation.invars, *equation.outvars]
-    return any(
-        getattr(atom.aval, "dtype", None) in _DOUBLE_PRECISION for atom in atoms
-    ) or any(
-        _has_double_precision(body)
-        for equation in jaxpr.eqns
-        for body, _ in bodies(equation)
-    )
-
-
 def _recorded_types_kept(jaxpr: Jaxpr) -> AbstractContextManager[None]:
     """Let JAX not narrow the types in ``jaxpr``, which are final.
 
     Otherwise, the setting stays the one of the program. Its derivative rules run here,
     and with double precision they would create other types.
     """
-    return jax.enable_x64(True) if _has_double_precision(jaxpr) else nullcontext()
+    return jax.enable_x64(True) if has_long_types(jaxpr) else nullcontext()
 
 
 @dataclass(frozen=True)

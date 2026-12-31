@@ -204,6 +204,7 @@ tables again when the minimum or the tested version changes.
 | Neighboring random operators without a seed return almost the same first number | 1.24.1, 1.32.0 | `prng_mode="onnx"` | `plugins/jax/random/_onnx_random.py` draws more numbers and leaves out or mixes the first ones |
 | The optimizer removes `Dropout` nodes, also in training mode. If the array is an input of the model and the flag is calculated, the model does not load. | Fails in 1.25.1 to 1.32.0, works in 1.24.1 | Dropout layers with `prng_mode="onnx"`, or with a flag that is an input of the model | `plugins/_dropout.py` reads the mask of the node, as `Where(mask, output, 0)`. The node then stays. |
 | `Bernoulli` returns 1 with the probability of 0 | 1.24.1, 1.32.0 | `jax.random.bernoulli` with `prng_mode="onnx"` | Compares a uniform number with the probability |
+| Threads that run a `ScatterND` with a reduction lose updates of repeated positions. They share the work from 210,000 new values on ([onnxruntime#18048](https://github.com/microsoft/onnxruntime/issues/18048)). | 1.24.1, 1.28.0, 1.30.0, 1.32.0 | `x.at[i].add(...)`, `multiply`, `min` and `max`, `jax.ops.segment_sum`, gradients of `x[i]` | Uses `ScatterElements`, [unless the update is small or no position repeats](../user_guide/known_limitations.md#repeated-positions) |
 | `ScatterND` with a reduction, and `ScatterElements` with `add` or `mul`, fail in `float16` | 1.24.1, 1.32.0 | `x.at[i].add(...)` in `float16` | Computes in `float32` and rounds once |
 
 **Quantized models**

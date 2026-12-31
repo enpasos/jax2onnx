@@ -16,6 +16,7 @@ JAX transforms a patched function in one of two ways:
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
+import copy
 from typing import Any
 
 import jax
@@ -114,6 +115,40 @@ def derive_missing_rules(primitives: Iterable[Primitive]) -> None:
         batching.fancy_primitive_batchers[primitive] = _batching_rule(
             primitive, batching_rule(primitive)
         )
+        _keep_x64_mode(primitive)
+
+
+def _keep_x64_mode(primitive: Primitive) -> None:
+    """Apply the rules of ``primitive`` in the x64 mode in which a program calls it.
+
+    ``jax.vmap(jax.jit(f))`` records the operations of ``f`` a second time, outside of
+    a block ``with jax.enable_x64()`` in ``f``. JAX would narrow their types there. So
+    a program records one of two copies of the primitive, which knows the mode.
+    """
+    copies = {}
+    for x64 in (False, True):
+        copies[x64] = duplicate = copy.copy(primitive)
+        for table in (
+            ad.primitive_jvps,
+            ad.primitive_transposes,
+            batching.fancy_primitive_batchers,
+        ):
+            table[duplicate] = _in_mode(x64, table[primitive])
+        for rule in ("abstract_eval", "impl"):
+            setattr(duplicate, rule, _in_mode(x64, getattr(primitive, rule)))
+
+    def bind(*operands: Any, **params: Any) -> Any:
+        return copies[jax.config.jax_enable_x64].bind(*operands, **params)
+
+    setattr(primitive, "bind", bind)
+
+
+def _in_mode(x64: bool, rule: Callable[..., Any]) -> Callable[..., Any]:
+    def wrapper(*operands: Any, **params: Any) -> Any:
+        with jax.enable_x64(x64):
+            return rule(*operands, **params)
+
+    return wrapper
 
 
 def _decline_direct_calls(primitive: Primitive) -> None:

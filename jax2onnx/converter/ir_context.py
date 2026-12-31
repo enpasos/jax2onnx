@@ -271,6 +271,8 @@ class IRContext:
         # Integers that are calculated from the sizes of symbolic axes.
         self._sizes: dict[ir.Value, tuple[Any, ...]] = {}
         self._steps: dict[ir.Value, tuple[Steps, ...]] = {}
+        # A part of the program can calculate in 64 bits without this mode.
+        self._program_x64: bool = bool(jax.config.jax_enable_x64)
         self._current_eqn: JaxprEqn | None = None
         self._primitive_call_records: list[RecordedPrimitiveCallLog] = []
         self._lowering_record_depth: int = 0
@@ -401,6 +403,7 @@ class IRContext:
             stacktrace_metadata=self.builder.stacktrace_metadata_enabled,
         )
         child.record_primitive_calls_file = self.record_primitive_calls_file
+        child._program_x64 = self._program_x64
         child._lowering_record_owner = self._lowering_record_owner
         child._primitive_call_records = (
             self._lowering_record_owner._primitive_call_records

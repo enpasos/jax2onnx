@@ -25,9 +25,13 @@ from jax2onnx.plugins.plugin_system import (
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.lax.scatter_mul.html",
     onnx=[
         {
+            "component": "ScatterElements(reduction='mul')",
+            "doc": "https://onnx.ai/onnx/operators/onnx__ScatterElements.html",
+        },
+        {
             "component": "ScatterND(reduction='mul')",
             "doc": "https://onnx.ai/onnx/operators/onnx__ScatterND.html",
-        }
+        },
     ],
     since="0.6.4",
     context="primitives.lax",
