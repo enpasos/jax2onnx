@@ -6,11 +6,15 @@ ONNX has two operators for them. ``ScatterND`` writes at positions of the first
 axes, and ``ScatterElements`` along one axis. A scatter operation of JAX with
 another layout, or with windows that may lie outside of the array, is traced as
 calculations around one of these forms.
+
+``ScatterND`` is faster, but threads of ONNX Runtime lose updates of a position that
+several windows update. ``ScatterElements`` has no such error.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from functools import partial
 import math
 from typing import Any, Final
 
@@ -27,9 +31,11 @@ from jax2onnx.plugins.jax.core._decomposition import lower_decomposition
 from jax2onnx.plugins.jax.lax._index_utils import _cast_to_i64, _const_i64
 from jax2onnx.plugins.jax.lax._known_positions import (
     KnownWindows,
+    has_one_window_per_entry,
     known_windows,
     one_known_window,
     update_window,
+    updates_every_position_once,
     window_sizes,
 )
 from jax2onnx.plugins.jax.lax._positions import (
@@ -39,6 +45,7 @@ from jax2onnx.plugins.jax.lax._positions import (
     with_valid_positions,
 )
 from jax2onnx.plugins.jax.lax._reducers import identity
+from jax2onnx.plugins.jax.lax._slice_bounds import is_at_most
 from jax2onnx.plugins.jax.lax.gather_utils import (
     offsets_in_window,
     positions_on_axis,
@@ -48,6 +55,9 @@ from jax2onnx.plugins.jax.lax.gather_utils import (
 
 # Constant positions up to this number need no operator that repeats them.
 _MAX_REPEATED: Final[int] = 1_024
+
+# ONNX Runtime divides a ``ScatterND`` among threads from 210,000 new values on.
+_MAX_VALUES_FOR_ONE_THREAD: Final[int] = 200_000
 
 _SCATTER: Final[dict[str, Callable[..., jax.Array]]] = {
     "none": lax.scatter,
@@ -71,7 +81,7 @@ def _written_axis(eqn: JaxprEqn) -> int | None:
         tuple(numbers.inserted_window_dims) == (axis,)
         and tuple(numbers.update_window_dims) == others
     )
-    return axis if is_along_axis and axis > 0 else None
+    return axis if is_along_axis else None
 
 
 def _writes_leading_positions(eqn: JaxprEqn) -> bool:
@@ -89,6 +99,40 @@ def _writes_leading_positions(eqn: JaxprEqn) -> bool:
     )
 
 
+def _may_lose_updates(updates: Any, *, reduction: str, unique_indices: bool) -> bool:
+    """Whether threads of ``ScatterND`` could update the same position at once.
+
+    JAX does not define which value remains if a position is set several times.
+    """
+    if reduction == "none" or unique_indices:
+        return False
+    return not is_at_most(math.prod(updates.shape), _MAX_VALUES_FOR_ONE_THREAD)
+
+
+def _write_along_joined_axes(
+    data: jax.Array, positions: jax.Array, updates: jax.Array, *, reduction: str
+) -> jax.Array:
+    """Update ``data`` at positions of its first axes, which become a single axis."""
+    *batch, count = positions.shape
+    rows, sizes, kept = math.prod(batch), data.shape[:count], data.shape[count:]
+    positions = lax.reshape(positions, (rows, count))
+    if count > 1:
+        steps = [math.prod(sizes[axis + 1 :]) for axis in range(count)]
+        with jax.enable_x64(True):  # There may be more places than INT32 can count.
+            positions = lax.convert_element_type(positions, np.int64)
+            column = sizes_as_array(steps, np.int64).reshape(count, 1)
+            positions = lax.dot(positions, column)
+    result = _write(
+        lax.reshape(data, (math.prod(sizes), *kept)),
+        positions,
+        lax.reshape(updates, (rows, *kept)),
+        axis=0,
+        reduction=reduction,
+        unique_indices=False,
+    )
+    return lax.reshape(result, data.shape)
+
+
 def _write(
     data: jax.Array,
     positions: jax.Array,
@@ -96,8 +140,13 @@ def _write(
     *,
     axis: int | None,
     reduction: str,
+    unique_indices: bool,
 ) -> jax.Array:
     """Update ``data`` at positions of ``axis``, or else of its first axes."""
+    if axis is None and _may_lose_updates(
+        updates, reduction=reduction, unique_indices=unique_indices
+    ):
+        return _write_along_joined_axes(data, positions, updates, reduction=reduction)
     count = positions.shape[-1]
     axes = tuple(range(count)) if axis is None else (axis,)
     first = positions.ndim - 1
@@ -111,6 +160,7 @@ def _write(
         positions,
         updates,
         lax.ScatterDimensionNumbers(tuple(window), axes, axes),
+        unique_indices=unique_indices,
         mode=lax.GatherScatterMode.PROMISE_IN_BOUNDS,
     )
 
@@ -167,6 +217,7 @@ def _update_windows(
     numbers: lax.ScatterDimensionNumbers,
     mode: lax.GatherScatterMode,
     reduction: str,
+    unique_indices: bool,
 ) -> jax.Array:
     """Any scatter operation, with one of the two layouts that ONNX has."""
     removed = {*numbers.inserted_window_dims, *numbers.operand_batching_dims}
@@ -184,17 +235,26 @@ def _update_windows(
     limits = sizes_as_array(
         [operand.shape[axis] - sizes[axis] for axis in written], starts.dtype
     )
+    axis = written[0] if len(written) == 1 and written[0] > 0 else None
 
     inside = None
     has_spare_places = False
     if mode == lax.GatherScatterMode.CLIP:
         starts = jnp.clip(starts, 0, limits)
     elif mode == lax.GatherScatterMode.FILL_OR_DROP:
-        if reduction == "none" and math.prod(batch) != 1:
+        one_each = has_one_window_per_entry(numbers, batch)
+        if reduction == "none":
+            has_spare_places = math.prod(batch) != 1
+        elif axis is None and unique_indices and not one_each:
+            has_spare_places = _may_lose_updates(
+                updates, reduction=reduction, unique_indices=False
+            )
+        if has_spare_places:
             # Windows outside write to one more place on each axis, removed later.
-            has_spare_places = True
             starts = jnp.where((starts < 0) | (starts > limits), totals, starts)
         else:
+            # The nearest place of a window outside may belong to another window.
+            unique_indices = one_each
             nearest = jnp.clip(starts, 0, limits)
             inside = nearest == starts
             if len(written) > 1:
@@ -220,7 +280,6 @@ def _update_windows(
         axis for axis in range(updates.ndim) if axis not in numbers.update_window_dims
     ]
     repeated = [*outer, *(in_updates[axis] for axis in inner)]
-    axis = written[0] if len(written) == 1 and written[0] > 0 else None
     if axis is None:
         order = [*written, *kept]
         data = lax.transpose(operand, order)
@@ -258,13 +317,16 @@ def _update_windows(
             else identity(reduction, operand.dtype)
         )
         updates = jnp.where(lax.reshape(inside, spread), updates, neutral)
+    write = partial(
+        _write, axis=axis, reduction=reduction, unique_indices=unique_indices
+    )
     if has_spare_places:
         added = [(0, 1 if index in written else 0, 0) for index in order]
         padded = lax.pad(data, jnp.zeros((), data.dtype), added)
-        result = _write(padded, positions, updates, axis=axis, reduction=reduction)
+        result = write(padded, positions, updates)
         result = lax.slice(result, [0] * data.ndim, data.shape)
     else:
-        result = _write(data, positions, updates, axis=axis, reduction=reduction)
+        result = write(data, positions, updates)
     return lax.transpose(result, np.argsort(order))
 
 
@@ -276,6 +338,7 @@ def _update_known_windows(
     windows: KnownWindows,
     numbers: lax.ScatterDimensionNumbers,
     reduction: str,
+    unique_indices: bool,
 ) -> jax.Array:
     """Update several windows, without those that lie outside of the array."""
     window_dims = tuple(numbers.update_window_dims)
@@ -299,6 +362,7 @@ def _update_known_windows(
         ),
         mode=lax.GatherScatterMode.PROMISE_IN_BOUNDS,
         reduction=reduction,
+        unique_indices=unique_indices,
     )
 
 
@@ -308,7 +372,7 @@ def _positions_along_axis(
     """The positions as ``ScatterElements`` expects them: one for every update."""
     _, indices, updates = eqn.invars
     shape = updates.aval.shape
-    aligned = [shape[axis] if index == axis else 1 for index in range(len(shape))]
+    aligned = tuple(size if index == axis else 1 for index, size in enumerate(shape))
     is_static = all(isinstance(size, int) for size in shape)
     known = ctx.try_evaluate_const(indices)
     if known is not None:
@@ -317,19 +381,20 @@ def _positions_along_axis(
             return _const_i64(ctx, np.broadcast_to(column, shape), "scatter_positions")
         positions = _const_i64(ctx, column, "scatter_column")
     else:
-        positions = ir.Value(
-            name=ctx.fresh_name("scatter_column"), type=ir.TensorType(ir.DataType.INT64)
-        )
+        positions = _cast_to_i64(ctx, ctx.require_value_for_var(indices), "positions")
+        if indices.aval.shape != aligned:
+            target = [-1 if index == axis else 1 for index in range(len(shape))]
+            positions = ctx.builder.op(
+                "Reshape",
+                [positions, _const_i64(ctx, target, "scatter_column_shape")],
+                output=ir.Value(
+                    name=ctx.fresh_name("scatter_column"),
+                    type=ir.TensorType(ir.DataType.INT64),
+                ),
+            )
         _stamp_type_and_shape(positions, aligned)
-        target = np.asarray([-1 if index == axis else 1 for index in range(len(shape))])
-        ctx.builder.op(
-            "Reshape",
-            [
-                _cast_to_i64(ctx, ctx.require_value_for_var(indices), "positions"),
-                _const_i64(ctx, target, "scatter_column_shape"),
-            ],
-            output=positions,
-        )
+    if aligned == shape:
+        return positions
     if is_static:
         target_shape = _const_i64(ctx, np.asarray(shape), "scatter_updates_shape")
     else:
@@ -394,9 +459,14 @@ def lower_scatter(
         # ensures it. XLA ignores updates outside of the array.
         if not (have_valid_positions() or _updates_lie_inside(ctx, eqn)):
             mode = lax.GatherScatterMode.FILL_OR_DROP
+    unique_indices = reduction != "none" and updates_every_position_once(ctx, eqn)
     if mode == lax.GatherScatterMode.PROMISE_IN_BOUNDS and reduction != "sub":
         axis = _written_axis(eqn)
-        if axis is not None or _writes_leading_positions(eqn):
+        is_scatter_nd = _writes_leading_positions(eqn) and not _may_lose_updates(
+            eqn.invars[2].aval, reduction=reduction, unique_indices=unique_indices
+        )
+        if is_scatter_nd or axis is not None:
+            axis = None if is_scatter_nd else axis
             _emit(ctx, eqn, axis=axis, reduction=reduction)
             return
 
@@ -442,9 +512,16 @@ def lower_scatter(
                 windows=windows,
                 numbers=numbers,
                 reduction=operator,
+                unique_indices=unique_indices,
             )
         return _update_windows(
-            operand, indices, updates, numbers=numbers, mode=mode, reduction=operator
+            operand,
+            indices,
+            updates,
+            numbers=numbers,
+            mode=mode,
+            reduction=operator,
+            unique_indices=unique_indices,
         )
 
     with with_valid_positions():

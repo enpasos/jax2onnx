@@ -22,9 +22,13 @@ from jax2onnx.plugins.plugin_system import (
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.lax.scatter_max.html",
     onnx=[
         {
+            "component": "ScatterElements(reduction='max')",
+            "doc": "https://onnx.ai/onnx/operators/onnx__ScatterElements.html",
+        },
+        {
             "component": "ScatterND(reduction='max')",
             "doc": "https://onnx.ai/onnx/operators/onnx__ScatterND.html",
-        }
+        },
     ],
     since="0.7.5",
     context="primitives.lax",

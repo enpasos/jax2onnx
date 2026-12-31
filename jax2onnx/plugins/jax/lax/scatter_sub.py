@@ -23,6 +23,10 @@ from jax2onnx.plugins.plugin_system import (
     onnx=[
         {"component": "Neg", "doc": "https://onnx.ai/onnx/operators/onnx__Neg.html"},
         {
+            "component": "ScatterElements(reduction='add')",
+            "doc": "https://onnx.ai/onnx/operators/onnx__ScatterElements.html",
+        },
+        {
             "component": "ScatterND(reduction='add')",
             "doc": "https://onnx.ai/onnx/operators/onnx__ScatterND.html",
         },
@@ -75,7 +79,7 @@ from jax2onnx.plugins.plugin_system import (
     ],
 )
 class ScatterSubPlugin(PrimitiveLeafPlugin):
-    """Lower ``lax.scatter_sub`` via ``Neg`` + ``ScatterND(reduction='add')``."""
+    """Lower ``lax.scatter_sub`` as the addition of negated updates."""
 
     def lower(self, ctx: LoweringContextProtocol, eqn: Any) -> None:
         lower_scatter(ctx, eqn, reduction="sub")
