@@ -321,7 +321,8 @@ Two tools of the `onnx` package damage some valid models. This was checked with 
 
 - `onnx.version_converter` drops the [ONNX functions](onnx_functions.md) of a model.
   Export with the opset that you need, or call
-  `onnx.inliner.inline_local_functions` first.
+  `onnx.inliner.inline_local_functions` first. That call has no effect on models from
+  jax2onnx 0.10.0 to 0.23.0, so export them again.
 - `onnx.compose.add_prefix` does not rename weights that a branch or loop reads from
   the surrounding graph. To connect two models, export one function that calls both.
 

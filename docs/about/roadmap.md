@@ -90,6 +90,11 @@ again.
   `class Drop(nnx.Dropout)`, is exported like this layer. In version 0.23.0, the model lost
   the input `deterministic`, and an active dropout or a `BatchNorm` in training mode
   stopped the export.
+- **Tools can inline the functions of a model.** `onnx.inliner` and the `InlinePass` of
+  ONNX IR replace each call by the body of the function, for example to
+  [change the opset](../user_guide/known_limitations.md#limits-of-the-onnx-tools).
+  Before, `onnx.inliner` returned the model unchanged, and ONNX IR stopped with the
+  message `Opset mismatch when inlining function`.
 
 ### Announcements for version 1.0
 
