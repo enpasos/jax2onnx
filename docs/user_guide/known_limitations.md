@@ -15,6 +15,7 @@ implement every operator for every dtype.
 | Random numbers | [Export with `opset=21`, or use `prng_mode="threefry"`](#random-numbers) |
 | Complex numbers | [Avoid the listed operations](#complex-numbers) |
 | Token or array positions that can be invalid | [Check or limit them](#positions-outside-of-an-array) |
+| Large updates such as `x.at[i].add(y)` | [Say if no position repeats](#repeated-positions) |
 | `bfloat16` | [Use `float32` on the CPU](#bfloat16) |
 | `float16` weights with `state=`, or `float16` state that changes | [Use ONNX Runtime 1.30 or newer](#float16-state-inputs) |
 | Quantized layers | [Check the target CPU and the opset](quantization_qdq.md#limits) |
@@ -264,6 +265,18 @@ two cases. ONNX Runtime then stops with `indices element out of data bounds`:
 
 A check in the model would cost time in every run. If invalid positions can occur,
 check them before you call the model, or limit them in the function with `jnp.clip`.
+
+### Repeated positions
+
+`x.at[i].add(y)`, `multiply`, `min` and `max`, `jax.ops.segment_sum` and the gradient of
+`x[i]` can update a position several times. ONNX Runtime loses some of these updates if
+it runs the operator `ScatterND` with several threads. The export therefore uses
+`ScatterElements` if there are more than 200,000 new values, or if their number is
+variable.
+
+This operator is slower: in a test with 100,000 rows of 64 columns, the update took 80 ms
+instead of 10 ms. If no position repeats, pass `unique_indices=True`. The model then keeps
+`ScatterND`.
 
 <a id="bf16-runtime-io"></a>
 <a id="bf16-operators-by-opset"></a>

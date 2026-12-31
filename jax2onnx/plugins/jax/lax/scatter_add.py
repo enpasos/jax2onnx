@@ -25,9 +25,13 @@ from jax2onnx.plugins.plugin_system import (
     jax_doc="https://docs.jax.dev/en/latest/_autosummary/jax.lax.scatter_add.html",
     onnx=[
         {
+            "component": "ScatterElements(reduction='add')",
+            "doc": "https://onnx.ai/onnx/operators/onnx__ScatterElements.html",
+        },
+        {
             "component": "ScatterND(reduction='add')",
             "doc": "https://onnx.ai/onnx/operators/onnx__ScatterND.html",
-        }
+        },
     ],
     since="0.5.3",
     context="primitives.lax",
@@ -329,10 +333,14 @@ from jax2onnx.plugins.plugin_system import (
             ),
             "input_shapes": [("B", 6, 4), ("B", 3), ("B", 3, 4)],
             "input_dtypes": [jnp.float32, jnp.int32, jnp.float32],
+            # Rows can repeat, and a batch of unknown size can have many of them.
             "post_check_onnx_graph": EG(
-                ["ScatterND:Bx6x4"],
-                symbols={"B": None},
-                no_unused_inputs=True,
+                [
+                    "ScatterND:3x6x4",
+                    "Reshape:Cx4 -> ScatterElements:Cx4 -> Reshape:Bx6x4",
+                ],
+                symbols={"B": None, "C": None},
+                mode="any",
             ),
         },
         {

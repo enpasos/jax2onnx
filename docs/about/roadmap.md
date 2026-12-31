@@ -59,6 +59,7 @@ again.
 
 | The program contains | Wrong since |
 | --- | --- |
+| An update of more than 200,000 values at positions that can repeat, for example `x.at[i].add(y)`, `jax.ops.segment_sum` or the gradient of `x[i]`. ONNX Runtime [loses some of the values](../user_guide/known_limitations.md#repeated-positions) if it uses several threads, as it does by default. | 0.6.0 |
 | A class with two base classes: the first has `@onnx_function` and inherits its `__call__`, the second overrides this method | 0.9.0 |
 
 ### Models with state

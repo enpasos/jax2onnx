@@ -158,9 +158,22 @@ def known_windows(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> KnownWindows |
     return KnownWindows(starts, inside, sizes, written)
 
 
+def has_one_window_per_entry(
+    numbers: lax.ScatterDimensionNumbers, batch: Sequence[Any]
+) -> bool:
+    """Whether a scatter operation updates one window in each entry of a batch.
+
+    ``batch`` is the shape of the indices without their last axis.
+    """
+    entries = numbers.scatter_indices_batching_dims
+    windows = math.prod(n for axis, n in enumerate(batch) if axis not in entries)
+    return bool(windows == 1)
+
+
 def updates_every_position_once(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> bool:
     """Whether no two windows of a scatter operation overlap."""
-    if eqn.params["unique_indices"] or eqn.invars[1].aval.shape[:-1] in {(), (1,)}:
+    numbers, batch = eqn.params["dimension_numbers"], eqn.invars[1].aval.shape[:-1]
+    if eqn.params["unique_indices"] or has_one_window_per_entry(numbers, batch):
         return True
     windows = known_windows(ctx, eqn)
     return windows is not None and windows.are_distinct
