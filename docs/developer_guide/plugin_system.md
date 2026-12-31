@@ -230,6 +230,10 @@ list.
 - **Weakly typed results need no code.** If the original function returns one, as
   `jnp.full((4,), 2.0)` does, the converter makes the result of the patch weakly typed,
   too.
+- **64-bit types need no code.** A model can calculate a part in `jax.enable_x64()`. The
+  rules of a primitive run in the mode of the call. The lowering runs in x64 mode if an
+  operand or a result has 64 bits. After the part, a call in which all operands have 64
+  bits uses the original function.
 - **`def_impl` must accept exactly what the patch binds**, and compute the same as the
   original function. JAX calls it when the inputs of a recorded primitive are known.
 - **Do not call the patched function** in `def_impl` or `def_abstract_eval`. It

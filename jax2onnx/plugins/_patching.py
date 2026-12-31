@@ -202,6 +202,26 @@ def _is_complex(value: Any) -> bool:
     return isinstance(dtype, np.dtype) and dtype.kind == "c"
 
 
+def _can_keep_64_bits(arguments: Any) -> bool:
+    """Whether the operation of JAX decides if 64 bits outlive the end of x64 mode.
+
+    Outside of this mode, ``jnp.einsum`` keeps them and ``jnp.max`` does not. All
+    operations narrow a value next to a floating-point or integer array of 32 bits.
+    """
+    if jax.config.jax_enable_x64:
+        return False
+    dtypes = [
+        leaf.dtype for leaf in jax.tree.leaves(arguments) if isinstance(leaf, jax.Array)
+    ]
+    for kind in (np.integer, np.inexact):
+        same_kind = [dtype for dtype in dtypes if jax.dtypes.issubdtype(dtype, kind)]
+        if same_kind and all(
+            dtype != jax.dtypes.canonicalize_dtype(dtype) for dtype in same_kind
+        ):
+            return True
+    return False
+
+
 def _needs_a_dtype_check(arguments: Any) -> bool:
     """Whether numbers or weakly typed arrays can decide the dtype of a result."""
     leaves = jax.tree.leaves(arguments)
@@ -273,8 +293,10 @@ def _wrap_patch(
             translator = _CallTranslator(original, patched)
         translated = translator.translate(args, kwargs)
         # The operations of the original function have forms for complex numbers.
-        if translated is not None and not any(
-            _is_complex(leaf) for leaf in jax.tree.leaves(translated)
+        if (
+            translated is not None
+            and not any(_is_complex(leaf) for leaf in jax.tree.leaves(translated))
+            and not _can_keep_64_bits(translated)
         ):
             token = inside_a_patch.set(True)
             try:

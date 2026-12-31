@@ -303,6 +303,8 @@ class LayerNormPlugin(PrimitiveLeafPlugin):
                 bias = jnp.asarray(self.bias, dtype=dtype)
             else:
                 bias = jnp.zeros(self.shape, dtype=dtype)
+            # Outside of x64 mode, JAX narrows the result.
+            x = x.astype(jax.dtypes.canonicalize_dtype(x.dtype))
             out = LayerNormPlugin._PRIM.bind(x, scale, bias, epsilon=float(self.eps))
             return out if state is None else (out, state)
 

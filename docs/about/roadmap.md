@@ -61,6 +61,7 @@ again.
 | --- | --- |
 | An update of more than 200,000 values at positions that can repeat, for example `x.at[i].add(y)`, `jax.ops.segment_sum` or the gradient of `x[i]`. ONNX Runtime [loses some of the values](../user_guide/known_limitations.md#repeated-positions) if it uses several threads, as it does by default. | 0.6.0 |
 | A class with two base classes: the first has `@onnx_function` and inherits its `__call__`, the second overrides this method | 0.9.0 |
+| A [part in 64 bits](../user_guide/api.md#dtypes-and-precision) in a program without x64 mode, if later parts use its 64-bit results, or if `jax.vmap` maps a `jax.jit`, `lax.scan` or `lax.cond` that contains it. The model can round to 32 bits there, and large `int64` values are wrong. | 0.18.0 |
 
 ### Models with state
 
