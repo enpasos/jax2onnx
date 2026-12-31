@@ -3,11 +3,15 @@
 from __future__ import annotations
 from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Final, Literal
 import onnx_ir as ir
 
 from .interface_names import name_results
 from .typing_support import ConverterContext
+
+# The version of all domains except the standard one. The model copies it from its
+# functions, because tools inline a function only if the model imports the same versions.
+CUSTOM_DOMAIN_VERSION: Final[int] = 1
 
 
 @dataclass(frozen=True)
@@ -97,14 +101,14 @@ class FunctionScope:
         body_graph.name = self.name
         if names is not None:
             name_results(body_graph, names)
-        body_opset = int(self.ctx.builder.opset)
+        imports = body_graph.opset_imports
         fn_domain = (self.domain or "").strip()
         if fn_domain:
-            body_graph.opset_imports.setdefault(fn_domain, body_opset)
+            imports.setdefault(fn_domain, CUSTOM_DOMAIN_VERSION)
         for node in body_graph.all_nodes():
             if node.domain:
-                body_graph.opset_imports.setdefault(node.domain, body_opset)
-        body_graph.opset_imports.setdefault("", body_opset)
+                imports.setdefault(node.domain, CUSTOM_DOMAIN_VERSION)
+        imports.setdefault("", int(self.ctx.builder.opset))
 
         function = ir.Function(
             domain=self.domain,
