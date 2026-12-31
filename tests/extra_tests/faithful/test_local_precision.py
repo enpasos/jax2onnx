@@ -118,6 +118,7 @@ _USES: dict[str, Callable[[jax.Array], Any]] = {
     "softmax": lambda y: jax.nn.softmax(y),
     "with float32": lambda y: jnp.where(y > 1, y, _MATRIX),
     "table": lambda y: jnp.interp(_MATRIX, y[0, ::-1], y[1]),
+    "size of the result": lambda y: jnp.arange(10 * y[0, 0]),
     "nnx.Linear": nnx.Linear(3, 2, rngs=nnx.Rngs(0)),
     "eqx.LayerNorm": jax.vmap(eqx.nn.LayerNorm(3)),
     "eqx.RMSNorm": jax.vmap(eqx.nn.RMSNorm(3)),

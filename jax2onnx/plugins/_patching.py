@@ -292,11 +292,17 @@ def _wrap_patch(
         if translator is None:
             translator = _CallTranslator(original, patched)
         translated = translator.translate(args, kwargs)
+        if _can_keep_64_bits(translated):
+            try:
+                return original(*args, **kwargs)
+            except UnfaithfulExportError:
+                raise
+            except _DECLINES as refusal:
+                # The size of ``jnp.arange(n)``, for example, can be unknown to JAX.
+                logger.debug("Tracing the patch of %r: %s", original, refusal)
         # The operations of the original function have forms for complex numbers.
-        if (
-            translated is not None
-            and not any(_is_complex(leaf) for leaf in jax.tree.leaves(translated))
-            and not _can_keep_64_bits(translated)
+        if translated is not None and not any(
+            _is_complex(leaf) for leaf in jax.tree.leaves(translated)
         ):
             token = inside_a_patch.set(True)
             try:
