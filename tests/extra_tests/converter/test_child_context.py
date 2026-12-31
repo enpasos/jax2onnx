@@ -25,6 +25,18 @@ class _SourceVar:
 
 
 @pytest.mark.parametrize("scope", ["function", "control_flow"])
+@pytest.mark.parametrize("x64", [False, True])
+def test_child_context_knows_the_mode_of_the_program(
+    scope: Literal["function", "control_flow"], x64: bool
+) -> None:
+    with jax.enable_x64(x64):
+        parent = IRContext(opset=21)
+    with jax.enable_x64(True):  # as around a part of the program
+        child = parent.create_child_context(scope=scope)
+    assert child._program_x64 == x64
+
+
+@pytest.mark.parametrize("scope", ["function", "control_flow"])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_child_context_shares_conversion_state_and_owns_its_graph(
     scope: Literal["function", "control_flow"],

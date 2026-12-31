@@ -242,7 +242,11 @@ class JnpInterpPlugin(PrimitiveLeafPlugin):
                     or jnp.iscomplexobj(fp)
                 ):
                     return orig(x, xp, fp, left=left, right=right, period=period)
-                x, xp, fp = jnp.asarray(x), jnp.asarray(xp), jnp.asarray(fp)
+                # Outside of x64 mode, JAX narrows the tables.
+                x, xp, fp = (
+                    array.astype(jax.dtypes.canonicalize_dtype(array.dtype))
+                    for array in map(jnp.asarray, (x, xp, fp))
+                )
                 result = cls._PRIM.bind(x, xp, fp)
                 if left is not None:
                     result = jnp.where(x < xp[0], left, result)

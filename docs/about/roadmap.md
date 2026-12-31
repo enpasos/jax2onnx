@@ -61,6 +61,7 @@ again.
 | --- | --- |
 | An update of more than 200,000 values at positions that can repeat, for example `x.at[i].add(y)`, `jax.ops.segment_sum` or the gradient of `x[i]`. ONNX Runtime [loses some of the values](../user_guide/known_limitations.md#repeated-positions) if it uses several threads, as it does by default. | 0.6.0 |
 | A class with two base classes: the first has `@onnx_function` and inherits its `__call__`, the second overrides this method | 0.9.0 |
+| A [part in 64 bits](../user_guide/api.md#dtypes-and-precision) in a program without x64 mode, if later parts use its 64-bit results, or if `jax.vmap` maps a `jax.jit`, `lax.scan` or `lax.cond` that contains it. The model can round to 32 bits there, and large `int64` values are wrong. | 0.18.0 |
 
 ### Models with state
 
@@ -96,6 +97,14 @@ again.
   [change the opset](../user_guide/known_limitations.md#limits-of-the-onnx-tools).
   Before, `onnx.inliner` returned the model unchanged, and ONNX IR stopped with the
   message `Opset mismatch when inlining function`.
+
+### Dtypes
+
+- **A part of a model can calculate in 64 bits,** as in `with jax.enable_x64():` around
+  `jnp.linalg.inv(x.astype(jnp.float64))`. The rest of the model
+  [keeps its dtypes](../user_guide/api.md#dtypes-and-precision). Before, the export of many
+  such parts failed with a message like
+  `The decomposition of lu returns float32[3,3] instead of float64[3,3]`.
 
 ### Announcements for version 1.0
 

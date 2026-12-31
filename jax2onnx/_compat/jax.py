@@ -6,10 +6,10 @@ from __future__ import annotations
 
 import inspect
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import partial
-from typing import TYPE_CHECKING, Any, Callable, ContextManager, cast
+from typing import TYPE_CHECKING, Any, Callable, ContextManager, Final, cast
 
 import jax
 from jax import core as jax_core
@@ -533,6 +533,29 @@ def bodies(eqn: JaxprEqn) -> Iterator[tuple[Jaxpr, Sequence[Any]]]:
                 yield body, getattr(entry, "consts", ())
 
 
+_LONG_TYPES: Final[frozenset[np.dtype[Any]]] = frozenset(
+    map(np.dtype, (np.float64, np.int64, np.uint64, np.complex128))
+)
+
+
+def _are_long(atoms: Iterable[Any]) -> bool:
+    return any(getattr(atom.aval, "dtype", None) in _LONG_TYPES for atom in atoms)
+
+
+def equation_has_long_types(eqn: JaxprEqn) -> bool:
+    """Whether ``eqn``, or a JAXPR inside of it, has a type of JAX's x64 mode."""
+    return _are_long((*eqn.invars, *eqn.outvars)) or any(
+        has_long_types(body) for body, _ in bodies(eqn)
+    )
+
+
+def has_long_types(jaxpr: Jaxpr) -> bool:
+    """Whether a value in ``jaxpr`` has a type of JAX's x64 mode."""
+    return _are_long((*jaxpr.constvars, *jaxpr.invars, *jaxpr.outvars)) or any(
+        map(equation_has_long_types, jaxpr.eqns)
+    )
+
+
 def prng_impl(dtype: Any) -> Any:
     """Generator implementation behind a typed PRNG key dtype, or ``None``.
 
@@ -630,10 +653,12 @@ __all__ = [
     "definitely_equal_shape",
     "dim_constant",
     "ensure_batching_not_mapped_attr",
+    "equation_has_long_types",
     "explicit_x64_dtypes",
     "forwarded_atom",
     "forwarded_atoms",
     "fresh_var_like",
+    "has_long_types",
     "is_mapped",
     "jax_core",
     "jax_core_ext",

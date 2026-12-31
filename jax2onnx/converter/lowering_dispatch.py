@@ -10,12 +10,15 @@ import inspect
 import os
 from typing import Final, Iterator, TypeVar
 
+import jax
+
 from jax2onnx._compat.jax import (
     Jaxpr,
     JaxprEqn,
     Literal,
     ShapedArray,
     Var,
+    equation_has_long_types,
 )
 
 from jax2onnx.utils.debug import RecordedPrimitiveCallLog, save_primitive_calls_log
@@ -424,16 +427,18 @@ def lower_jaxpr_with_plugins(
         for eqn_index, eqn in enumerate(_needed_equations(jaxpr)):
             primitive_name = eqn.primitive.name
             try:
-                plugin = _lowering_of(
-                    eqn, lowerings, source=source, detail=missing_plugin_detail
-                )
-                _lower_registered_equation(
-                    plugin,
-                    ctx=ctx,
-                    eqn=eqn,
-                    primitive_name=primitive_name,
-                    eqn_index=eqn_index,
-                )
+                # Without x64 mode, JAX narrows long types when a plugin traces them.
+                with jax.enable_x64(ctx._program_x64 or equation_has_long_types(eqn)):
+                    plugin = _lowering_of(
+                        eqn, lowerings, source=source, detail=missing_plugin_detail
+                    )
+                    _lower_registered_equation(
+                        plugin,
+                        ctx=ctx,
+                        eqn=eqn,
+                        primitive_name=primitive_name,
+                        eqn_index=eqn_index,
+                    )
             except Exception as error:
                 _note_source(error, eqn)
                 raise
