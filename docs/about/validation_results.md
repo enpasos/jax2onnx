@@ -23,7 +23,7 @@ To repeat the comparison with your versions, see
 | --- | --- |
 | Python | 3.13.18 |
 | Platform | Linux x86_64 |
-| jax2onnx | 0.23.0 |
+| jax2onnx | 0.24.0 |
 | jax | 0.12.1 |
 | flax | 0.12.12 |
 | equinox | 0.13.8 |
@@ -33,8 +33,8 @@ To repeat the comparison with your versions, see
 | onnxruntime | 1.32.0 |
 | onnxruntime-web | 1.31.1 |
 | Node.js | 22.24.0 |
-| chromium | 159.0.8154.6 |
-| firefox | 159.0 |
+| chromium | 161.0.8219.4 |
+| firefox | 162.0.1 |
 | webkit | 27.2 |
 
 ### Models
@@ -84,21 +84,21 @@ Largest absolute difference from JAX. Opsets: 18, 23. Permitted: 1e-05 + 0.0001 
 | Model | CPU | Node.js | Chromium | Firefox | WebKit |
 | --- | --- | --- | --- | --- | --- |
 | `jax_mlp` | 3e-08 | 6e-08 | 6e-08 | 6e-08 | 6e-08 |
-| `jax_decoder_step` | 4e-06 | 3e-06 | 3e-06 | 3e-06 | 3e-06 |
+| `jax_decoder_step` | 5e-06 | 5e-06 | 5e-06 | 5e-06 | 5e-06 |
 | `jax_sampling` | 0 | 0 | 0 | 0 | 0 |
 | `jax_kalman_filter` | 8e-07 | 7e-07 | 7e-07 | 7e-07 | 7e-07 |
 | `jax_spectrogram` | 2e-05 | 2e-05 | 2e-05 | 2e-05 | 2e-05 |
 | `jax_image_preprocessing` | 4e-06 | 4e-06 | 4e-06 | 4e-06 | 4e-06 |
 | `jax_control_flow` | 0 | 0 | 0 | 0 | 0 |
-| `nnx_cnn` | 2e-07 | 2e-07 | 2e-07 | 2e-07 | 2e-07 |
-| `nnx_transformer` | 2e-06 | 1e-06 | 1e-06 | 1e-06 | 1e-06 |
+| `nnx_cnn` | 3e-07 | 3e-07 | 3e-07 | 3e-07 | 3e-07 |
+| `nnx_transformer` | 2e-06 | 2e-06 | 2e-06 | 2e-06 | 2e-06 |
 | `nnx_lstm` | 2e-07 | 2e-07 | 2e-07 | 2e-07 | 2e-07 |
-| `linen_cnn` | 4e-07 | 6e-07 | 6e-07 | 6e-07 | 6e-07 |
-| `linen_transformer` | 7e-07 | 5e-07 | 5e-07 | 5e-07 | 5e-07 |
+| `linen_cnn` | 4e-07 | 5e-07 | 5e-07 | 5e-07 | 5e-07 |
+| `linen_transformer` | 6e-07 | 7e-07 | 7e-07 | 7e-07 | 7e-07 |
 | `linen_gru` | 1e-07 | 1e-07 | 1e-07 | 1e-07 | 1e-07 |
 | `equinox_mlp` | 4e-08 | 4e-08 | 4e-08 | 4e-08 | 4e-08 |
-| `equinox_transformer` | 2e-07 | 5e-07 | 5e-07 | 5e-07 | 5e-07 |
-| `equinox_convnet` | 4e-08 | 4e-08 | 4e-08 | 4e-08 | 4e-08 |
+| `equinox_transformer` | 5e-07 | 5e-07 | 5e-07 | 5e-07 | 5e-07 |
+| `equinox_convnet` | 6e-08 | 4e-08 | 4e-08 | 4e-08 | 4e-08 |
 
 ### float64
 

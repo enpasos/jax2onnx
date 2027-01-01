@@ -8,6 +8,7 @@ JAX calls such dtypes weak: ``x * jnp.full((2,), 2.0)`` keeps the dtype of ``x``
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import jax
@@ -70,6 +71,22 @@ def test_numbers_adopt_the_dtype_of_the_input(name: str, x64: bool, dtype: str) 
     assert actual == expected
     if name != "interp":
         assert expected == np.dtype(jnp.dtype(dtype))
+
+
+@pytest.mark.parametrize("dtype", ["float16", "float32"])
+@pytest.mark.parametrize("x64", [False, True])
+def test_a_number_does_not_replace_the_plugin_of_interp(
+    x64: bool, dtype: str, tmp_path: Path
+) -> None:
+    """A patch that gives the result another dtype than JAX declines the call."""
+    calls = tmp_path / "calls.txt"
+    with jax.enable_x64(x64):
+        to_onnx(
+            lambda x: jnp.interp(0.5, x, x),
+            [jax.ShapeDtypeStruct((3,), dtype)],
+            record_primitive_calls_file=str(calls),
+        )
+    assert "jax.numpy.interp" in calls.read_text()
 
 
 @pytest.mark.parametrize("operand", [_twos, _ints, lambda: 2.0, lambda: 2])

@@ -241,11 +241,7 @@ class JnpInterpPlugin(PrimitiveLeafPlugin):
                     or jnp.iscomplexobj(fp)
                 ):
                     return orig(x, xp, fp, left=left, right=right, period=period)
-                # Outside of x64 mode, JAX narrows the tables.
-                x, xp, fp = (
-                    array.astype(jax.dtypes.canonicalize_dtype(array.dtype))
-                    for array in map(jnp.asarray, (x, xp, fp))
-                )
+                x, xp, fp = map(_narrowed, (x, xp, fp))
                 result = cls._PRIM.bind(x, xp, fp)
                 if left is not None:
                     result = jnp.where(x < xp[0], left, result)
@@ -266,6 +262,13 @@ class JnpInterpPlugin(PrimitiveLeafPlugin):
                 delete_if_missing=False,
             ),
         ]
+
+
+def _narrowed(value: ArrayLike) -> jax.Array:
+    """Narrow 64 bits outside of x64 mode, as JAX does. A number stays weakly typed."""
+    array = jnp.asarray(value)
+    dtype = jax.dtypes.canonicalize_dtype(array.dtype)
+    return array if array.dtype == dtype else array.astype(dtype)
 
 
 @JnpInterpPlugin._PRIM.def_impl
