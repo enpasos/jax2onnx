@@ -9,5 +9,5 @@ flax==0.12.8
 numpy==2.4.6
 optax==0.2.8
 onnx==1.23.2
-onnxruntime==1.31.1
+onnxruntime==1.32.0
 qwix @ git+https://github.com/google/qwix.git@9ee1079245682ed82e5da00ce855e4daf77a086b
