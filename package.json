@@ -3,6 +3,6 @@
   "private": true,
   "devDependencies": {
     "onnxruntime-web": "^1.31.1",
-    "playwright": "^1.65.1"
+    "playwright": "^1.66.1"
   }
 }
