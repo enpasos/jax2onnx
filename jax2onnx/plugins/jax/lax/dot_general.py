@@ -438,7 +438,7 @@ class DotGeneralPlugin(PrimitiveLeafPlugin):
         out_var = eqn.outvars[0]
 
         params = getattr(eqn, "params", {})
-        ((lhs_contract, rhs_contract), (lhs_batch, rhs_batch)) = params[
+        (lhs_contract, rhs_contract), (lhs_batch, rhs_batch) = params[
             "dimension_numbers"
         ]
 

@@ -27,7 +27,6 @@ import jax.numpy as jnp
 import numpy as np
 from jax import core
 
-
 DATA_DIR = Path(__file__).resolve().parents[1] / "payloads"
 PAYLOAD_PATH = DATA_DIR / "issue52_feedforward_payload.npz"
 

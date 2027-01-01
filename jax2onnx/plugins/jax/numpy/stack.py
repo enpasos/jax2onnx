@@ -32,7 +32,6 @@ from jax2onnx.plugins.plugin_system import (
     with_requested_dtype,
 )
 
-
 _STACK_PRIM: Final = make_jnp_primitive("jax.numpy.stack")
 
 BatchDim: TypeAlias = int | None

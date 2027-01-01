@@ -23,7 +23,6 @@ from .branch_outputs import copy_output
 from .pytree_io import leaves_with_paths, path_name, unique_names
 from .work_types import FreshNames, attribute_graphs, model_graphs
 
-
 # The output ``new_state.cache`` returns the new value of the input ``state.cache``.
 STATE_PREFIX: Final[str] = "state."
 NEW_PREFIX: Final[str] = "new_"

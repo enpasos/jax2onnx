@@ -35,7 +35,6 @@ import optax
 
 from jax2onnx import StateInput, onnx_function, to_onnx
 
-
 STATE_NAMES = (
     "shared_weight",
     "independent_weight",

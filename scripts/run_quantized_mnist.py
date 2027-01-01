@@ -27,7 +27,6 @@ import sys
 import time
 from typing import Any
 
-
 # https://storage.googleapis.com/tensorflow/tf-keras-datasets/mnist.npz
 MNIST_SHA256 = "731c5ac602752760c8e48fbffcf8c3b850d9dc2a2aedcf2cc48468fc17b673d1"
 RUNTIME_PINS = {"numpy": "2.4.6", "onnxruntime": "1.31.1"}

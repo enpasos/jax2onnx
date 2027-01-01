@@ -59,7 +59,6 @@ from jax2onnx.plugins._module_state import (
 from jax2onnx.plugins._optional_libraries import is_usable
 from jax2onnx.plugins._runtime_flags import runtime_flag_scope, runtime_flags
 
-
 _Structure = TypeVar("_Structure")
 
 

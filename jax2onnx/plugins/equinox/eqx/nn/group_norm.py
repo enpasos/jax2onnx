@@ -18,7 +18,6 @@ from jax2onnx.plugins.plugin_system import (
     register_native_primitive,
 )
 
-
 _GROUP_NORM_STATE_SENTINEL: Final = (
     inspect.signature(eqx.nn.GroupNorm.__call__).parameters["state"].default
 )

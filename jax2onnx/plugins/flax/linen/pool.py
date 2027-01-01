@@ -16,7 +16,6 @@ from jax2onnx.plugins._pooling import is_number
 from jax2onnx.plugins.flax._pooling import FlaxPoolPlugin
 from jax2onnx.plugins.plugin_system import register_native_primitive
 
-
 POOL_PRIM: Primitive = Primitive("linen.pool")
 POOL_PRIM.multiple_results = False
 

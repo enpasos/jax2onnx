@@ -26,7 +26,6 @@ from jax2onnx.plugins.plugin_system import (
     with_rng_seed,
 )
 
-
 EMBED_PRIM: Final[Primitive] = Primitive("nnx.embed")
 EMBED_PRIM.multiple_results = False
 

@@ -239,7 +239,7 @@ def _function_around(model: Callable[[jax.Array], jax.Array]) -> Callable[..., A
 )
 def test_the_state_goes_from_run_to_run(create: Callable[[], Any]) -> None:
     model = assert_runs_match_jax(create, _INPUTS, rtol=1e-4, atol=1e-4)
-    (_, *state) = _names(model.graph.input)
+    _, *state = _names(model.graph.input)
     assert state
     # Every new value has an input for the next run.
     outputs = _names(model.graph.output)

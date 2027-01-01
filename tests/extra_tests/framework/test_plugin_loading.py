@@ -42,8 +42,7 @@ def test_plugins_compute_nothing_while_they_load() -> None:
 
     Build models with ``construct_and_call`` and write inputs with NumPy.
     """
-    output = _run_in_new_process(
-        """
+    output = _run_in_new_process("""
         import traceback
         import jax.monitoring
 
@@ -66,22 +65,19 @@ def test_plugins_compute_nothing_while_they_load() -> None:
         import jax
 
         jax.jit(lambda x: x + 1)(1.0)
-        """
-    )
+        """)
     # The last line shows that the listener works.
     assert output.splitlines() == ["compiled by []"]
 
 
 def test_an_export_loads_no_examples() -> None:
-    output = _run_in_new_process(
-        """
+    output = _run_in_new_process("""
         import sys
         from jax2onnx import to_onnx
 
         to_onnx(lambda x: x + 1, [(2,)])
         print([name for name in sys.modules if name.startswith("jax2onnx.plugins.examples")])
-        """
-    )
+        """)
     assert output.strip() == "[]"
 
 
@@ -89,8 +85,7 @@ def test_an_export_loads_no_examples() -> None:
     "missing", [["flax"], ["equinox"], ["dm_pix"], ["flax", "equinox", "dm_pix"]]
 )
 def test_export_without_optional_libraries(missing: list[str]) -> None:
-    output = _run_in_new_process(
-        f"""
+    output = _run_in_new_process(f"""
         import logging
         import sys
 
@@ -120,8 +115,7 @@ def test_export_without_optional_libraries(missing: list[str]) -> None:
         for got, want in zip(session.run(None, {{exported.graph.input[0].name: x}}), model(x)):
             np.testing.assert_allclose(got, want, rtol=1e-5)
         print("done", [name for name in {missing!r} if sys.modules[name] is not None])
-        """
-    )
+        """)
     assert output.splitlines() == ["done []"]
 
 

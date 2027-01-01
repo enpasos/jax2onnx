@@ -9,7 +9,6 @@ from jax2onnx.plugins.plugin_system import register_native_primitive
 from jax2onnx.plugins.flax._pooling import FlaxAveragePoolPlugin
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 
-
 # ------------------------------------------------------------------
 # Graph-pattern expectations used by tests
 # ------------------------------------------------------------------

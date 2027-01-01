@@ -24,7 +24,6 @@ from jax2onnx.plugins.jax.nn._builder_utils import (
     lower_unary_elementwise,
 )
 
-
 nnx_relu_p: Final[JaxPrimitive] = JaxPrimitive("nnx.relu")
 nnx_relu_p.def_impl(lambda x: jax.nn.relu(x))
 nnx_relu_p.def_abstract_eval(lambda x: ShapedArray(x.shape, x.dtype))

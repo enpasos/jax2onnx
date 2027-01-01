@@ -26,7 +26,6 @@ from jax.tree_util import (
     treedef_is_leaf,
 )
 
-
 _Tree = TypeVar("_Tree")
 
 

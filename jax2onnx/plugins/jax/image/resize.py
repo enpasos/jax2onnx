@@ -29,7 +29,6 @@ from jax2onnx.plugins.plugin_system import (
 )
 from jax2onnx.utils.shape_poly import dim_expr_constant_value
 
-
 _RESIZE_PRIM: Final = make_image_primitive("jax.image.resize")
 
 

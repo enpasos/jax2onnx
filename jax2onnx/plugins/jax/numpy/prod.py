@@ -32,7 +32,6 @@ from jax2onnx.plugins.plugin_system import (
     with_requested_dtype,
 )
 
-
 _PROD_PRIM: Final = make_jnp_primitive("jax.numpy.prod")
 
 

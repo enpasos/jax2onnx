@@ -661,7 +661,7 @@ def _halved_gradient(x: jax.Array) -> jax.Array:
 
 @_halved_gradient.defjvp
 def _halved_gradient_jvp(primals: Any, tangents: Any) -> tuple[jax.Array, jax.Array]:
-    ((x,), (tangent,)) = primals, tangents
+    (x,), (tangent,) = primals, tangents
     return _halved_gradient(x), tangent * jnp.cos(x) * (jnp.ones(x.shape) / 2)
 
 
