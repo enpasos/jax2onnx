@@ -10,7 +10,6 @@ import pytest
 from jax2onnx import onnx_function, to_onnx
 from tests.extra_tests.test_precision_contract import check
 
-
 _OPERATIONS = (
     "exp",
     "exp2",

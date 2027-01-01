@@ -572,7 +572,7 @@ class LinearGeneralPlugin(PrimitiveLeafPlugin):
         orig_call = LinearGeneralPlugin._ORIGINAL_CALL
         if orig_call is None:
             # Pure shape math fallback.
-            ((lhs_contract, rhs_contract), _) = dimension_numbers
+            (lhs_contract, rhs_contract), _ = dimension_numbers
             x_batch = tuple(i for i in range(x.ndim) if i not in lhs_contract)
             k_out = tuple(i for i in range(kernel.ndim) if i not in rhs_contract)
             out_shape = tuple(x.shape[i] for i in x_batch) + tuple(
@@ -643,7 +643,7 @@ class LinearGeneralPlugin(PrimitiveLeafPlugin):
         # Layers without a bias bind only the input and the kernel.
         b_var = eqn.invars[2] if len(eqn.invars) > 2 else None
         y_var = eqn.outvars[0]
-        ((lhs_contract, rhs_contract), _) = eqn.params["dimension_numbers"]
+        (lhs_contract, rhs_contract), _ = eqn.params["dimension_numbers"]
 
         # Values
         x_val = ctx.get_value_for_var(x_var, name_hint=ctx.fresh_name("x"))

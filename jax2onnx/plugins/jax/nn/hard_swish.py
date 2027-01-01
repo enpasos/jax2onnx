@@ -25,7 +25,6 @@ from jax2onnx.plugins.plugin_system import (
     register_native_primitive,
 )
 
-
 # ONNX introduced HardSwish in opset 14.
 _HARD_SWISH_MIN_OPSET: Final[int] = 14
 

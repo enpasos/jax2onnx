@@ -10,7 +10,6 @@ from jax2onnx.plugins.plugin_system import register_native_primitive
 from jax2onnx.plugins.flax._pooling import FlaxAveragePoolPlugin
 from jax2onnx.plugins.flax.nnx import avg_pool as nnx_avg_pool
 
-
 EXPECT_32_TO_16: Final = nnx_avg_pool.EXPECT_32_TO_16
 EXPECT_8_TO_7: Final = nnx_avg_pool.EXPECT_8_TO_7
 EXPECT_10_TO_4: Final = nnx_avg_pool.EXPECT_10_TO_4

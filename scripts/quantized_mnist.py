@@ -33,7 +33,6 @@ from typing import Any, Callable
 
 import numpy as np
 
-
 QWIX_COMMIT = "9ee1079245682ed82e5da00ce855e4daf77a086b"
 MNIST_URL = "https://storage.googleapis.com/tensorflow/tf-keras-datasets/mnist.npz"
 MNIST_SHA256 = "731c5ac602752760c8e48fbffcf8c3b850d9dc2a2aedcf2cc48468fc17b673d1"

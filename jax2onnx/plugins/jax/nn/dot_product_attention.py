@@ -48,7 +48,6 @@ from jax2onnx.plugins.jax.lax._index_utils import (
 from jax2onnx.ir_utils import numpy_dtype_to_ir
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 
-
 _DPA_PRIM: Final[Primitive] = Primitive("jax.nn.dot_product_attention")
 _DPA_PRIM.multiple_results = False
 _ORIG_DOT_PRODUCT_ATTENTION: Final = jax_nn.dot_product_attention

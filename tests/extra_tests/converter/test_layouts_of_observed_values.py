@@ -143,14 +143,12 @@ def _model(program: str, reader: str) -> onnx.ModelProto:
     if reader == "branch":
         body += _BRANCHES.format(shape=shape)
     other = "z" if reader == "output" else "w"
-    model = onnx.parser.parse_model(
-        f"""
+    model = onnx.parser.parse_model(f"""
         <ir_version: 10, opset_import: ["" : 24]>
         layouts (float[2,3] x) => (float[{rows}] y, float[{shape}] {other}) {{
         {body}
         }}
-        """
-    )
+        """)
     for number, node in enumerate(model.graph.node):
         node.name = f"{node.op_type}_{number}"
     return onnx.shape_inference.infer_shapes(model, strict_mode=True)

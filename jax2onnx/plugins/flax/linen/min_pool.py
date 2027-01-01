@@ -10,7 +10,6 @@ from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins.plugin_system import register_native_primitive
 from jax2onnx.plugins.flax._pooling import FlaxPoolPlugin
 
-
 MIN_POOL_PRIM: Primitive = Primitive("linen.min_pool")
 MIN_POOL_PRIM.multiple_results = False
 

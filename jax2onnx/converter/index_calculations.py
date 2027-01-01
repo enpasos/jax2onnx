@@ -94,8 +94,7 @@ _CALCULATIONS: Final[dict[str, Callable[..., Any]]] = {
     "slice": _slice,
 }
 # JAX calculates these itself: NumPy has other rules for them, or no counterpart.
-_CALCULATIONS_OF_JAX: Final[frozenset[str]] = frozenset(
-    """
+_CALCULATIONS_OF_JAX: Final[frozenset[str]] = frozenset("""
     abs argmax argmin clamp cummax cummin cumprod cumsum div dynamic_slice
     dynamic_update_slice gather pad reduce_and reduce_max reduce_min reduce_or
     reduce_prod reduce_sum rem scatter scatter-add shift_left
@@ -108,15 +107,12 @@ _CALCULATIONS_OF_JAX: Final[frozenset[str]] = frozenset(
     jax.numpy.power jax.numpy.reshape jax.numpy.sort jax.numpy.split
     jax.numpy.squeeze jax.numpy.stack jax.numpy.sum jax.numpy.take jax.numpy.tile
     jax.numpy.transpose jax.numpy.unstack jax.numpy.where
-    """.split()
-)
+    """.split())
 # These move or compare numbers, so floating-point operands need no arithmetic.
-_EXACT: Final[frozenset[str]] = frozenset(
-    """
+_EXACT: Final[frozenset[str]] = frozenset("""
     broadcast_in_dim concatenate copy copy_p eq ge gt le lt ne reshape rev select_n
     slice squeeze transpose
-    """.split()
-)
+    """.split())
 
 
 def is_index_calculation(eqn: JaxprEqn) -> bool:
@@ -315,11 +311,9 @@ def _combined(name: str, left: Steps, right: Steps) -> Steps | None:
     return Steps(axis, left.first + sign * right.first, left.step + sign * right.step)
 
 
-_STEP_CALCULATIONS: Final[frozenset[str]] = frozenset(
-    """
+_STEP_CALCULATIONS: Final[frozenset[str]] = frozenset("""
     add broadcast_in_dim concatenate convert_element_type copy copy_p iota mul rev sub
-    """.split()
-)
+    """.split())
 
 
 def calculate_steps(

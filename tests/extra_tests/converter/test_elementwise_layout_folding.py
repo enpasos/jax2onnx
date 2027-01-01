@@ -20,7 +20,6 @@ from jax2onnx.converter.ir_optimizations import (
     remove_redundant_transpose_pairs_ir,
 )
 
-
 _LAYOUT_CASES = [
     pytest.param("Reshape", (2, 3), (6,), [1, 2, 3, 4, 5, 6], id="reshape-invalid"),
     pytest.param("Reshape", (2, 2, 3), (3, 2, 2), [[1], [10]], id="reshape-silent"),

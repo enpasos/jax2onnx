@@ -14,7 +14,6 @@ from numpy.typing import NDArray
 
 from jax2onnx import to_onnx
 
-
 ReshapeFn = Callable[[jax.Array], jax.Array]
 _OPSETS = [11, 12, 13, 14, None]
 

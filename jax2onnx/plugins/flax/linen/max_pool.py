@@ -11,7 +11,6 @@ from jax2onnx.plugins.plugin_system import register_native_primitive
 from jax2onnx.plugins.flax._pooling import FlaxMaxPoolPlugin
 from jax2onnx.plugins.flax.nnx import max_pool as nnx_max_pool
 
-
 EXPECT_T_MP_T: Final = nnx_max_pool.EXPECT_T_MP_T
 EXPECT_T_GMP_T: Final = nnx_max_pool.EXPECT_T_GMP_T
 

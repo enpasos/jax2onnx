@@ -32,7 +32,6 @@ from jax2onnx._compat.jax import (
 )
 from jax2onnx.plugins._patching import inside_a_patch
 
-
 _COMPLETE: set[Primitive] = set()
 
 

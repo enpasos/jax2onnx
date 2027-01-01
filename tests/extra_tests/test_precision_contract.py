@@ -1,6 +1,7 @@
 # tests/extra_tests/test_precision_contract.py
 
 """Precision contract regressions through the ordinary API and existing models."""
+
 from pathlib import Path
 import hashlib
 from functools import partial

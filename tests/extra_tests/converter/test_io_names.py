@@ -331,7 +331,7 @@ def test_declared_state_that_is_an_output() -> None:
     assert _names(model.graph.input) == ["in_0", "kernel"]
     assert _names(model.graph.output) == ["out_0", "out_1"]
     kernel = np.asarray(module.linear.kernel[...])
-    (_, returned) = _run(model, in_0=np.ones((3, 2), np.float32))
+    _, returned = _run(model, in_0=np.ones((3, 2), np.float32))
     np.testing.assert_array_equal(returned, kernel)
 
 

@@ -28,7 +28,6 @@ from jax2onnx.plugins.plugin_system import (
     with_requested_dtype,
 )
 
-
 _ZEROS_PRIM: Final = make_jnp_primitive("jax.numpy.zeros")
 
 
