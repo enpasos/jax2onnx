@@ -20,8 +20,8 @@ implement every operator for every dtype.
 | `float16` weights with `state=`, or `float16` state that changes | [Use ONNX Runtime 1.30 or newer](#float16-state-inputs) |
 | Quantized layers | [Check the target CPU and the opset](quantization_qdq.md#limits) |
 
-This page describes version 0.23.0. Earlier versions have more limits; the
-[Roadmap](../about/roadmap.md#current-version-0230) lists the changes.
+This page describes version 0.24.0. Earlier versions have more limits; the
+[Roadmap](../about/roadmap.md#current-version-0240) lists the changes.
 
 Statements about ONNX Runtime refer to the CPU and to version 1.32.0, unless
 another version is named.
