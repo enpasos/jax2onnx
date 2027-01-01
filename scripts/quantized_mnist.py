@@ -55,7 +55,7 @@ PINS = {
     "numpy": "2.4.6",
     "optax": "0.2.8",
     "onnx": "1.23.2",
-    "onnxruntime": "1.31.1",
+    "onnxruntime": "1.32.0",
 }
 KERNEL_SHAPES = {"dense0": (784, 128), "dense1": (128, 10)}
 RTOL = ATOL = 1e-6
