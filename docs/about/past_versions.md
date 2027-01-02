@@ -4,6 +4,31 @@ This page lists the most important changes of each version. A version number lin
 to the complete release notes. The [Roadmap](roadmap.md) describes the current
 version.
 
+## 0.23
+
+**[0.23.0](https://github.com/enpasos/jax2onnx/releases/tag/v0.23.0)**, December 2026
+
+- Weights, nodes and calls of functions have
+  [the names of the program](../user_guide/readable_models.md), for example
+  `encoder.kernel` instead of `const_0`.
+- A call of an [`@onnx_function`](../user_guide/onnx_functions.md) computes what JAX
+  computes at that moment, also if a weight changes between two calls. Lambdas, methods
+  and transformed classes can be ONNX functions. Arguments and results can be any pytree.
+- Transformations of Flax NNX such as `nnx.jit`, `nnx.scan` and `nnx.cond` work inside a
+  model.
+- The inputs and outputs of a model can be pytrees, for example a dictionary or an
+  `nnx.State`. Random keys can be inputs.
+- `to_onnx` raises `UnfaithfulExportError` if a model would lose a change of its
+  variables.
+- Corrected five kinds of programs that exported without an error but gave other results
+  than JAX. The [release notes](https://github.com/enpasos/jax2onnx/releases/tag/v0.23.0)
+  list the models to export again.
+- `python -m jax2onnx.validation` checks an installation: it exports small models and
+  compares them with JAX. `allclose` can run a model in Node.js, Chromium, Firefox or
+  WebKit.
+- Models need fewer nodes, mainly to read parts of an array.
+- `pip install jax2onnx` no longer installs `netron`, `einops` and `huggingface-hub`.
+
 ## 0.22
 
 **[0.22.0](https://github.com/enpasos/jax2onnx/releases/tag/v0.22.0)**, December 2026

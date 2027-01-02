@@ -30,7 +30,6 @@ from jax2onnx.plugins.plugin_system import (
     with_requested_dtype,
 )
 
-
 _ROOTS_PRIM: Final = make_jnp_primitive("jax.numpy.roots")
 _JAX_ROOTS_ORIG: Final = jnp.roots
 

@@ -11,7 +11,6 @@ import numpy as np
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 from jax2onnx._compat.jax import AbstractValue, Primitive, ShapedArray
 
-
 BoundCallable = Callable[..., Any]
 
 

@@ -29,7 +29,6 @@ from jax2onnx.plugins.plugin_system import (
 )
 from jax2onnx.utils.shape_poly import is_dim_expr
 
-
 _DYNAMIC_DIM_LABEL: Final[str] = "JAX2ONNX_DYNAMIC_DIM_SENTINEL"
 _JNP_ARANGE_ORIG: Final = jnp.arange
 _OPSET27_NATIVE_RANGE_DTYPES: Final[frozenset[np.dtype[Any]]] = frozenset(

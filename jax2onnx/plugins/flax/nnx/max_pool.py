@@ -11,7 +11,6 @@ from jax2onnx.plugins.flax._pooling import FlaxMaxPoolPlugin
 from jax2onnx.plugins._post_check_onnx_graph import expect_by_precision
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
 
-
 EXPECT_T_MP_T: Final = EG(
     [
         (

@@ -38,7 +38,6 @@ from jax2onnx.plugins.plugin_system import (
     with_requested_dtype,
 )
 
-
 _TAKE_PRIM: Final = make_jnp_primitive("jax.numpy.take")
 
 

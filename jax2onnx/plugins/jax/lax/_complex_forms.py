@@ -31,26 +31,22 @@ from jax2onnx._compat.jax import (
 from jax2onnx.plugins.jax.lax._reducers import fold
 
 # These plugins read and write pairs, or trace the operations that they call.
-_LOWERED_AS_PAIRS: Final[frozenset[str]] = frozenset(
-    """
+_LOWERED_AS_PAIRS: Final[frozenset[str]] = frozenset("""
     add add_any sub mul div exp conj real imag complex convert_element_type
     broadcast_in_dim transpose fft eig gather pad reduce_window
     reduce_window_sum reduce copy copy_p device_put name jit pjit closed_call
     core_call remat remat2 checkpoint custom_jvp_call custom_vjp_call
     custom_vjp_call_jaxpr polynomial custom_linear_solve lu cholesky
     triangular_solve
-    """.split()
-)
+    """.split())
 
 # f(a + bi) = f(a) + f(b)i
-_PARTWISE: Final[frozenset[str]] = frozenset(
-    """
+_PARTWISE: Final[frozenset[str]] = frozenset("""
     neg reshape squeeze expand_dims slice dynamic_slice dynamic_update_slice
     concatenate rev select select_n scatter scatter-add scatter_add scatter-sub
     scatter_sub reduce_sum cumsum split tile stack unstack optimization_barrier
     reduce_precision stop_gradient
-    """.split()
-)
+    """.split())
 
 # JAX lets one operand of these be a scalar.
 _BROADCASTS: Final[frozenset[str]] = frozenset({"add", "sub", "mul", "div", "complex"})

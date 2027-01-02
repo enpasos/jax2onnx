@@ -28,7 +28,6 @@ from jax2onnx.plugins.plugin_system import (
     register_native_primitive,
 )
 
-
 _RANDOM_NORMAL_PRIM: Final[Primitive] = Primitive("jax.random.normal")
 _RANDOM_NORMAL_PRIM.multiple_results = False
 

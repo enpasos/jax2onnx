@@ -34,7 +34,6 @@ from jax2onnx.plugins.jax.lax._index_utils import (
     _lower_i64_vector,
 )
 
-
 _CATEGORICAL_PRIM: Final[Primitive] = Primitive("jax.random.categorical")
 _CATEGORICAL_PRIM.multiple_results = False
 

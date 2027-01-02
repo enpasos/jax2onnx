@@ -1,7 +1,7 @@
 # Roadmap
 
 This page describes the goals for version 1.0.0, what is already done for it, and the
-changes in the upcoming and the current version.
+changes in the current version.
 
 <a id="towards-jax2onnx-100"></a>
 
@@ -48,7 +48,7 @@ without surprises.
 
 ## Version 1.0.0 (in development)
 
-Version 1.0.0 contains all changes of [version 0.24.0](#upcoming-version-0240). This
+Version 1.0.0 contains all changes of [version 0.24.0](#current-version-0240). This
 section lists what else changes. [Migrating to 1.0](migration.md) shows what to change in
 your code.
 
@@ -84,7 +84,9 @@ your code.
 - **[Compatibility](compatibility.md)** states what stays the same in all 1.x releases:
   the Python interface, and the inputs and outputs of an exported model.
 
-## Upcoming version: 0.24.0
+<a id="upcoming-version-0240"></a>
+
+## Current version: 0.24.0
 
 Existing calls of `to_onnx` keep working. The inputs and outputs of an exported model keep
 their names and dtypes.
@@ -161,161 +163,6 @@ again.
 The documentation now says how to install jax2onnx
 [without Flax and Equinox](dependencies.md#exports-without-flax-equinox-or-dm-pix), with
 pip and with uv. `pip install jax2onnx` still installs both.
-
-<a id="upcoming-version-0230"></a>
-
-## Current version: 0.23.0
-
-Existing calls of `to_onnx` keep working. The inputs and outputs of an exported model keep
-their names and dtypes. Inside a model, weights and nodes have
-[new names](#readable-names), and [ONNX functions](#onnx-functions-0230) can appear that were
-missing before.
-
-### Models to export again
-
-Earlier versions exported the following programs without an error, but the models return
-other results than JAX. If you use a model that contains one of these programs, export it
-again.
-
-| The program contains | Wrong since |
-| --- | --- |
-| An `@onnx_function` that reads a weight, an attribute or a global that changes between two calls | 0.9.0 |
-| A Flax Linen model with `capture_intermediates=True` or in a block of `nn.intercept_methods` | 0.11.0 |
-| An `@onnx_function` that receives a number or a text from `input_params` by keyword | 0.18.0 |
-| A model with `state=` that runs over the `values()` of a dictionary of layers | 0.19.0 |
-| A function with `jax.jit` that the same process exported before with another `prng_mode` | 0.20.0 |
-
-### Readable names
-
-Weights and nodes have [the names of your program](../user_guide/readable_models.md).
-They follow modules, attributes, dictionary keys, `jax.named_scope` and `checkpoint_name`:
-
-| | 0.22.0 | 0.23.0 |
-| --- | --- | --- |
-| Weight | `const_0` | `encoder.kernel` |
-| Node | `node_Gemm_0` | `encoder/Gemm_0` |
-| Call of an ONNX function | `Block_1` | `blocks.0` |
-| Input of an ONNX function | `f_in_0` | `x` |
-
-Transformations such as `jax.jit` and `nnx.remat` do not change the names.
-
-<a id="onnx-functions-0230"></a>
-
-### ONNX functions
-
-A call of an [`@onnx_function`](../user_guide/onnx_functions.md) is now recorded when it
-happens. It computes what JAX computes at that moment.
-
-- **Changed weights take effect.** If a program changed weights, attributes or globals
-  between two calls, both calls used the same values, without an error.
-- **Every reference works.** A function that was imported by name, stored in a table or
-  wrapped in `functools.partial` lost its ONNX function. So did a class that a notebook
-  defines again, or that was transformed before the export, as in
-  `RematBlock = nn.remat(Block)`. A decorated lambda, local function or method made every
-  later export in the process fail.
-- **Arguments and results can be any pytree.** Functions can take dictionaries, `None` and
-  strings, and return several arrays, a new Flax variable or a changed Equinox module. If
-  a function changes a dictionary or list that it receives, the export stops with an error.
-- **Flax Linen modules can compute arrays with JAX in `setup`,** such as a table of
-  positions. If a decorated module or a module in one of its attributes did this, the
-  export failed.
-- **A Python number stays a number,** so a function can use it in an `if`. It is no longer
-  an input of the ONNX function, and calls with different numbers have different
-  functions. Pass an array to keep one function with an input.
-- **`input_params` keep their values in a function.** If a function received a number or a
-  text from `input_params` by keyword, the model had a Boolean input instead and gave wrong
-  results. A flag that Python code reads, as in `if flag:`, stopped the export. Now only a
-  flag that can change when the model runs becomes an input.
-- **`jax.grad` and `jax.jvp` work,** and a function under `jax.vmap` stays a function. A
-  derivative is part of the calling graph.
-- **State passes through functions.** `nnx.split` and `nnx.merge` work with decorated
-  modules, for example with a cache. A decorated module can read
-  [declared state](../user_guide/state_inputs.md) from itself.
-- **Exported models are released.** A model with decorated modules stayed in memory until
-  the process ended.
-
-### Models with state
-
-- **Flax NNX transformations work inside a model:** `nnx.jit`, `nnx.remat`, `nnx.scan`,
-  `nnx.vmap`, `nnx.grad`, `nnx.cond`, `nnx.while_loop` and `nnx.fori_loop`, and also
-  `nnx.RNN`, `sow`, `nnx.capture` and draws from the `nnx.Rngs` of a module. Before, they
-  raised an error about a different trace level.
-- **Inputs and outputs can be pytrees,** such as a dictionary or an `nnx.State`. Every
-  array becomes an input or output with a name such as `state.norm.mean`. A model can
-  [take its state](../user_guide/faithful_inference.md#state-that-changes), for example a
-  cache, and return the new one.
-- **A lost change is explained.** If a model changes its variables and would lose the
-  change, `to_onnx` raises `UnfaithfulExportError`. The error names the module and lists
-  the ways to proceed.
-- **An export does not change the model.** If a program changed a dictionary or list in a
-  Flax NNX module, the module contained traced values after the export.
-- **Flax Linen models can return the results of their layers.** With
-  `capture_intermediates=True`, the model also returns the results of layers such as
-  `nn.Dense`, and interceptors from `nn.intercept_methods` run for them. Before, the model
-  left both out without an error.
-- **Random keys can be inputs,** as in `to_onnx(sample, [jax.random.key(0)])`. In the
-  model, a key consists of its two `uint32` words.
-- **`jax.checkpoint` works with more programs:** with a loop or branch that uses a random
-  key, and under `jax.grad` with JAX versions before 0.12 or in a branch that creates a
-  random key.
-- **`jax.grad` works through `x.at[...].set(y)`,** as Flax writes the variables of a
-  module. Before, the export failed.
-- **Layers in a dictionary keep their order with `state=`.** If a model runs over
-  `layers.values()`, the exported model called the layers in alphabetical order and gave
-  wrong results. This happened with a `dict` and with `nnx.Dict`.
-- **Every export uses its own `prng_mode`.** If a function with `jax.jit` was exported
-  again with another mode, the new model still used the first one.
-
-### Comparison with JAX
-
-- **`python -m jax2onnx.validation`** checks an installation without a checkout. The
-  documentation contains the [results of each release](validation_results.md).
-- **More browsers.** `allclose(..., runtime=...)` runs a model in Node.js, Chromium,
-  Firefox or WebKit. Before, this needed a checkout and supported Node.js and Chromium.
-- **`allclose(..., optimize=True)`** turns on the graph optimizations of the runtime.
-- **`allclose` warns if a dtype is different.** From version 1.0, it will return `False`
-  then.
-
-### Type information and errors
-
-- **Warnings announce version 1.0.** If it will treat a layer in training mode, random
-  numbers or a lost change of a dictionary differently, a `FutureWarning` says how to keep
-  the current behavior.
-- **Editors and type checkers know the public interface.** The package contains its type
-  information. The return type of `to_onnx` follows from `return_mode`, and
-  `@onnx_function` keeps the type of a function or class.
-- **`output_path` without `return_mode="file"` gives a warning,** because no file is
-  written.
-- **Errors name the source line** of the operation that cannot be exported. Errors about
-  [declared state](../user_guide/state_inputs.md) name the exported function, no longer an
-  internal one.
-
-### Installation
-
-- **Fewer packages.** `pip install jax2onnx` no longer installs `netron`, `einops` and
-  `huggingface-hub`, because jax2onnx does not use them. If your program uses one of them,
-  add it to your own requirements.
-
-### Fewer nodes
-
-Exported models need fewer nodes, mainly to read parts of an array:
-
-| Program | Nodes in 0.22.0 | Nodes in 0.23.0 |
-| --- | ---: | ---: |
-| `x[i]` with an integer `i`, also under `jax.vmap` | 10 | 2 |
-| `jax.vmap(lambda s, n: s[n - 1])(x, lengths)`, the last token of every sequence | 13 | 5 |
-| `jnp.take_along_axis(x, i, axis=1)` | 11 | 4 |
-| `x[:, ::2]`, if the size of the axis is unknown | 13 | 1 |
-| `x[:, 3]`, if the size of the axis is unknown | 9 | 2 |
-| `i % 4` of integers | 12 | 1 |
-| `i // 4` of integers | 12 | 5 |
-
-- **The graph optimizations also work in loops and branches,** that is in the bodies of
-  `lax.scan`, `lax.while_loop` and `lax.cond`.
-- **One `Reshape` replaces several that follow each other,** and `Identity` nodes are left
-  out.
-- **A calculated size has its formula as name.** If an image of unknown size becomes a
-  sequence, the length of the sequence is called `H*W` instead of `dynamic_0`.
 
 ## Past versions
 

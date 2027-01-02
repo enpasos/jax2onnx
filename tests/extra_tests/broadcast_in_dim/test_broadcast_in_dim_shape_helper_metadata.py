@@ -12,7 +12,6 @@ import onnx_ir as ir
 
 from jax2onnx import to_onnx
 
-
 _SHAPE_HELPER_PREFIXES = ("dimexpr_shape", "bcast_target_shape")
 
 

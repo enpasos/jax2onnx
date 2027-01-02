@@ -33,7 +33,6 @@ from jax2onnx.plugins.plugin_system import (
     with_requested_dtype,
 )
 
-
 _HISTOGRAM_PRIM: Final = make_jnp_primitive("jax.numpy.histogram")
 _HISTOGRAM_PRIM.multiple_results = True
 

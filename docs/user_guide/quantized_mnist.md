@@ -9,17 +9,17 @@ This example trains a small classifier, quantizes it with
 | | `float32` | 8-bit weights and activations |
 | --- | ---: | ---: |
 | Correct predictions for 10,000 test images | 9,796 | 9,793 |
-| File size in bytes | 407,044 | 106,082 |
-| Median time per image | 0.0066 ms | 0.0526 ms |
-| Peak memory of the process | 72.6 MiB | 72.3 MiB |
+| File size in bytes | 407,175 | 108,496 |
+| Median time per image | 0.0071 ms | 0.0538 ms |
+| Peak memory of the process | 74.8 MiB | 74.5 MiB |
 
-- The quantized file is 74% smaller and makes three more errors.
+- The quantized file is 73% smaller and makes three more errors.
 - Its outputs equal those of JAX exactly for all test images. For `float32`, they
   differ by at most 1.9e-5.
 - This small model runs about eight times slower when quantized. A smaller file
   does not mean a faster model.
 
-Measured with ONNX Runtime 1.31.1 on an AMD Ryzen 9 7950X3D under Linux (WSL2),
+Measured with ONNX Runtime 1.32.0 on an AMD Ryzen 9 7950X3D under Linux (WSL2),
 with one thread, one image per call, and 1,000 calls after 100 warm-up calls.
 
 ## Model and quantization

@@ -34,7 +34,6 @@ from jax2onnx.plugins.plugin_system import (
     with_requested_dtype,
 )
 
-
 _WHERE_PRIM: Final = make_jnp_primitive("jax.numpy.where")
 
 # Deterministic fixtures used by regression-style testcases. Keep them small so
