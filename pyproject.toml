@@ -109,7 +109,11 @@ build-backend = "poetry.core.masonry.api"
 [tool.pytest.ini_options]
 addopts = "--disable-warnings"
 # A deprecated function of a dependency must not stay in the package until it is removed.
-filterwarnings = ['error::DeprecationWarning:jax2onnx\..*']
+# NumPy uses FutureWarning if a function will return something else.
+filterwarnings = [
+    'error::DeprecationWarning:jax2onnx\..*',
+    'error::FutureWarning:jax2onnx\..*',
+]
 testpaths = ["tests"]
 norecursedirs = ["tmp", "scripts"]
 
