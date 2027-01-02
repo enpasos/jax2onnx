@@ -1,7 +1,7 @@
 # Roadmap
 
-This page describes the goals for version 1.0.0 and the changes in the current
-version.
+This page describes the goals for version 1.0.0 and the changes in the upcoming
+and the current version.
 
 <a id="towards-jax2onnx-100"></a>
 
@@ -45,6 +45,12 @@ without surprises.
   type of `to_onnx` from its arguments. The converter uses
   [precise types](../developer_guide/advanced_topics/onnx_ir_typing_how_to.md) and
   explains where `Any` is necessary.
+
+## Upcoming version: 0.24.1
+
+- **No warning about `np.append` with NumPy 2.6.** It appeared during the export of
+  `jnp.linalg.inv`, `solve`, `det` and other functions that use an LU decomposition. The
+  exported models were correct.
 
 <a id="upcoming-version-0240"></a>
 
