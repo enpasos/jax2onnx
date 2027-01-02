@@ -75,6 +75,7 @@ def _initializer_callable(key: Any) -> Any:
                 key, -2.0, 2.0, (3, 3), jnp.float32
             ),
             "input_values": [np.zeros(2, np.uint32)],
+            "prng_mode": "onnx",
             "opset_version": 21,
             "expected_output_shapes": [(3, 3)],
             "expected_output_dtypes": [np.dtype(np.float32)],

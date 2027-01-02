@@ -37,7 +37,7 @@ def _check(program: Callable[..., Any], *inputs: Any) -> onnx.ModelProto:
     inputs = inputs or (_X,)
     copies = [jnp.asarray(value) for value in inputs]
     expected = [np.asarray(leaf) for leaf in jax.tree.leaves(program(*copies))]
-    model = to_onnx(program, [value.shape for value in inputs], prng_mode="threefry")
+    model = to_onnx(program, [value.shape for value in inputs])
     onnx.checker.check_model(model, full_check=True)
     session = ort.InferenceSession(
         model.SerializeToString(), providers=["CPUExecutionProvider"]
@@ -881,8 +881,7 @@ def test_a_function_can_return_a_module_that_it_changes() -> None:
 class _Normalized(nnx.Module):
     def __init__(self) -> None:
         self.linear = nnx.Linear(2, 2, rngs=nnx.Rngs(0))
-        # Another axis than the last one uses the implementation of Flax.
-        self.norm = nnx.BatchNorm(4, axis=0, rngs=nnx.Rngs(0))
+        self.norm = nnx.BatchNorm(2, rngs=nnx.Rngs(0))
 
     def __call__(self, x: jax.Array) -> jax.Array:
         return self.norm(self.linear(x))
@@ -903,10 +902,10 @@ class _Memory(nnx.Module):
 @onnx_function
 class _Noisy(nnx.Module):
     def __init__(self) -> None:
-        self.rngs = nnx.Rngs(0)
+        self.dropout = nnx.Dropout(0.5, rngs=nnx.Rngs(0))
 
     def __call__(self, x: jax.Array) -> jax.Array:
-        return x * jax.random.bernoulli(self.rngs.noise(), 0.5, x.shape)
+        return self.dropout(x)
 
 
 @onnx_function
@@ -939,9 +938,7 @@ def test_new_state_goes_through_functions_to_the_next_run(
 ) -> None:
     generator = np.random.default_rng(0)
     inputs = [generator.normal(size=(4, 2)).astype(np.float32) for _ in range(3)]
-    model = assert_runs_match_jax(
-        module, inputs, prng_mode="threefry", rtol=1e-4, atol=1e-4
-    )
+    model = assert_runs_match_jax(module, inputs, rtol=1e-4, atol=1e-4)
     assert len(model.graph.input) > 1
 
 

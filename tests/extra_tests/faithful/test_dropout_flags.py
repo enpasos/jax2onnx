@@ -22,6 +22,7 @@ import onnxruntime as ort
 import pytest
 
 from jax2onnx import onnx_function, to_onnx
+from tests.extra_tests.helpers.runtime import assert_matches_jax
 
 # With this many rows, a mask shared by each row never drops all or none of them.
 _X = np.ones((128, 4), dtype=np.float32)
@@ -275,6 +276,36 @@ def test_a_function_with_a_flag_computes_what_its_call_computes(
     assert not np.allclose(dropped[0], expected[0])
 
 
+def _loss(framework: str, rate: float, x: jax.Array, flag: Any) -> jax.Array:
+    key = jax.random.key(0)
+    if framework == "equinox":
+        y = eqx.nn.Dropout(rate)(x, inference=flag, key=key)
+    elif framework == "nnx":
+        y = nnx.Dropout(rate, rngs=nnx.Rngs(0))(x, deterministic=flag)
+    else:
+        layer = nn.Dropout(rate, deterministic=flag)
+        y = layer.apply({}, x, rngs={"dropout": key})
+    return jnp.sum(y**2)
+
+
+@pytest.mark.parametrize("framework", ["equinox", "nnx", "linen"])
+@pytest.mark.parametrize("rate", [0.5, 0.0])
+def test_derivative_of_a_dropout(framework: str, rate: float) -> None:
+    def derivative(x: jax.Array, flag: Any) -> jax.Array:
+        return jax.grad(jax.jit(lambda x: _loss(framework, rate, x, flag)))(x)
+
+    for flag in (True, False):
+        assert_matches_jax(lambda x: derivative(x, flag), _X)
+    if rate == 0:
+        model = to_onnx(derivative, [_X, _FLAG], prng_mode="onnx")
+        np.testing.assert_array_equal(_run(model, _X, False), 2 * _X)
+        return
+    with pytest.raises(NotImplementedError, match="Use prng_mode='threefry'"):
+        to_onnx(lambda x: derivative(x, False), [_X], prng_mode="onnx")
+    with pytest.raises(NotImplementedError, match="Pass True or False"):
+        to_onnx(derivative, [_X, _FLAG])
+
+
 def test_a_function_returns_its_flag_as_a_python_value() -> None:
     @onnx_function
     def block(x: jax.Array, deterministic: bool) -> tuple[jax.Array, bool]:
@@ -382,10 +413,12 @@ def test_two_flags_do_not_change_the_random_numbers() -> None:
 
 
 def test_an_export_leaves_the_random_numbers_of_a_bound_module() -> None:
-    bound = _LinenDraw().bind({}, rngs={"noise": jax.random.key(1)})
-    model = to_onnx(bound, [_X], prng_mode="threefry")
-    expected = bound(jnp.asarray(_X))
-    np.testing.assert_allclose(_run(model, _X), expected, rtol=1e-5, atol=1e-6)
+    def create() -> nn.Module:
+        return _LinenDraw().bind({}, rngs={"noise": jax.random.key(1)})
+
+    bound = create()
+    to_onnx(bound, [_X], prng_mode="onnx")
+    np.testing.assert_array_equal(bound(jnp.asarray(_X)), create()(jnp.asarray(_X)))
 
 
 @pytest.mark.parametrize("dropout", [_equinox, _nnx, _nnx_shared_mask, _linen])

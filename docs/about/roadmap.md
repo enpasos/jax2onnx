@@ -1,7 +1,7 @@
 # Roadmap
 
-This page describes the goals for version 1.0.0 and the changes in the upcoming
-and the current version.
+This page describes the goals for version 1.0.0, what is already done for it, and the
+changes in the upcoming and the current version.
 
 <a id="towards-jax2onnx-100"></a>
 
@@ -45,6 +45,44 @@ without surprises.
   type of `to_onnx` from its arguments. The converter uses
   [precise types](../developer_guide/advanced_topics/onnx_ir_typing_how_to.md) and
   explains where `Any` is necessary.
+
+## Version 1.0.0 (in development)
+
+Version 1.0.0 contains all changes of [version 0.24.1](#upcoming-version-0241). This
+section lists what else changes. [Migrating to 1.0](migration.md) shows what to change in
+your code.
+
+### Faithful inference
+
+- **Training mode is no longer exported as inference.** BatchNorm and Dropout layers in
+  training mode compute what they compute in JAX. For Flax NNX, a warning says how to
+  select [inference mode](../user_guide/faithful_inference.md#inference-or-training-mode).
+- **Every model passes its state on to the next run,** also a bound Flax Linen model, and a
+  Flax NNX model that version 0.23.0 could already export. What a call changes
+  [becomes an input and an output](../user_guide/faithful_inference.md#state-that-changes)
+  of the exported model.
+- **Random numbers follow the key by default.** `prng_mode` is now `"threefry"`. Use
+  `prng_mode="onnx"` for the ONNX random operators, which ignore the key.
+- **Dropout masks match JAX.** With `prng_mode="onnx"`, a layer draws a mask of its own.
+- **Flags reach every dropout.** A flag from `input_params` becomes an
+  [input of the model](migration.md#flags-for-dropout) also for the dropout of an attention
+  layer, and for an `nnx.Dropout` layer whose call passes `rngs`. Before, its value was
+  fixed during the export.
+- **`nnx.dot_product_attention` applies its dropout.** The export left it out before.
+
+### Stricter checks
+
+- **Invalid models are refused.** Every node is compared with the operators of the target
+  opset. The error explains what is missing.
+- **An internal error stops the export.** If a graph optimization failed, the model was
+  returned half changed, with a warning in the log.
+- **`allclose` compares the dtypes.** It returns `False` if one is different. Earlier
+  versions only give a warning, or none before 0.23.0.
+
+### Predictable upgrades
+
+- **[Compatibility](compatibility.md)** states what stays the same in all 1.x releases:
+  the Python interface, and the inputs and outputs of an exported model.
 
 ## Upcoming version: 0.24.1
 
@@ -119,7 +157,7 @@ again.
 - **More models will pass on their state.** Models that version 0.23.0 could already export
   keep their inputs and outputs. If such a model does not return its new state, for example
   a bound Flax Linen model, a `FutureWarning` says how to
-  [keep or change this](../user_guide/faithful_inference.md#models-that-do-not-pass-on-their-state-yet).
+  [keep or change this](migration.md#models-that-change-their-state).
 - **Another flag becomes an input.** If only an attention layer with dropout, or an
   `nnx.Dropout` whose call passes `rngs`, receives the flag `deterministic` from
   `input_params`, the exported model does not have this flag as an input. From version 1.0,

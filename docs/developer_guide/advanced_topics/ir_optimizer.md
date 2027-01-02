@@ -50,6 +50,9 @@ is `_OPTIMIZER_PASSES` in `converter/ir_optimizations.py`.
 ² Runs only on the main graph, because the inputs of functions and bodies must not
 change.
 
+An error in a pass stops the export, and the message names the pass. The passes change
+the model in place, so after an error it could compute something else.
+
 ## Quantized models
 
 ONNX Runtime computes with integers only if `DequantizeLinear` is directly in front
@@ -155,4 +158,3 @@ Set these variables before you start Python:
 | `JAX2ONNX_TRN_DEBUG=1`, `JAX2ONNX_RSH_DEBUG=1` | Prints more about `Transpose` and `Reshape` pairs |
 | `JAX2ONNX_TM_DEBUG=1` | Prints more about `Dropout` |
 | `JAX2ONNX_DCE_DEBUG=1` | Together with `JAX2ONNX_IROPT_DEBUG=1`: prints removed `Transpose` nodes |
-| `JAX2ONNX_STRICT_OPTIMIZER_FAILURES=1` | Raises an error in the optimizer. By default, it is only logged. |

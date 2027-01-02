@@ -6,8 +6,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from typing import Any
+import warnings
 
 import equinox as eqx
+from flax import linen as nn
 from flax import nnx
 import jax
 import jax.numpy as jnp
@@ -92,14 +94,19 @@ class _Counter(nnx.Module):
         return x * self.calls.value
 
 
-def test_a_flax_nnx_variable_is_input_and_output() -> None:
-    graphdef, state = nnx.split(_Counter())
+def test_nnx_training_state_is_input_and_output() -> None:
+    model = _Model(nnx.Rngs(0))
+    graphdef, params, state = nnx.split(model, nnx.Param, ...)
 
     def step(state: nnx.State, x: jax.Array) -> tuple[jax.Array, nnx.State]:
-        counter = nnx.merge(graphdef, state)
-        return counter(x), nnx.state(counter)
+        model = nnx.merge(graphdef, params, state)
+        y = model(x)
+        return y, nnx.state(model, nnx.Not(nnx.Param))
 
-    _assert_steps_match(step, state, _batches(3))
+    results = _assert_steps_match(step, state, _batches(6))
+    # A new dropout mask on every call: the key stream advances in the state.
+    masks = [result[0] == 0 for result in results]
+    assert any(not np.array_equal(masks[0], mask) for mask in masks[1:])
 
 
 def test_nnx_state_names_follow_the_module_paths() -> None:
@@ -116,6 +123,29 @@ def test_nnx_state_names_follow_the_module_paths() -> None:
         "in_0.blocks.0.norm.var",
         "in_1",
     ]
+
+
+def test_linen_batch_stats_are_input_and_output() -> None:
+    class Model(nn.Module):
+        @nn.compact
+        def __call__(self, x: jax.Array) -> jax.Array:
+            x = nn.Dense(4)(x)
+            x = nn.BatchNorm(use_running_average=False, momentum=0.8)(x)
+            return nn.relu(x)
+
+    model = Model()
+    batches = _batches(6)
+    variables = model.init(jax.random.key(0), batches[0])
+
+    def step(batch_stats: Any, x: jax.Array) -> tuple[jax.Array, Any]:
+        y, updates = model.apply(
+            {"params": variables["params"], "batch_stats": batch_stats},
+            x,
+            mutable=["batch_stats"],
+        )
+        return y, updates["batch_stats"]
+
+    _assert_steps_match(step, variables["batch_stats"], batches)
 
 
 @pytest.mark.parametrize("mode", ["ema", "batch"])
@@ -144,7 +174,6 @@ def test_allclose_accepts_a_pytree_and_typed_keys(tmp_path: Any) -> None:
         [state, ("B", 2)],
         return_mode="file",
         output_path=tmp_path / "model.onnx",
-        prng_mode="threefry",
     )
     for batch in (1, 5):
         matches, message = allclose(fn, path, [state, np.ones((batch, 2), np.float32)])
@@ -167,14 +196,34 @@ def test_layouts_refer_to_arguments() -> None:
         to_onnx(fn, [{"scale": (3,)}, (1, 8, 6, 3)], inputs_as_nchw=[0])
 
 
+def test_training_mode_gives_a_warning() -> None:
+    model = _Model(nnx.Rngs(0))
+    layers = "nnx.BatchNorm at 'blocks.0.norm', nnx.Dropout at 'blocks.0.dropout'"
+    with pytest.warns(UserWarning, match=f"In training mode: {layers}.*eval") as caught:
+        to_onnx(model, [("B", 6)])
+    assert [warning.filename for warning in caught] == [__file__]
+
+
 def test_eval_mode_exports_inference() -> None:
     model = _Model(nnx.Rngs(0))
     model.eval()
-    exported = to_onnx(model, [("B", 6)])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        exported = to_onnx(model, [("B", 6)])
     batch = _batches(6)[0]
     session = ort.InferenceSession(exported.SerializeToString())
     (actual,) = session.run(None, {"in_0": batch})
     np.testing.assert_allclose(actual, np.asarray(model(batch)), rtol=1e-5, atol=1e-5)
+
+
+def test_a_model_can_return_its_variables() -> None:
+    graphdef, state = nnx.split(_Counter())
+
+    def step(state: nnx.State, x: jax.Array) -> tuple[jax.Array, nnx.State]:
+        counter = nnx.merge(graphdef, state)
+        return counter(x), nnx.state(counter)
+
+    _assert_steps_match(step, state, _batches(3))
 
 
 @pytest.mark.parametrize(

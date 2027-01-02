@@ -586,7 +586,7 @@ def test_flip_sequences_web_export_declares_the_index_grid(tmp_path: Path):
     assert passed_web, web_msg
 
 
-def test_allclose_warns_about_other_types(tmp_path: Path):
+def test_allclose_compares_the_types(tmp_path: Path):
     path = tmp_path / "model.onnx"
     inputs = [np.ones(3, np.float32)]
     to_onnx(
@@ -595,11 +595,9 @@ def test_allclose_warns_about_other_types(tmp_path: Path):
         return_mode="file",
         output_path=path,
     )
-    with pytest.warns(FutureWarning, match="expected float32, got int32") as caught:
-        assert allclose(lambda x: x * 2, path, inputs)[0]
-    assert caught[0].filename == __file__
-    with pytest.warns(FutureWarning, match="expected float32, got int32"):
-        assert not allclose(lambda x: x * 3, path, inputs)[0]
+    matches, message = allclose(lambda x: x * 2, path, inputs)
+    assert not matches
+    assert "type mismatch (expected float32, got int32)" in message
 
 
 @pytest.mark.parametrize("x64", [False, True])

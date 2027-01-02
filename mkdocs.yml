@@ -130,6 +130,8 @@ nav:
   - About:
       - Roadmap: about/roadmap.md
       - Past Versions: about/past_versions.md
+      - Migrating to 1.0: about/migration.md
+      - Compatibility: about/compatibility.md
       - Validation Results: about/validation_results.md
       - Contributing: about/contributing.md
       - Acknowledgements: about/acknowledgements.md

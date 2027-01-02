@@ -59,13 +59,12 @@ for batch in (1, 3, 8):
 `allclose` runs the file with ONNX Runtime on the CPU, with one thread and
 without graph optimizations. For each output it checks that
 
-- the shapes are equal,
+- the shapes and the dtypes are equal,
 - floating-point values satisfy `|jax - onnx| <= atol + rtol * |onnx|`, where
   NaN matches NaN,
 - integers and booleans are equal.
 
-The defaults are `rtol=1e-3` and `atol=1e-5`. If a dtype is different, `allclose` gives a
-warning. From version 1.0, it will return `False` then.
+The defaults are `rtol=1e-3` and `atol=1e-5`.
 
 Two options select what your application uses:
 
@@ -94,7 +93,7 @@ larger differences are known.
 
 ## Check an installation
 
-This command exports 16 small JAX, Flax and Equinox models, runs them with several
+This command exports 17 small JAX, Flax and Equinox models, runs them with several
 input sizes and compares the results with JAX. It needs no checkout of the
 repository:
 
@@ -102,8 +101,8 @@ repository:
 python -m jax2onnx.validation
 ```
 
-The models cover attention with a cache, recurrent layers, control flow and random
-numbers. On the CPU, the command runs them with and without graph
+The models cover attention with a cache, recurrent layers, training steps, control
+flow and random numbers. On the CPU, the command runs them with and without graph
 optimizations. Options add other opsets and runtimes, and write a report:
 
 ```bash

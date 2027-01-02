@@ -85,6 +85,8 @@ class TracedProgram:
 
     closed: ClosedJaxpr
     state: tuple[CarriedState, ...] = ()
+    # The Flax NNX layers that change their state because they are in training mode.
+    training: tuple[str, ...] = ()
 
 
 def trace_module_state(function: Callable[..., Any], *specs: Any) -> TracedProgram:

@@ -21,10 +21,7 @@ from jax2onnx._compat.jax import JaxprEqn
 from jax2onnx.converter.typing_support import LoweringContextProtocol
 from jax2onnx.plugins.jax.random import _threefry as tf
 from jax2onnx.plugins.jax.random._onnx_random import uniform_bits
-from jax2onnx.plugins.jax.random._prng_mode import (
-    announce_random_numbers,
-    threefry_enabled,
-)
+from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
 
 
 def _lower_threefry_bits(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
@@ -108,6 +105,7 @@ def _lower_threefry_bits(ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
     testcases=[
         {
             "testcase": "random_bits_uint32",
+            "prng_mode": "onnx",
             "callable": lambda: jax.random.bits(
                 jax.random.PRNGKey(0), (4,), dtype=jax.numpy.uint32
             ),
@@ -156,7 +154,6 @@ class RandomBitsPlugin(PrimitiveLeafPlugin):
         if threefry_enabled():
             _lower_threefry_bits(ctx, eqn)
             return
-        announce_random_numbers()
         # The result also has the axes of the keys, which jax.vmap adds.
         (out_var,) = eqn.outvars
         bits = uniform_bits(

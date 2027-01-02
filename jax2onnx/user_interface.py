@@ -91,8 +91,8 @@ from jax2onnx._comparison import (
     without_state,
 )
 from jax2onnx._compat.jax import preserve_precision_globals
+from jax2onnx._operator_schemas import check_operators
 from jax2onnx._web import WebRuntimeError
-from jax2onnx.plugins._announcements import announcements
 from jax2onnx.plugins._module_state import call_with_state
 from jax2onnx.converter.conversion_api import (
     InputSpec,
@@ -474,8 +474,9 @@ def to_onnx(
             becomes a `uint32` input with the words of the key.
         input_params: Keyword arguments for `fn`, such as
             `{"deterministic": True}`. They are fixed at export. Only a flag, `True`
-            or `False`, that a dropout layer or an ONNX function receives as an
-            argument of the same name becomes a graph input.
+            or `False`, that a dropout layer, an attention layer with dropout or an
+            ONNX function receives as an argument of the same name becomes a graph
+            input.
         model_name: Name of the ONNX graph.
         opset: Target ONNX opset.
         record_primitive_calls_file: Path of a file to which the export writes each
@@ -500,9 +501,9 @@ def to_onnx(
             jax2onnx prefers for its accuracy. `"prefer_native"` uses the operators
             `LayerNormalization`, `GroupNormalization` and `RMSNormalization` where
             possible, `"force_decomposed"` always uses basic operators.
-        prng_mode: `"onnx"` exports `jax.random` with the random operators of ONNX,
-            which ignore the key. `"threefry"` produces the same random bits as JAX
-            for the same key. From version 1.0, `"threefry"` is the default.
+        prng_mode: `"threefry"` produces the same random bits as JAX for the same
+            key. `"onnx"` exports `jax.random` with the random operators of ONNX,
+            which ignore the key.
         state: Weights to export as named graph inputs with a saved default, one
             `StateInput` for each array.
         allow_unused_state: Leave out arrays in `state` that the exported model
@@ -681,7 +682,6 @@ def to_onnx(
         preserve_precision_globals(),
         _explain_state_value_errors(state_inputs is not None),
         prng_mode_scope(normalized_prng_mode),
-        announcements() as changes,
     ):
         result = to_onnx_impl(
             fn=export_fn,
@@ -701,11 +701,6 @@ def to_onnx(
             assemble=arguments.assemble,
         )
         postprocess_ir_model(result)
-    model_inputs = {value.name for value in result.graph.inputs}
-    for change, new_input in changes.items():
-        if new_input not in model_inputs:
-            # The level skips the decorator of this function.
-            warnings.warn(change.value, FutureWarning, stacklevel=3)
 
     protected: set[ir.Value] = set()
     if state_inputs is not None:
@@ -715,6 +710,7 @@ def to_onnx(
         )
     orient_four_bit_weights(result.graph, protected)
     number_nodes(result)
+    check_operators(result)
     if normalized_mode == "ir":
         return result
     if normalized_mode == "file":
@@ -818,8 +814,8 @@ def allclose(
     """
     Compare an exported model in ONNX Runtime with the JAX function.
 
-    The function compares the shapes and values of all outputs, and warns if a dtype
-    is different. By default, ONNX Runtime runs on the CPU without graph optimizations.
+    The function compares the shapes, dtypes and values of all outputs. By default,
+    ONNX Runtime runs on the CPU without graph optimizations.
     If `fn` changes the state of a Flax module, the exported model starts with the
     present state, too, and the new state is also compared. `fn` keeps its old state.
     ONNX Runtime Web always starts with the state that is stored in the model.
@@ -927,7 +923,6 @@ def allclose(
         rtol=rtol,
         atol=atol,
         outputs_as_nchw=outputs_as_nchw or (),
-        warn_about_types=True,
     ).problem
     return problem is None, problem or "Outputs match within tolerance."
 

@@ -164,12 +164,20 @@ def test_modules_may_use_nnx_transforms(kind: Callable[..., Any], use: str) -> N
 
 class _TrainingNorm(nnx.Module):
     def __init__(self, rngs: nnx.Rngs) -> None:
-        # Another axis than the last one uses the implementation of Flax.
-        self.norm = nnx.BatchNorm(4, axis=0, rngs=rngs)
+        self.norm = nnx.BatchNorm(3, rngs=rngs)
 
     @nnx.jit
     def __call__(self, x: jax.Array) -> jax.Array:
         return self.norm(x)
+
+
+class _TrainingDropout(nnx.Module):
+    def __init__(self, rngs: nnx.Rngs) -> None:
+        self.dropout = nnx.Dropout(0.5, rngs=rngs)
+
+    @nnx.remat
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return self.dropout(x)
 
 
 class _Cache(nnx.Module):
@@ -206,12 +214,12 @@ class _Containers(nnx.Module):
     def __init__(self, rngs: nnx.Rngs) -> None:
         table = {"sum": jnp.zeros(3), "count": 0}
         self.table, self.same_table = nnx.data(table), nnx.data(table)
-        self.steps = nnx.data(([jnp.ones(3)], 1))
-        self.cache = nnx.Cache({"last": jnp.zeros(3)})
+        self.steps = nnx.data(([jnp.ones(3), jnp.ones(3)], 1))
+        self.cache = nnx.Cache({"last": jnp.zeros(3), "first": jnp.zeros(3)})
 
     def __call__(self, x: jax.Array) -> jax.Array:
         self.table["sum"] = self.table["sum"] * 0.5 + x.sum(axis=0)
-        self.steps[0].append(self.same_table["sum"] * 2)
+        self.steps[0][1] = self.same_table["sum"] * 2
         self.cache["last"] = self.cache["last"] + x[0]
         self.cache["first"] = x[-1]
         return x + self.steps[0][-1] * self.cache["last"] + self.cache["first"]
@@ -298,8 +306,37 @@ def test_a_result_can_be_a_part_of_the_changed_model(
         session = ort.InferenceSession(exported.SerializeToString())
         actual = session.run(None, {session.get_inputs()[0].name: x})
         expected = jax.tree.leaves(program(model, jnp.asarray(x)))
-        for value, wanted in zip(actual, expected, strict=True):
+        for value, wanted in zip(actual[: len(expected)], expected, strict=True):
             np.testing.assert_allclose(value, wanted, rtol=1e-6)
+        others = [value.name for value in session.get_outputs()][len(expected) :]
+        assert all(name.startswith("new_state.") for name in others)
+
+
+class _Positions(nnx.Module):
+    """Stores a table that it needs again."""
+
+    def __init__(self) -> None:
+        self.tables: dict[int, jax.Array] = {}
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        size = x.shape[-1]
+        if size not in self.tables:
+            self.tables[size] = jnp.sin(jnp.arange(float(size)))
+        return x + self.tables[size]
+
+
+@onnx_function
+class _FunctionPositions(_Positions):
+    pass
+
+
+@pytest.mark.parametrize("kind", [_Positions, _FunctionPositions])
+def test_a_stored_table_is_not_lost(kind: type[_Positions]) -> None:
+    model = kind()
+    exported = to_onnx(lambda x: model(model(x)), [(4, 3)])
+    assert model.tables == {}
+    x = np.random.default_rng(0).normal(size=(4, 3)).astype(np.float32)
+    np.testing.assert_allclose(_run(exported, x), model(model(jnp.asarray(x))), 1e-6)
 
 
 class _Tree(nnx.Module):
@@ -353,7 +390,7 @@ def test_results_inside_of_a_function_can_be_captured(options: dict[str, Any]) -
 @onnx_function
 class _FunctionNorm(nnx.Module):
     def __init__(self, rngs: nnx.Rngs) -> None:
-        self.norm = nnx.BatchNorm(4, axis=0, rngs=rngs)
+        self.norm = nnx.BatchNorm(3, rngs=rngs)
 
     def __call__(self, x: jax.Array) -> jax.Array:
         return self.norm(x)
@@ -367,12 +404,21 @@ class _FunctionTraining(nnx.Module):
         return self.block(x)
 
 
-@pytest.mark.parametrize("kind", [_TrainingNorm, _FunctionTraining])
-def test_new_statistics_go_from_run_to_run(kind: Callable[..., Any]) -> None:
+@pytest.mark.parametrize(
+    ("kind", "state"),
+    [
+        (_TrainingNorm, ["norm.mean", "norm.var"]),
+        (_FunctionTraining, ["norm.mean", "norm.var"]),
+        (_TrainingDropout, ["dropout.rngs.count"]),
+    ],
+)
+def test_layers_in_training_mode_pass_on_their_state(
+    kind: Callable[..., Any], state: list[str]
+) -> None:
     generator = np.random.default_rng(0)
     inputs = [generator.normal(size=(4, 3)).astype(np.float32) for _ in range(3)]
     model = assert_runs_match_jax(lambda: kind(nnx.Rngs(0)), inputs, atol=1e-5)
-    names = ["in_0", "state.norm.mean", "state.norm.var"]
+    names = ["in_0", *(f"state.{name}" for name in state)]
     assert [value.name for value in model.graph.input] == names
 
 

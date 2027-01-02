@@ -122,14 +122,24 @@ _RANDOM_CASES: dict[str, tuple[Callable[[], jax.Array], np.dtype[Any]]] = {
 
 
 @pytest.mark.parametrize("name", _RANDOM_CASES)
-def test_random_exports_run_on_onnx_runtime_at_opset_21(name: str) -> None:
-    # CPU ONNX Runtime 1.31 has no kernels for the opset-22 versions of the
-    # random operators, so opset 21 is the newest opset whose random exports
-    # it loads. See the kernel-gap table in docs/about/dependencies.md.
+def test_onnx_random_operators_run_on_onnx_runtime_at_opset_21(name: str) -> None:
+    # CPU ONNX Runtime 1.32 has no kernels for the opset-22 versions of the
+    # random operators, so opset 21 is the newest opset whose models it loads
+    # with prng_mode="onnx". See the kernel-gap table in docs/about/dependencies.md.
     fn, dtype = _RANDOM_CASES[name]
-    (sample,) = _run(to_onnx(fn, [], opset=21))
+    (sample,) = _run(to_onnx(fn, [], opset=21, prng_mode="onnx"))
 
     assert sample.shape == (64,) and sample.dtype == dtype
+
+
+@pytest.mark.parametrize("name", ["normal", "bernoulli", "bits"])
+@pytest.mark.parametrize("opset", [18, 21, 23, 24])
+def test_random_exports_run_on_onnx_runtime_by_default(name: str, opset: int) -> None:
+    fn, dtype = _RANDOM_CASES[name]
+    (sample,) = _run(to_onnx(fn, [], opset=opset))
+
+    assert sample.dtype == dtype
+    np.testing.assert_allclose(sample, np.asarray(fn()), rtol=1e-6, atol=1e-6)
 
 
 @pytest.mark.parametrize("dtype", [np.float16, np.float32, np.float64])

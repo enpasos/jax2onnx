@@ -8,13 +8,12 @@ from flax import nnx
 from flax.nnx.nn import dtypes as nnx_dtypes
 import onnx_ir as ir
 
-from jax2onnx.plugins._announcements import Change, announce
 from jax2onnx.converter.typing_support import (
     IRBuilderProtocol,
     LoweringContextProtocol,
 )
 from jax2onnx.ir_utils import numpy_dtype_to_ir
-from jax2onnx._compat.jax import JaxprEqn, Primitive, ShapedArray, Tracer
+from jax2onnx._compat.jax import JaxprEqn, Primitive, ShapedArray
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
     construct_and_call,
@@ -470,14 +469,20 @@ class BatchNormPlugin(PrimitiveLeafPlugin):
             *,
             mask: Any | None = None,
         ) -> Any:
+            requested = (
+                self.use_running_average
+                if use_running_average is None
+                else use_running_average
+            )
             if (
-                # ONNX normalizes the second axis, where the lowering expects
-                # the last axis of the input.
-                not is_last_axis(self.axis, x.ndim)
-                or self.promote_dtype is not nnx_dtypes.promote_dtype
-            ):
+                # Training mode normalizes with the statistics of the batch and
+                # updates the running statistics; only Flax's own code does both.
+                not requested
+                or not is_last_axis(self.axis, x.ndim)
                 # Promotion hooks can also change values. Let the framework
                 # execute a custom hook once, with its original operands.
+                or self.promote_dtype is not nnx_dtypes.promote_dtype
+            ):
                 return orig_fn(
                     self, x, use_running_average=use_running_average, mask=mask
                 )
@@ -497,11 +502,7 @@ class BatchNormPlugin(PrimitiveLeafPlugin):
             x, mean, var, scale, bias = self.promote_dtype(
                 (x, mean, var, scale, bias), dtype=self.dtype
             )
-            del mask  # selects the statistics of the batch, which are not used here
-            if use_running_average is None:
-                use_running_average = self.use_running_average
-            if not isinstance(use_running_average, Tracer) and not use_running_average:
-                announce(Change.BATCH_NORM)
+            del mask  # selects the batch statistics, which are not used here
 
             # IMPORTANT: build defaults with NumPy so they become initializers
             # (no traced ops like Concat/Expand).

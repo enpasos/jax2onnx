@@ -337,8 +337,10 @@ def test_an_export_leaves_the_variables_of_a_bound_module() -> None:
     session = ort.InferenceSession(
         first.SerializeToString(), providers=["CPUExecutionProvider"]
     )
-    actual = session.run(None, {"in_0": _X})
-    for value, wanted in zip(actual, jax.tree.leaves(program(_X)), strict=True):
+    expected = jax.tree.leaves(program(_X))
+    # The new state comes after the results.
+    actual = session.run(None, {"in_0": _X})[: len(expected)]
+    for value, wanted in zip(actual, expected, strict=True):
         np.testing.assert_allclose(value, wanted, rtol=1e-5, atol=1e-5)
 
 

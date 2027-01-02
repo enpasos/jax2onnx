@@ -466,17 +466,126 @@ def test_a_fixed_weight_cannot_change() -> None:
         to_onnx(model, [(4, 3)], state=state)
 
 
-# ------------------------------------------------------- setup of Flax Linen modules
+# ------------------------------- State in containers, arguments, results, and Linen
 
 
-def _counted(model: Callable[[jax.Array], jax.Array]) -> Any:
-    """Use ``model`` together with a Flax NNX module that changes its state.
+class _Table(nnx.Module):
+    """Two attributes and a variable hold dictionaries and lists."""
 
-    Until version 1.0, a program with bound Flax Linen modules only passes on their state
-    if it could not be exported before.
-    """
-    count = _Count()
-    return lambda x: model(x) + count(x)
+    def __init__(self) -> None:
+        table = {"sum": jnp.zeros(3), "calls": 0}
+        self.table, self.same_table = nnx.data(table), nnx.data(table)
+        self.steps = nnx.data(([jnp.ones(3), jnp.ones(3)], 1))
+        self.cache = nnx.Cache({"last": jnp.zeros(3)})
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        self.table["sum"] = self.table["sum"] * 0.5 + x.sum(axis=0)
+        self.table["calls"] += 1
+        self.steps[0][1] = self.steps[0][0] * self.same_table["sum"]
+        result = x + self.steps[0][1] * self.cache["last"] * self.table["calls"]
+        self.cache["last"] = x[0]
+        return result
+
+
+@onnx_function
+class _FunctionTable(_Table):
+    pass
+
+
+@pytest.mark.parametrize("kind", [_Table, _FunctionTable])
+def test_the_content_of_dictionaries_and_lists_is_state(kind: type[_Table]) -> None:
+    model = assert_runs_match_jax(kind, _INPUTS, rtol=1e-5, atol=1e-5)
+    state = ["cache.last", "steps.0.1", "table.calls", "table.sum"]
+    assert _names(model.graph.input) == ["in_0", *(f"state.{name}" for name in state)]
+
+
+def test_a_result_can_also_be_state() -> None:
+    class Average(nnx.Module):
+        def __init__(self) -> None:
+            self.mean = nnx.Variable(jnp.zeros(3))
+
+        def __call__(self, x: jax.Array) -> jax.Array:
+            self.mean[...] = 0.5 * (self.mean[...] + x[0])
+            return self.mean[...]
+
+    model = assert_runs_match_jax(Average, _INPUTS)
+    assert _names(model.graph.output) == ["out_0", "new_state.mean"]
+
+
+def test_an_input_can_become_the_state() -> None:
+    class Difference(nnx.Module):
+        def __init__(self) -> None:
+            self.last = nnx.Variable(jnp.zeros((4, 3)))
+
+        def __call__(self, x: jax.Array) -> jax.Array:
+            result = x - self.last[...]
+            self.last[...] = x
+            return result
+
+    model = assert_runs_match_jax(Difference, _INPUTS)
+    assert _names(model.graph.output) == ["out_0", "new_state.last"]
+
+
+def test_a_module_can_be_an_argument() -> None:
+    def program(x: jax.Array, model: _Record) -> jax.Array:
+        return model(x) * 2
+
+    exported = to_onnx(program, [(4, 3), _Record()])
+    assert _names(exported.graph.input) == ["in_0", "in_1.largest"]
+    assert _names(exported.graph.output) == ["out_0", "new_in_1.largest"]
+
+
+class _LinenAverage(nn.Module):
+    @nn.compact
+    def __call__(self, x: jax.Array) -> jax.Array:
+        x = nn.Dense(3)(x)
+        mean = self.variable("cache", "mean", jnp.zeros, 3)
+        mean.value = 0.5 * (mean.value + x.mean(axis=0))
+        return x - mean.value
+
+
+def test_a_bound_linen_model_has_state() -> None:
+    def create() -> Callable[[jax.Array], jax.Array]:
+        module = nn.Sequential([_LinenAverage(), nn.relu, _LinenAverage()])
+        variables = module.init(jax.random.key(0), jnp.ones((4, 3)))
+        return module.bind(variables, mutable=["cache"])
+
+    model = assert_runs_match_jax(create, _INPUTS, rtol=1e-5, atol=1e-5)
+    state = ["state.layers_0.mean", "state.layers_2.mean"]
+    assert _names(model.graph.input) == ["in_0", *state]
+
+
+def test_a_first_call_of_a_bound_linen_model_can_create_the_state() -> None:
+    module = _LinenAverage()
+    variables = module.init(jax.random.key(0), jnp.ones((4, 3)))
+
+    def create() -> nn.Module:
+        return module.bind({"params": variables["params"]}, mutable=["cache"])
+
+    def called() -> nn.Module:
+        model = create()
+        model(jnp.ones((4, 3)))
+        return model
+
+    with pytest.raises(
+        UnfaithfulExportError, match="or replaces its state 'mean'"
+    ) as e:
+        to_onnx(create(), [(4, 3)])
+    once, copy, _ = e.value.choices
+    assert "call the model once before the export" in once
+    assert "model.apply(variables, x, mutable=...)" in copy
+    assert_runs_match_jax(called, _INPUTS, rtol=1e-5, atol=1e-5)
+
+
+def test_a_bound_linen_model_can_create_a_table() -> None:
+    class Positions(nn.Module):
+        @nn.compact
+        def __call__(self, x: jax.Array) -> jax.Array:
+            table = self.variable("cache", "table", lambda: jnp.sin(jnp.arange(3.0)))
+            return x + table.value
+
+    exported = to_onnx(Positions().bind({}, mutable=["cache"]), [(4, 3)])
+    assert _names(exported.graph.input) == ["in_0"]
 
 
 class _SetupState(nn.Module):
@@ -525,7 +634,7 @@ def test_setup_of_a_linen_model_finds_the_present_state(
         model = module.bind(variables, mutable=["cache"])
         if is_called:
             model(jnp.ones((4, 3)))
-        return _counted(model)
+        return model
 
     assert_runs_match_jax(create, _INPUTS, rtol=1e-5, atol=1e-5)
     matches, message = allclose(create(), _exported(create, tmp_path), [_INPUTS[0]])
@@ -566,13 +675,62 @@ def test_setup_that_uses_a_value_of_the_first_call_is_explained(
         model = module.bind(variables, mutable=["cache"])
         if is_called:
             model(jnp.ones((4, 3)))
-        return _counted(model)
+        return model
 
     with pytest.raises(UnfaithfulExportError, match="that the call has computed") as e:
         to_onnx(create(is_called=False), [(4, 3)])
     assert e.value.operation == "_Offset at 'offset'"
     assert "call the model once before the export" in e.value.choices[0]
     assert_runs_match_jax(create, _INPUTS)
+
+
+class _LinenNoise(nn.Module):
+    @nn.compact
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return x + jax.random.normal(self.make_rng("noise"), x.shape)
+
+
+class _LinenOffset(nn.Module):
+    """Draws its numbers only once."""
+
+    def setup(self) -> None:
+        self.offset = jax.random.normal(self.make_rng("noise"), (3,))
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return x + self.offset
+
+
+class _LinenOffsets(nn.Module):
+    """The ``setup`` of a layer draws numbers when the layer is used for the first time."""
+
+    first: nn.Module = _LinenOffset()
+    second: nn.Module = _LinenOffset()
+
+    @nn.compact
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return self.first(x)
+
+    def both(self, x: jax.Array) -> jax.Array:
+        return self.second(self(x))
+
+
+@pytest.mark.parametrize("is_called", [False, True])
+def test_a_bound_linen_model_that_draws_numbers_is_explained(is_called: bool) -> None:
+    def bound(kind: type[nn.Module]) -> Any:
+        model = kind().bind({}, rngs={"noise": jax.random.key(0)})
+        if is_called:  # Flax gives the module another scope with the same numbers.
+            model(jnp.ones((4, 3)))
+        return model
+
+    with pytest.raises(UnfaithfulExportError, match="other random numbers") as caught:
+        to_onnx(bound(_LinenNoise), [(4, 3)])
+    assert caught.value.operation == "_LinenNoise"
+    assert len(caught.value.choices) == 2
+    # These programs have the same numbers in every call, or new ones in every run.
+    assert_runs_match_jax(lambda: bound(_LinenOffset), _INPUTS)
+    assert_runs_match_jax(lambda: bound(_LinenOffsets).both, _INPUTS)
+    assert_runs_match_jax(lambda: lambda x: bound(_LinenNoise)(x), _INPUTS)
+    to_onnx(bound(_LinenNoise), [(4, 3)], prng_mode="onnx")
 
 
 # ----------------------------------------------------------------------- allclose
@@ -703,6 +861,15 @@ class _Appending(nnx.Module):
         return x * 2
 
 
+class _Inserting(nnx.Module):
+    def __init__(self) -> None:
+        self.table = nnx.data({"sum": jnp.zeros(3)})
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        self.table["last"] = x[0]
+        return x
+
+
 class _Separating(nnx.Module):
     """``nnx.jit`` gives each of the two attributes its own dictionary."""
 
@@ -734,6 +901,7 @@ class _Separating(nnx.Module):
             "it creates or replaces its state 'steps'",
         ),
         (_Separating, "_Separating", "it creates or replaces its state 'first.sum'"),
+        (_Inserting, "_Inserting", "it creates or replaces its state 'table.last'"),
     ],
 )
 def test_other_changes_are_explained(

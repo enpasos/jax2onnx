@@ -7,8 +7,8 @@ import numpy as np
 from flax import linen as nn
 
 from jax2onnx._compat.jax import Primitive
-from jax2onnx.plugins._announcements import Change, announce
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
+from jax2onnx.plugins.flax._axes import is_last_axis
 from jax2onnx.plugins.flax.nnx import batch_norm as nnx_batch_norm
 from jax2onnx.plugins.flax.test_utils import linen_to_nnx
 from jax2onnx.plugins.plugin_system import (
@@ -230,17 +230,9 @@ class BatchNormPlugin(nnx_batch_norm.BatchNormPlugin):
                     mask=mask,
                 )
 
-            axis = getattr(self, "axis", -1)
-            if not isinstance(axis, int):
-                return call_orig(
-                    self,
-                    x,
-                    use_running_average=requested_use_running_average,
-                    mask=mask,
-                )
-            if axis < 0:
-                axis += x.ndim
-            if axis != x.ndim - 1:
+            # Training mode normalizes with the statistics of the batch and
+            # updates the running statistics; only Flax's own code does both.
+            if not use_running_average or not is_last_axis(self.axis, x.ndim):
                 return call_orig(
                     self,
                     x,
@@ -313,7 +305,7 @@ class BatchNormPlugin(nnx_batch_norm.BatchNormPlugin):
                     num_features = int(shape[0])
                     break
             if num_features is None:
-                maybe_dim = x.shape[axis]
+                maybe_dim = x.shape[-1]
                 if isinstance(maybe_dim, (int, np.integer)):
                     num_features = int(maybe_dim)
             if num_features is None:
@@ -347,8 +339,6 @@ class BatchNormPlugin(nnx_batch_norm.BatchNormPlugin):
                 bias = np.zeros((num_features,), dtype=np_dtype)
                 bias_is_default = True
 
-            if not use_running_average:
-                announce(Change.BATCH_NORM)
             return prim.bind(
                 x,
                 scale,

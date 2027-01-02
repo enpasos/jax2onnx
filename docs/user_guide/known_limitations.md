@@ -12,7 +12,7 @@ implement every operator for every dtype.
 | Layers in training mode | [Choose the mode before the export](faithful_inference.md#inference-or-training-mode) |
 | Variable dimensions | [Fix the sizes that some operations need](#variable-dimensions) |
 | `jnp.linalg` | [Check signs and supported sizes](#linear-algebra) |
-| Random numbers | [Export with `opset=21`, or use `prng_mode="threefry"`](#random-numbers) |
+| Random numbers | [Use opset 18 or newer, and the default generator of JAX](#random-numbers) |
 | Complex numbers | [Avoid the listed operations](#complex-numbers) |
 | Token or array positions that can be invalid | [Check or limit them](#positions-outside-of-an-array) |
 | Large updates such as `x.at[i].add(y)` | [Say if no position repeats](#repeated-positions) |
@@ -20,8 +20,8 @@ implement every operator for every dtype.
 | `float16` weights with `state=`, or `float16` state that changes | [Use ONNX Runtime 1.30 or newer](#float16-state-inputs) |
 | Quantized layers | [Check the target CPU and the opset](quantization_qdq.md#limits) |
 
-This page describes version 0.24.0. Earlier versions have more limits; the
-[Roadmap](../about/roadmap.md#current-version-0240) lists the changes.
+This page describes version 1.0.0, which is in development. Earlier versions have more
+limits; the [Roadmap](../about/roadmap.md) lists the changes.
 
 Statements about ONNX Runtime refer to the CPU and to version 1.32.0, unless
 another version is named.
@@ -76,7 +76,7 @@ least the following opset:
 
 | Function | Minimum opset |
 | --- | ---: |
-| `jax.random` with `prng_mode="threefry"`, and `split`, `fold_in` and `key` in both modes | 18 |
+| `jax.random` with the default `prng_mode`, and `split`, `fold_in` and `key` in both modes | 18 |
 | `lax.bitcast_convert_type` between integers and floating-point types, `jnp.signbit` | 18 |
 | `jnp.fft` | 17 |
 | `bfloat16` values in `lax.cond`, `lax.scan` and `lax.while_loop` | 16 |
@@ -193,16 +193,17 @@ variable size.
 
 [`prng_mode`](api.md#random-numbers) selects one of two implementations:
 
-| | `"onnx"` (default) | `"threefry"` |
+| | `"threefry"` (default) | `"onnx"` |
 | --- | --- | --- |
-| Samples | Have the distribution of JAX, but ignore the key and can differ in each run | Use the same random bits as JAX for the same key |
-| Opset | At most 21, because ONNX Runtime 1.32.0 has no kernels for the newer random operators | At least 18 |
-| Nodes for one `normal` | A few | About 200 |
+| Samples | Use the same random bits as JAX for the same key | Have the distribution of JAX, but ignore the key and can differ in each run |
+| Opset | At least 18 | At most 21, because ONNX Runtime 1.32.0 has no kernels for the newer random operators |
+| Nodes for one `normal` | About 200 | A few |
 
 `split`, `fold_in` and `key` use Threefry in both modes.
 
 Threefry needs JAX's default settings: keys of the `threefry2x32` generator and
-`jax_threefry_partitionable=True`.
+`jax_threefry_partitionable=True`. With other settings, the export raises
+`UnfaithfulExportError`.
 
 `multivariate_normal(method="eigh")` can return other samples than JAX, because the
 [sign of an eigenvector](#linear-algebra) is arbitrary. The default method does not

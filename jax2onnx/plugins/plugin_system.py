@@ -263,21 +263,6 @@ def with_prng_key(seed: int | Callable[[Any], int]) -> _FactoryValue:
     return _FactoryValue(_build, metadata={"rng_trace": trace})
 
 
-class _DynamicParamWrapper:
-    """Legacy hashable value wrapper retained for primitive-specific plugins."""
-
-    __slots__ = ("value",)
-
-    def __init__(self, value: Any) -> None:
-        self.value = value
-
-    def __hash__(self) -> int:  # pragma: no cover - trivial
-        return hash(id(self.value))
-
-    def __eq__(self, other: object) -> bool:  # pragma: no cover - trivial
-        return isinstance(other, _DynamicParamWrapper) and other.value is self.value
-
-
 class _ConstructAndCall:
     __slots__ = ("_ctor", "_args", "_kwargs", "_dtype", "_instance")
     __jax2onnx_factory__ = True

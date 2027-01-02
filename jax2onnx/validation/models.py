@@ -347,6 +347,33 @@ def _nnx_lstm(dtype: Any) -> Any:
     )
 
 
+def _nnx_batch_norm_training(dtype: Any) -> Any:
+    from flax import nnx
+
+    def normalize(
+        x: jax.Array, mean: jax.Array, variance: jax.Array
+    ) -> tuple[jax.Array, jax.Array, jax.Array]:
+        layer = nnx.BatchNorm(6, dtype=dtype, param_dtype=dtype, rngs=nnx.Rngs(0))
+        layer.mean[...] = mean
+        layer.var[...] = variance
+        result = layer(x, use_running_average=False)
+        return result, layer.mean[...], layer.var[...]
+
+    return (
+        normalize,
+        [
+            _specification(dtype, "batch", 6),
+            _specification(dtype, 6),
+            _specification(dtype, 6),
+        ],
+        lambda size: [
+            _normal(dtype, size, 6),
+            _normal(dtype, 6),
+            np.square(_normal(dtype, 6)) + np.asarray(0.5, dtype),
+        ],
+    )
+
+
 # --- Flax Linen ----------------------------------------------------------------
 
 
@@ -542,7 +569,6 @@ MODELS: Final[tuple[ValidationModel, ...]] = (
         "JAX",
         "Top-k sampling with a random key as input",
         _jax_sampling,
-        options={"prng_mode": "threefry"},
     ),
     ValidationModel(
         "jax_kalman_filter",
@@ -591,6 +617,13 @@ MODELS: Final[tuple[ValidationModel, ...]] = (
     ),
     ValidationModel(
         "nnx_lstm", "Flax NNX", "Recurrent layer with an LSTM cell", _nnx_lstm
+    ),
+    ValidationModel(
+        "nnx_batch_norm_training",
+        "Flax NNX",
+        "Training step that returns the updated statistics",
+        _nnx_batch_norm_training,
+        sizes=(2, 7),
     ),
     ValidationModel(
         "linen_cnn",

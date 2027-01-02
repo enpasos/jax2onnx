@@ -58,9 +58,9 @@ from jax2onnx._compat.jax import (
 from jax2onnx.converter.faithfulness import UnfaithfulExportError
 from jax2onnx.converter.pytree_io import keep_order, path_name
 from jax2onnx.converter.source_names import SourceNames, active_source_names
-from jax2onnx.plugins._announcements import Change, announce
 from jax2onnx.plugins._module_state import CallState as CallStateProtocol
 from jax2onnx.plugins._module_state import make_call_jaxpr, name_in_errors
+from jax2onnx.plugins.jax.random._prng_mode import random_choices
 
 _DOCS: Final[str] = (
     "https://enpasos.github.io/jax2onnx/user_guide/faithful_inference/"
@@ -156,6 +156,15 @@ class Location(_Named):
         """Describe the innermost module around the part."""
         return _owner_of(self.owner, self.names)
 
+    @property
+    def is_training(self) -> bool:
+        """Whether ``model.eval()`` would keep this state from changing."""
+        flag = {nnx.BatchStat: "use_running_average", nnx.RngCount: "deterministic"}
+        name = flag.get(type(self.owner))
+        if name is None:
+            return False
+        return getattr(_module_around(self.owner, self.names)[0], name, None) is False
+
     def inside(self, path: _Path) -> Location:
         return replace(self, parts=(*self.parts, path_name(path)))
 
@@ -205,8 +214,6 @@ class Assignment:
     # It is None if the next call does not find the array at the place of an old one.
     place: Place | None
     old: Any  # None if it is an array of the trace
-    # Until version 1.0, the export only announces what it will do with this change.
-    is_announced: bool
     random_count: int | None = None
 
 
@@ -221,15 +228,6 @@ def changed_structure(
         "the next.",
         [choice, location.COPY_CHOICE, FUNCTIONAL_CHOICE],
     )
-
-
-def report_structure(
-    location: Location | LinenLocation, is_announced: bool, choice: str = ONCE_CHOICE
-) -> None:
-    """Report a change that the exported model loses."""
-    if not is_announced:
-        raise changed_structure(location, choice)
-    announce(Change.NEW_STATE)
 
 
 def used_counters(jaxpr: Jaxpr, results: int) -> set[int]:
@@ -534,7 +532,6 @@ class StateChanges:
         self._surrounding = surrounding
         self._outside = outside  # The trace that continues after this one.
         self._level = current_trace_level()
-        self._arguments: list[SourceNames] = []
         self._variables: list[tuple[SavedVariable, SourceNames]] = []
         self._positions: dict[int, int] = {}
         self._modules: list[tuple[SavedModule, SourceNames]] = []
@@ -595,10 +592,8 @@ class StateChanges:
             changes = changes._surrounding
         return value
 
-    def watch(self, names: SourceNames, is_argument: bool = False) -> None:
+    def watch(self, names: SourceNames) -> None:
         """Take the modules of a callable, or of its argument, into the current trace."""
-        if is_argument:
-            self._arguments.append(names)
         for value in names.objects:
             if id(value) in self._watched:
                 continue
@@ -673,10 +668,24 @@ class StateChanges:
     def watches_linen(self) -> bool:
         return bool(self._linen)
 
-    @property
-    def has_drawn(self) -> bool:
-        """Whether a bound Flax Linen model has drawn random numbers."""
-        return any(scope.has_drawn for scope in self._linen_scopes.values())
+    def check_draws(self) -> None:
+        """Raise an error if a call of a bound Flax Linen model drew random numbers.
+
+        Flax counts the draws in Python and hashes the number, so the count cannot be an
+        input of the exported model.
+        """
+        for root, scope in self._linen_scopes.items():
+            if scope.has_drawn:
+                _, module = self._linen_models[root][0]
+                raise UnfaithfulExportError(
+                    type(module).__name__,
+                    "this bound Flax Linen model draws other random numbers in each call. "
+                    "The exported model would use the same ones each time.",
+                    random_choices(
+                        "call model.apply in the exported function instead, with the key "
+                        "as an argument if each run needs other numbers"
+                    ),
+                )
 
     def _saved_linen(self) -> Iterator[SavedLinenModule | SavedLinenScope]:
         yield from self._linen.values()
@@ -819,12 +828,12 @@ class StateChanges:
             elif not isinstance(container.owner, nnx.Intermediate):
                 arrays = container.new_arrays()
                 if arrays is None:
-                    report_structure(container.location, True)
-                for key, *array in arrays or ():
+                    raise changed_structure(container.location)
+                for key, *array in arrays:
                     location = container.location.inside((DictKey(key),))
                     found.append(
                         self._assignment(
-                            container.container, key, location, True, None, *array
+                            container.container, key, location, None, *array
                         )
                     )
         for index, (saved, names) in enumerate(self._variables):
@@ -838,7 +847,6 @@ class StateChanges:
                 Location(names, variable),
                 saved.value,
                 variable.get_raw_value(),
-                is_announced=names in self._arguments,
                 counter=counter,
             )
         for module, names in self._modules:
@@ -848,8 +856,7 @@ class StateChanges:
                     continue  # Recorded with sow or perturb, for inspection only.
                 if is_length(module.module, name):
                     if before[name] != after[name]:
-                        location = Location(names, module.module)
-                        report_structure(location, names in self._arguments)
+                        raise changed_structure(Location(names, module.module))
                     continue
                 found += self._compared(
                     module.module,
@@ -857,7 +864,6 @@ class StateChanges:
                     Location(names, module.module, (name,)),
                     before.get(name, _REMOVED),
                     after.get(name, _REMOVED),
-                    is_announced=names in self._arguments,
                 )
         found += self._assigned_linen_variables()
         found.sort(key=lambda assigned: assigned[0].random_count is not None)
@@ -980,9 +986,7 @@ class StateChanges:
                 ):
                     continue
                 location = place.inside((DictKey(name),))
-                yield from self._compared(
-                    dictionary, name, location, old, new, is_announced=True
-                )
+                yield from self._compared(dictionary, name, location, old, new)
 
     def _compared(
         self,
@@ -992,7 +996,6 @@ class StateChanges:
         old: Any,
         new: Any,
         *,
-        is_announced: bool = False,
         counter: int | None = None,
     ) -> list[tuple[Assignment, Any, Any]]:
         """The new arrays under ``key``; report any other change."""
@@ -1004,10 +1007,9 @@ class StateChanges:
                 new, nnx.Variable
             )
             choice = _WRITE_CHOICE if is_replaced else ONCE_CHOICE
-            report_structure(location, is_announced, choice)
+            raise changed_structure(location, choice)
         return [
-            self._assignment(owner, key, location, is_announced, counter, *array)
-            for array in arrays or ()
+            self._assignment(owner, key, location, counter, *array) for array in arrays
         ]
 
     def _assignment(
@@ -1015,7 +1017,6 @@ class StateChanges:
         owner: object,
         key: Hashable,
         location: Location | LinenLocation,
-        is_announced: bool,
         counter: int | None,
         path: _Path,
         old: Any,
@@ -1026,7 +1027,6 @@ class StateChanges:
             location.inside(path),
             None if is_new else self._place(owner, key, path),
             None if isinstance(old, Tracer) else old,
-            is_announced,
             counter,
         )
         return assignment, old, new
@@ -1041,8 +1041,10 @@ def _full_name(
     return ".".join(part for part in parts if part) or "state"
 
 
-def _owner_of(value: nnx.Variable[Any] | nnx.Pytree, names: SourceNames) -> str:
-    """Describe the innermost module that holds ``value``."""
+def _module_around(
+    value: nnx.Variable[Any] | nnx.Pytree, names: SourceNames
+) -> tuple[nnx.Module | None, str]:
+    """The innermost module that holds ``value``, and its path."""
     exported = active_source_names()
     if exported is not None and exported.path(value) is not None:
         names = exported
@@ -1055,11 +1057,19 @@ def _owner_of(value: nnx.Variable[Any] | nnx.Pytree, names: SourceNames) -> str:
     for length in range(len(parts), -1, -1):
         location = ".".join(parts[:length])
         if location in modules:
-            kind = type(modules[location])
-            library = kind.__module__.startswith("flax.nnx")
-            name = f"nnx.{kind.__name__}" if library else kind.__name__
-            return f"{name} at '{location}'" if location else name
-    return "The function"
+            return modules[location], location
+    return None, ""
+
+
+def _owner_of(value: nnx.Variable[Any] | nnx.Pytree, names: SourceNames) -> str:
+    """Describe the innermost module that holds ``value``."""
+    module, location = _module_around(value, names)
+    if module is None:
+        return "The function"
+    kind = type(module)
+    library = kind.__module__.startswith("flax.nnx")
+    name = f"nnx.{kind.__name__}" if library else kind.__name__
+    return f"{name} at '{location}'" if location else name
 
 
 _CHANGES: ContextVar[StateChanges | None] = ContextVar(
@@ -1128,7 +1138,7 @@ def watch_argument(value: Any) -> None:
     """Include the modules in an argument of the exported callable."""
     changes = _CHANGES.get()
     if changes is not None:
-        changes.watch(SourceNames(value), is_argument=True)
+        changes.watch(SourceNames(value))
 
 
 def is_watched(value: object) -> bool:

@@ -332,7 +332,7 @@ class _Noisy(nnx.Module):
 
 
 def test_names_in_a_program_with_random_numbers() -> None:
-    model = to_onnx(_Noisy(), [("B", 4)], prng_mode="threefry")
+    model = to_onnx(_Noisy(), [("B", 4)])
     scopes = _scopes(to_onnx(_Net(), [("B", 4)]))
     assert {"noise", "noise/normal", *scopes} == set(_scopes(model))
 

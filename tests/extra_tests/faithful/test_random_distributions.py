@@ -1,6 +1,6 @@
 # tests/extra_tests/faithful/test_random_distributions.py
 
-"""With ``prng_mode="threefry"``, a key gives the samples of JAX."""
+"""A key gives the samples of JAX, for the distributions of ``jax.random``."""
 
 from __future__ import annotations
 
@@ -74,20 +74,12 @@ _BASIC = ("binomial", "gamma", "normal", "permutation", "randint", "uniform")
 _BASIC += ("poisson with a small rate", "poisson with a large rate")
 
 
-def _assert_samples_match(name: str, rtol: float, atol: float) -> None:
-    def sample(words: jax.Array) -> Any:
-        return _SAMPLERS[name](jax.random.wrap_key_data(words))
-
-    words = np.asarray(jax.random.key_data(jax.random.key(3)))
-    assert_matches_jax(sample, words, rtol=rtol, atol=atol, prng_mode="threefry")
-
-
 @pytest.mark.parametrize("name", list(_SAMPLERS))
 def test_samples_match_jax(name: str) -> None:
-    _assert_samples_match(name, 2e-4, 1e-5)
+    assert_matches_jax(_SAMPLERS[name], jax.random.key(3), rtol=2e-4, atol=1e-5)
 
 
 @pytest.mark.parametrize("name", _BASIC)
 def test_float64_samples_match_jax(name: str) -> None:
     with jax.enable_x64(True):
-        _assert_samples_match(name, 1e-9, 1e-9)
+        assert_matches_jax(_SAMPLERS[name], jax.random.key(3), rtol=1e-9, atol=1e-9)

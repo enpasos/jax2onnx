@@ -9,7 +9,6 @@ from dataclasses import dataclass
 import math
 import os
 from typing import Any, Final, Literal
-import warnings
 
 import jax
 import jax.numpy as jnp
@@ -293,13 +292,8 @@ def compare_outputs(
     rtol: float,
     atol: float,
     outputs_as_nchw: Collection[int] = (),
-    warn_about_types: bool = False,
 ) -> Comparison:
-    """Compare the outputs of a model with the expected ones.
-
-    With ``warn_about_types``, an output of another type is converted to the expected
-    type, with a warning.
-    """
+    """Compare the outputs of a model with the expected ones."""
     if len(expected) != len(got):
         return Comparison(
             f"Output count mismatch (expected {len(expected)}, got {len(got)})",
@@ -318,17 +312,11 @@ def compare_outputs(
             ("shape", reference.shape, output.shape),
             ("type", reference.dtype, output.dtype),
         ):
-            if wanted == found:
-                continue
-            difference = f"{label} {kind} mismatch (expected {wanted}, got {found})"
-            if kind == "shape" or not warn_about_types:
-                return Comparison(difference, math.nan)
-            warnings.warn(
-                f"{difference}. In version 1.0, allclose returns False for this.",
-                FutureWarning,
-                stacklevel=4,  # past allclose and its decorator
-            )
-            output = output.astype(wanted)
+            if wanted != found:
+                return Comparison(
+                    f"{label} {kind} mismatch (expected {wanted}, got {found})",
+                    math.nan,
+                )
         output, reference = _comparable(output), _comparable(reference)
         if not np.issubdtype(np.result_type(reference, output), np.inexact):
             if problem is None and not np.array_equal(reference, output):

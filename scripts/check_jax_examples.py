@@ -190,9 +190,7 @@ class Example:
         options.log_severity_level = 4
         try:
             with contextlib.redirect_stdout(io.StringIO()):
-                model = to_onnx(
-                    self.function(), arrays, opset=opset, prng_mode="threefry"
-                )
+                model = to_onnx(self.function(), arrays, opset=opset)
             session = ort.InferenceSession(
                 model.SerializeToString(), options, providers=["CPUExecutionProvider"]
             )

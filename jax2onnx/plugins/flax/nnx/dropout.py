@@ -19,11 +19,14 @@ from jax2onnx.plugins.plugin_system import (
     with_rng_seed,
 )
 
-from jax2onnx.plugins._dropout import lower_dropout, register_dropout_primitive
+from jax2onnx.plugins._dropout import (
+    lower_dropout,
+    register_dropout_primitive,
+    uses_onnx_dropout,
+)
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
 
 from jax2onnx.plugins._post_check_onnx_graph import expect_graph as EG
-from jax2onnx.plugins.flax._flag_announcements import announce_flag
 
 from flax import nnx
 
@@ -246,21 +249,22 @@ class DropoutPlugin(PrimitiveLeafPlugin):
 
     @staticmethod
     def _make_patch(orig_fn: Callable[..., Any] | None) -> Callable[..., Any]:
-        del orig_fn
-
         def patched(
             self: nnx.Dropout,
-            x: Any,
+            inputs: Any,
+            *,
             deterministic: Any | None = None,
             rngs: Any | None = None,
         ) -> Any:
-            if rngs is not None:
-                announce_flag(deterministic)
-                raise NotImplementedError("Flax draws the mask from the given rngs")
             call_time = deterministic is not None
+            flag = deterministic if call_time else self.deterministic
+            if orig_fn is not None and not uses_onnx_dropout(
+                "deterministic", flag, call_time=call_time
+            ):
+                return orig_fn(self, inputs, deterministic=deterministic, rngs=rngs)
             return DropoutPlugin._PRIM.bind(
-                x,
-                deterministic if call_time else self.deterministic,
+                inputs,
+                flag,
                 rate=float(self.rate),
                 call_time=call_time,
                 broadcast_dims=tuple(self.broadcast_dims),

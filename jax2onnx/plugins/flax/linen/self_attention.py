@@ -10,7 +10,7 @@ from flax import linen as nn
 
 from jax2onnx._compat.jax import Primitive, ShapedArray
 from jax2onnx.plugins._patching import AssignSpec, MonkeyPatchSpec
-from jax2onnx.plugins.flax._flag_announcements import announce_flag, attention_layer
+from jax2onnx.plugins.flax._attention_dropout import attention_layer, deciding_flag
 from jax2onnx.plugins.flax.test_utils import linen_to_nnx
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -185,11 +185,10 @@ class SelfAttentionPlugin(PrimitiveLeafPlugin):
 
             dropout_rate = float(getattr(self, "dropout_rate", 0.0))
             if dropout_rate != 0.0:
-                announce_flag(deterministic)
                 det = deterministic
                 if det is None:
                     det = getattr(self, "deterministic", None)
-                if det is not True:
+                if det is not True or deciding_flag(deterministic) is not None:
                     return orig_fn(self, inputs, *args, **kwargs)
 
             attention_fn = getattr(self, "attention_fn", None)

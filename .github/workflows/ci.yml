@@ -216,6 +216,7 @@ jobs:
         JAX_PLATFORMS: cpu
       run: |
         poetry run pytest -q \
+          tests/extra_tests/framework/test_compatibility.py \
           tests/extra_tests/framework/test_validation.py \
           tests/extra_tests/faithful \
           tests/extra_tests/converter/test_error_messages.py \

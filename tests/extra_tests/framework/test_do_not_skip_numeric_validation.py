@@ -17,8 +17,6 @@ _Metadata = Dict[str, object]
 # the graph yet (document the reason beside the metadata entry).
 _ALLOWED_SKIP_CASES: set[tuple[str, str, str]] = {
     ("primitives.eqx", "dropout", "eqx_dropout_training_mode"),
-    ("examples.eqx", "MlpExample", "mlp_training_mode"),
-    ("examples.eqx", "MlpExample", "mlp_batched_training_mode"),
     # The random operators of ONNX do not follow the JAX key.
     ("primitives.nn", "truncated_normal", "random_truncated_normal_onnx"),
     (

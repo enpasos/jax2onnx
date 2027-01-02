@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Final, TypeVar
 
@@ -33,7 +33,6 @@ from jax2onnx._compat.jax import (
 from jax2onnx.converter.faithfulness import UnfaithfulExportError
 from jax2onnx.converter.pytree_io import leaves_with_paths
 from jax2onnx.converter.source_names import SourceNames, active_source_names
-from jax2onnx.plugins._announcements import Change, announce
 from jax2onnx.plugins._function_calls import computed_from_inputs
 from jax2onnx.plugins._module_state import (
     CarriedState,
@@ -41,18 +40,16 @@ from jax2onnx.plugins._module_state import (
     TracedProgram,
     name_in_errors,
 )
-from jax2onnx.plugins.jax.random._prng_mode import (
-    announce_random_numbers,
-    threefry_enabled,
-)
+from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
 
 from ._module_state import (
     ONCE_CHOICE,
     Assignment,
+    Location,
     Place,
     StateChanges,
+    changed_structure,
     interrupt_setup,
-    report_structure,
     same_constant,
     used_counters,
     watch_argument,
@@ -82,8 +79,6 @@ class _Change:
     new: Any  # The atom of the new value.
     # Whether an input or a result of the function has the new value.
     is_available: bool
-    # Whether the export stopped here before version 0.24.
-    is_lost: bool
 
     @property
     def place(self) -> Place:
@@ -117,9 +112,8 @@ class _Trace:
                 result = function(*values[: len(specs)])
                 if names is not None and changes.watches_linen:
                     names.search_again()  # ``setup`` can have computed arrays.
-                if changes.has_drawn:
-                    # The counter of the calls is a number that Flax hashes in Python.
-                    announce_random_numbers(Change.REPEATED_NUMBERS)
+                if threefry_enabled():
+                    changes.check_draws()
                 # The variables in the result get their old values back after this.
                 results = dict(leaves_with_paths(result))
                 # A number of a returned module is an array if it is an input here.
@@ -143,12 +137,10 @@ class _Trace:
         count = len(closed.jaxpr.outvars) - len(assignments) - sum(is_traced)
         others = sum(a.random_count is None for a in assignments)
         # The next random numbers of the model matter only if something depends on them.
-        lost_counters: set[int] = set()
-        used: set[int] = set()
+        counters: set[int] = set()
         if threefry_enabled():  # The random operators of ONNX ignore the key.
-            in_calls = changes.counts_in_calls
-            lost_counters = used_counters(closed.jaxpr, count) | in_calls
-            used = used_counters(closed.jaxpr, count + others) | in_calls
+            counters = used_counters(closed.jaxpr, count + others)
+            counters |= changes.counts_in_calls
         closed = without_marks(closed)
         jaxpr = closed.jaxpr
         self.closed = closed
@@ -162,25 +154,19 @@ class _Trace:
         for assignment, new, traced in zip(assignments, sources[count:], is_traced):
             old = next(olds) if traced else None
             counter = assignment.random_count
-            if new is old or (counter is not None and counter not in used):
+            if new is old or (counter is not None and counter not in counters):
                 continue
             is_constant, value = constant_atom(closed, new)
             if is_constant and same_constant(assignment.old, value):
                 continue
-            is_available = id(new) in known
             if assignment.place is None:
                 # A program can create what it needs again, such as a table of positions.
                 if computed is None:
                     computed = computed_from_inputs(jaxpr)
                 if id(new) in computed:
-                    report_structure(
-                        assignment.location, is_available or assignment.is_announced
-                    )
+                    raise changed_structure(assignment.location)
                 continue
-            is_lost = not (is_available or assignment.is_announced) and (
-                counter is None or counter in lost_counters
-            )
-            self.changes.append(_Change(assignment, old, new, is_available, is_lost))
+            self.changes.append(_Change(assignment, old, new, id(new) in known))
 
     def state(self) -> list[_Change]:
         """The changes that the next run has to know.
@@ -347,29 +333,18 @@ def _present_value(change: _Change, value: Any, spec: jax.ShapeDtypeStruct) -> A
     return converted
 
 
-def _keeps_outputs(changes: Sequence[_Change]) -> bool:
-    """Whether the exported model must not get further outputs.
-
-    Until version 1.0, this is so if the model could be exported before.
-    """
-    return not any(change.is_lost for change in changes)
-
-
 def trace_module_state(function: Callable[..., Any], *specs: Any) -> TracedProgram:
     """Trace ``function``. The arrays that it changes in modules become inputs and results."""
     first = _Trace(function, specs, {})
-    if not first.changes:
-        return first.program()
-    if not _keeps_outputs(first.changes):
-        last, values = _later_calls(function, specs, first)
-        return last.program(last.state(), values)
-    try:
-        state = _later_calls(function, specs, first)[0].state()
-    except Exception:
-        state = first.changes
-    if state:
-        announce(Change.STATE)
-    return first.program()
+    last, values = _later_calls(function, specs, first)
+    locations = [change.assignment.location for change in last.changes]
+    training = [
+        location.operation
+        for location in locations
+        if isinstance(location, Location) and location.is_training
+    ]
+    program = last.program(last.state(), values)
+    return replace(program, training=tuple(dict.fromkeys(training)))
 
 
 def call_with_state(

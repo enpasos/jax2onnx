@@ -1,13 +1,13 @@
 # Faithful Inference
 
-An exported model should compute what the JAX function computes. Some layers behave
-differently during training, and some functions change state, for example a cache. This
-page shows how to export both.
+An exported model computes what the JAX function computes. This includes state, random
+numbers and [precision](api.md#dtypes-and-precision). Where ONNX cannot do the same, the
+[export stops](#if-the-export-stops) with an `UnfaithfulExportError`.
 
 ## Inference or training mode
 
-BatchNorm, Dropout and similar layers have a mode for training and one for inference. Set
-the mode for inference before the export:
+Layers such as BatchNorm and Dropout behave differently during training. The exported model
+has the mode of your model. For inference, set it before the export:
 
 | Library | Inference mode |
 | --- | --- |
@@ -15,17 +15,10 @@ the mode for inference before the export:
 | Flax Linen | The arguments `deterministic=True` and `use_running_average=True` |
 | Equinox | `eqx.nn.inference_mode(model)` |
 
-In training mode, these layers can differ from JAX:
-
-| Layer in training mode | Exported model |
-| --- | --- |
-| BatchNorm of Flax | Uses the stored statistics, as in inference mode |
-| Dropout | Draws its own mask in each run and ignores the key |
-| `nnx.dot_product_attention` with dropout | Leaves the dropout out |
-
-From version 1.0, they compute the same as in JAX. The new statistics and the new random
-state of a Flax NNX model are then [passed on to the next run](#state-that-changes). Until
-then, a `FutureWarning` names the layers that are affected.
+A Flax NNX model starts in training mode, so the export gives a warning if you forget this.
+In training mode, BatchNorm uses the statistics of the batch and Dropout draws a mask, as in
+JAX. The new statistics and the random state are [passed on to the next
+run](#state-that-changes).
 
 ## State that changes
 
@@ -98,6 +91,9 @@ def linen_step(cache, token):
 linen_decoder = to_onnx(linen_step, [variables["cache"], (1, 1, 8)])
 ```
 
+A bound model, such as `layer.bind(variables, mutable=["cache"])`, changes its own
+variables. Its state becomes inputs and outputs in the same way as for Flax NNX.
+
 **Equinox.** Layers with state take and return an `eqx.nn.State`:
 
 ```python
@@ -166,31 +162,21 @@ otherwise raises an `UnfaithfulExportError`, which names the module and the stat
 | Reads the state in Python code, for example `if self.calls > 3:` | Use JAX operations such as `jnp.where` |
 | Creates the state, if only the first call does this | Call the model once before the export |
 | Replaces a variable by a new one | Write into the variable that exists: `self.mean[...] = mean` |
+| Draws random numbers in a bound Flax Linen model | Call `apply` in the exported function, with the key as an argument |
 
 A script can read `error.operation`, `error.difference` and `error.choices`. The error is
 a `NotImplementedError`.
 
-### Models that do not pass on their state yet
+## Random numbers
 
-Models that version 0.23 could already export keep their inputs and outputs until version
-1.0. A `FutureWarning` appears if such a model does not return its new state. This
-concerns
-
-- a bound Flax Linen model with variables that it may change,
-- a Flax NNX module that changes only the content of a dictionary or list,
-- a module that is an argument of the exported function, and
-- new state that is also a result or an argument of the exported function.
-
-From version 1.0, these models pass on their state, or the export stops as described above.
-Until then, return the state yourself. If every run may start with the same state, call a
-copy of the Flax NNX module, or `apply` of Flax Linen. The inputs and outputs then stay the
-same in version 1.0.
+By default, the same key gives the same random bits as in JAX.
+[Random numbers](api.md#random-numbers) shows how to pass a new key with each call.
 
 ## A flag that selects the mode at run time
 
-A flag in `input_params` becomes an input of the model if a dropout layer or an
-[ONNX function](onnx_functions.md) receives it as an argument of the same name. For a
-dropout layer, this is `deterministic` in Flax and `inference` in Equinox:
+A flag in `input_params` becomes an input of the model if a dropout layer, an attention
+layer with dropout or an [ONNX function](onnx_functions.md) receives it as an argument of
+the same name. For a layer, this is `deterministic` in Flax and `inference` in Equinox:
 
 ```python
 dropout = nnx.Dropout(0.1, rngs=nnx.Rngs(0))
@@ -204,15 +190,9 @@ switchable = to_onnx(drop, [("B", 30)], input_params={"deterministic": True})
 print([value.name for value in switchable.graph.input])  # ['in_0', 'deterministic']
 ```
 
-If the flag is false, the model draws its own mask with the same rate. The flag keeps the
-value that it has during the export if
-
-- Python code needs it, as in `if deterministic:`,
-- only an attention layer receives it, or
-- the call of an `nnx.Dropout` layer also passes `rngs`.
-
-From version 1.0, the flag becomes an input of the model in the last two cases, too. Until
-then, a `FutureWarning` announces this.
+If the flag is false, the model uses the `Dropout` operator of ONNX. It draws its own mask
+with the same rate and does not follow the key of JAX. A flag that Python code needs, as in
+`if deterministic:`, keeps the value that it has during the export.
 
 jax2onnx recognizes the flag by its name and its value. A layer that always receives this
 value under the same name follows the flag, too. To prevent this, export with the other

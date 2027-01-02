@@ -76,7 +76,7 @@ in place, so export a copy made between two steps with `nnx.clone(model)`.
 | Option | Effect |
 | --- | --- |
 | `opset` | Target ONNX opset, 23 by default. Some functions need a [newer opset](known_limitations.md#minimum-opsets). |
-| `input_params` | Keyword arguments for the function, such as `{"deterministic": True}`. They are fixed at export. Only a [flag](faithful_inference.md#a-flag-that-selects-the-mode-at-run-time) that a dropout layer or an ONNX function receives as an argument of the same name becomes a graph input. |
+| `input_params` | Keyword arguments for the function, such as `{"deterministic": True}`. They are fixed at export. Only a [flag](faithful_inference.md#a-flag-that-selects-the-mode-at-run-time) that a dropout layer, an attention layer with dropout or an ONNX function receives as an argument of the same name becomes a graph input. |
 | `input_names`, `output_names` | Names of the graph inputs and outputs, instead of the [default names](#names-of-inputs-and-outputs). |
 | `inputs_as_nchw`, `outputs_as_nchw` | Use [NCHW layout](layout_optimization.md) for the listed inputs or outputs. |
 | `state`, `allow_unused_state` | Export weights as [named inputs](state_inputs.md). |
@@ -105,8 +105,8 @@ pytree, each of its arrays adds its path. With `input_names=["params", "x"]`, th
 the first argument are called `params.encoder.kernel` and so on. `output_names` can also
 hold one name per array.
 
-[State that a Flax NNX model changes](faithful_inference.md#state-that-changes) follows
-after the other inputs and outputs. The names contain its path in the model, for example
+[State that a model changes](faithful_inference.md#state-that-changes) follows after the
+other inputs and outputs. The names contain its path in the model, for example
 `state.cache_index` and `new_state.cache_index`. If the function uses several models, the
 path starts with the name of the model, as in `state.encoder.cache_index`.
 
@@ -168,11 +168,8 @@ JAX configuration instead of overriding it:
 
 | `prng_mode` | Samples | Key |
 | --- | --- | --- |
-| `"onnx"` (default) | ONNX random operators | Ignored; each run can give new samples |
-| `"threefry"` | JAX's own generator | Same key, same random bits as in JAX |
-
-From version 1.0, `"threefry"` is the default. Until then, the export gives a
-`FutureWarning` if this changes the model. To choose now, pass `prng_mode`.
+| `"threefry"` (default) | JAX's own generator | Same key, same random bits as in JAX |
+| `"onnx"` | ONNX random operators | Ignored; each run can give new samples |
 
 To draw other numbers with each call, make the key an input of the function. In the
 model, a key consists of its two `uint32` words:
@@ -186,7 +183,7 @@ def sample(key):
 
 
 key = jax.random.key(42)
-sampler = to_onnx(sample, [key], input_names=["key"], prng_mode="threefry")
+sampler = to_onnx(sample, [key], input_names=["key"])
 session = ort.InferenceSession(
     sampler.SerializeToString(), providers=["CPUExecutionProvider"]
 )
@@ -197,13 +194,13 @@ np.testing.assert_allclose(draw, sample(key), rtol=1e-6, atol=1e-6)
 
 The random streams of a Flax NNX model change with each call. With `"threefry"`, the
 exported model [passes them on](faithful_inference.md#state-that-changes) to its next run.
-A bound Flax Linen model counts its draws in Python, so the exported model repeats the
-numbers of the first call. Call `model.apply` in the exported function instead, with the
-key as an argument.
+A bound Flax Linen model counts its draws in Python, so the export stops. Call
+`model.apply` in the exported function instead, with the key as an argument.
 
 The random bits match JAX exactly. Floating-point samples can differ by
 rounding. [Random numbers](known_limitations.md#random-numbers) lists the
-requirements of both modes.
+requirements of both modes. Before version 1.0, `"onnx"` was
+[the default](../about/migration.md#random-numbers).
 
 ## Normalization representation
 

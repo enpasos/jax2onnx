@@ -43,8 +43,10 @@ These rules keep both parts separate and the exports correct:
 - **The target opset decides, not the installed runtime.** A model is often exported on
   one machine and run on another.
 - **State that a module changes becomes an input and an output.** An ONNX model has no
-  memory. If an update cannot be passed on, the export stops: an error is better than a
-  model that computes something else.
+  memory.
+- **An export stops if the model would lose something.** An error is better than a
+  model that computes something else. This applies to state that cannot be passed on,
+  invalid nodes and internal errors.
 - **A call of an `@onnx_function` is recorded when it happens.** Python code can change
   weights between two calls. If the function was traced later, both calls would use the
   last weights.
@@ -74,7 +76,7 @@ These rules keep both parts separate and the exports correct:
 | `plugins/plugin_system.py` | Registers plugins, activates their patches, implements `@onnx_function` |
 | `plugins/_function_calls.py` | Records the calls of decorated functions |
 | `plugins/_module_state.py`, `plugins/flax/_module_state.py`, `_carried_state.py` | Find the arrays that a call changes in Flax modules, and turn them into inputs and outputs |
-| `plugins/_announcements.py` | Contains the warnings about what version 1.0 will do differently |
+| `_operator_schemas.py` | Compares every node with the operators of the target opset |
 | `_comparison.py`, `validation/` | Compares exported models with JAX |
 | `_web/` | Runs models with ONNX Runtime Web |
 | `_compat/jax.py` | Contains everything that differs between JAX versions |
@@ -136,9 +138,8 @@ describes how values get into such a graph.
 6. The inputs and outputs get their final names. An internal value with such a name is
    renamed.
 
-An error in the optimizer does not stop the export. It is logged, and the graph
-keeps the changes made before the error. An error in step 3 or 4 stops the export,
-because the model could be invalid or wrong.
+An error in any of these steps stops the export, because the model could be invalid or
+wrong.
 
 ### 5. Export
 
@@ -147,7 +148,9 @@ because the model could be invalid or wrong.
 2. State inputs get their default values.
 3. 4-bit weights are reordered, if the user allows it.
 4. The nodes of each scope are numbered from 0.
-5. The model is converted to protobuf and saved, depending on `return_mode`.
+5. Every node is compared with the operators of the target opset. An invalid node stops
+   the export.
+6. The model is converted to protobuf and saved, depending on `return_mode`.
 
 ## Where to make a change
 
@@ -168,5 +171,4 @@ because the model could be invalid or wrong.
 | `J2O_PRINT_JAXPR=1` | Prints the JAXPR |
 | `to_onnx(..., record_primitive_calls_file="calls.json")` | Writes all equations and their plugins to this file |
 | `JAX2ONNX_ENABLE_STACKTRACE_METADATA=1` | [Stores in each node](../user_guide/stacktrace_metadata.md) which plugin and which line of your code created it |
-| `JAX2ONNX_STRICT_OPTIMIZER_FAILURES=1` | Raises errors of the optimizer |
 | `JAX2ONNX_IROPT_DEBUG=1` | Prints the optimizer passes and their changes |

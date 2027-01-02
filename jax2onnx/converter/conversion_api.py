@@ -21,6 +21,7 @@ import inspect
 import logging
 import os
 import re
+import warnings
 
 import jax
 from jax import export as jax_export
@@ -85,7 +86,6 @@ InputSpec = Union[jax.ShapeDtypeStruct, ShapeTupleSpec]
 
 _ORT_SAFE_IR_VERSION: int = 10
 _LOGGER: logging.Logger = logging.getLogger(__name__)
-_STRICT_OPTIMIZER_FAILURES_ENV: str = "JAX2ONNX_STRICT_OPTIMIZER_FAILURES"
 _NHWC_TO_NCHW_PERM: tuple[int, int, int, int] = (0, 3, 1, 2)
 _NCHW_TO_NHWC_PERM: tuple[int, int, int, int] = (0, 2, 3, 1)
 _UNDECIDED_SIZES_NOTE: str = (
@@ -93,6 +93,11 @@ _UNDECIDED_SIZES_NOTE: str = (
     'accepts only some sizes, name them in the shape of the input: "4*H" stands for a '
     'multiple of 4, and "T + 7" for at least 8. For a largest size, use '
     "jax.export.symbolic_shape with constraints."
+)
+_TRAINING_NOTE: str = (
+    "The exported model computes what JAX computes in this mode. For inference, call "
+    "model.eval() before the export: https://enpasos.github.io/jax2onnx/user_guide/"
+    "faithful_inference/#inference-or-training-mode"
 )
 _current_eqn_scope: Callable[..., object] = _lowering_dispatch.current_eqn_scope
 _staged_lowering_metadata: Callable[..., object] = (
@@ -112,6 +117,7 @@ class _TraceResult:
     # The inputs of ``fn``. Those for the state that it changes follow.
     arguments: int
     state: tuple[CarriedState, ...]
+    training: tuple[str, ...]
 
 
 # ---------------------------
@@ -208,39 +214,6 @@ def _validate_layout_indices(
         seen.add(idx)
         normalized.append(idx)
     return tuple(normalized)
-
-
-def _log_nonfatal_stage_failure(stage: str, exc: BaseException) -> None:
-    _LOGGER.warning("%s skipped after %s: %s", stage, type(exc).__name__, exc)
-    _LOGGER.debug("Nonfatal export failure in %s", stage, exc_info=exc)
-
-
-def _env_flag_enabled(name: str) -> bool:
-    value = os.getenv(name)
-    if value is None:
-        return False
-    return value.strip().lower() not in {"", "0", "false", "no", "off"}
-
-
-def _resolve_strict_optimizer_failures(
-    strict_optimizer_failures: Optional[bool],
-) -> bool:
-    if strict_optimizer_failures is not None:
-        return strict_optimizer_failures
-    return _env_flag_enabled(_STRICT_OPTIMIZER_FAILURES_ENV)
-
-
-def _optimize_graph_with_failure_policy(
-    model: ir.Model,
-    *,
-    strict_optimizer_failures: Optional[bool],
-) -> None:
-    try:
-        optimize_graph(model)
-    except Exception as exc:
-        if _resolve_strict_optimizer_failures(strict_optimizer_failures):
-            raise
-        _log_nonfatal_stage_failure("optimize_graph", exc)
 
 
 # Deprecated compatibility alias for TYPE_CHECKING-only legacy plugin imports.
@@ -356,7 +329,6 @@ def _build_and_finalize_ir_model(
     *,
     model_name: str,
     protective_clone: bool,
-    strict_optimizer_failures: Optional[bool] = None,
 ) -> ir.Model:
     ir_model = ctx.builder.to_ir_model(
         name=model_name,
@@ -370,10 +342,7 @@ def _build_and_finalize_ir_model(
         for function in ir_model.functions.values()
     }
 
-    _optimize_graph_with_failure_policy(
-        ir_model,
-        strict_optimizer_failures=strict_optimizer_failures,
-    )
+    optimize_graph(ir_model)
 
     # Not an optimization: a failure here must stop the export instead of
     # leaving a model that the target opset rejects.
@@ -386,11 +355,7 @@ def _build_and_finalize_ir_model(
         name_results(function.graph, names)
     seed_nested_random_operators(ir_model)
 
-    try:
-        _finalize_model_value_shapes(ir_model)
-    except Exception as exc:
-        _log_nonfatal_stage_failure("finalize_model_value_shapes", exc)
-
+    _finalize_model_value_shapes(ir_model)
     raise_ir_version_for_dtypes(ir_model)
     return ir_model
 
@@ -673,6 +638,7 @@ def _trace_to_jaxpr(
         output_names=traced_output_names,
         arguments=count,
         state=program.state,
+        training=program.training,
     )
 
 
@@ -699,7 +665,6 @@ def to_onnx(
     input_names: Optional[Sequence[str]] = None,
     output_names: Optional[Sequence[str]] = None,
     normalization_mode: str = "auto",
-    strict_optimizer_failures: Optional[bool] = None,
     state: Optional[StateInputs] = None,
     source: Optional[Callable[..., Any]] = None,
     assemble: Callable[[Sequence[Any]], Sequence[Any]] = tuple,
@@ -727,6 +692,13 @@ def to_onnx(
             output_names=output_names,
             source=source,
             assemble=assemble,
+        )
+    if trace.training:
+        layers = ", ".join(trace.training[:3])
+        others = f" and {count} more" if (count := len(trace.training) - 3) > 0 else ""
+        warnings.warn(
+            f"In training mode: {layers}{others}. {_TRAINING_NOTE}",
+            stacklevel=4,  # past the public function and its decorator
         )
     # Typed PRNG keys have no ONNX dtype; in every prng_mode they travel as
     # their uint32 key data.
@@ -758,7 +730,6 @@ def to_onnx(
         ctx,
         model_name=model_name,
         protective_clone=protective_clone,
-        strict_optimizer_failures=strict_optimizer_failures,
     )
     _name_and_store_state(model, trace, state, input_names, output_names is not None)
     return model

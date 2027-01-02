@@ -22,10 +22,7 @@ from jax2onnx._compat.jax import (
     ShapedArray,
 )
 from jax2onnx.plugins.jax.random._onnx_random import uniform_numbers
-from jax2onnx.plugins.jax.random._prng_mode import (
-    announce_random_numbers,
-    threefry_enabled,
-)
+from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
 from jax2onnx.plugins.jax.random._threefry import Shape, normalized_shape
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -120,6 +117,7 @@ def _draw_largest(
     testcases=[
         {
             "testcase": "random_categorical_logits_batch",
+            "prng_mode": "onnx",
             "callable": lambda logits: jax.random.categorical(
                 jax.random.PRNGKey(0), logits
             ),
@@ -142,6 +140,7 @@ def _draw_largest(
         },
         {
             "testcase": "random_categorical_logits_batch_opset23",
+            "prng_mode": "onnx",
             "callable": lambda logits: jax.random.categorical(
                 jax.random.PRNGKey(0), logits
             ),
@@ -163,6 +162,7 @@ def _draw_largest(
         },
         {
             "testcase": "random_categorical_logits_rank3",
+            "prng_mode": "onnx",
             "callable": lambda logits: jax.random.categorical(
                 jax.random.PRNGKey(0), logits
             ),
@@ -197,6 +197,7 @@ def _draw_largest(
         },
         {
             "testcase": "random_categorical_logits_rank3_opset23",
+            "prng_mode": "onnx",
             "callable": lambda logits: jax.random.categorical(
                 jax.random.PRNGKey(0), logits
             ),
@@ -234,6 +235,7 @@ def _draw_largest(
         },
         {
             "testcase": "random_categorical_logits_symbolic_batch",
+            "prng_mode": "onnx",
             "callable": lambda logits: jax.random.categorical(
                 jax.random.PRNGKey(0), logits
             ),
@@ -254,6 +256,7 @@ def _draw_largest(
         },
         {
             "testcase": "random_categorical_logits_symbolic_batch_opset23",
+            "prng_mode": "onnx",
             "callable": lambda logits: jax.random.categorical(
                 jax.random.PRNGKey(0), logits
             ),
@@ -291,7 +294,6 @@ class RandomCategoricalPlugin(PrimitiveLeafPlugin):
         return ShapedArray(logits.shape[:-1], np.dtype(jnp.result_type(int)))
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
-        announce_random_numbers()
         (_, logits_var), (out_var,) = eqn.invars, eqn.outvars
         shape = normalized_shape(logits_var.aval.shape)
         logits = cast_value_to_dtype(

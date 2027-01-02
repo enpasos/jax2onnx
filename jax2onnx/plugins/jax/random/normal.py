@@ -21,10 +21,7 @@ from jax2onnx._compat.jax import (
     ShapedArray,
 )
 from jax2onnx.plugins.jax.random._onnx_random import draw
-from jax2onnx.plugins.jax.random._prng_mode import (
-    announce_random_numbers,
-    threefry_enabled,
-)
+from jax2onnx.plugins.jax.random._prng_mode import threefry_enabled
 from jax2onnx.plugins.jax.random._threefry import normalized_shape
 from jax2onnx.plugins.plugin_system import (
     PrimitiveLeafPlugin,
@@ -54,6 +51,7 @@ _RANDOM_NORMAL_PRIM.multiple_results = False
     testcases=[
         {
             "testcase": "random_normal_f32_2x3",
+            "prng_mode": "onnx",
             "callable": lambda: jax.random.normal(
                 jax.random.PRNGKey(0), (2, 3), dtype=jnp.float32
             ),
@@ -101,7 +99,6 @@ class RandomNormalPlugin(PrimitiveLeafPlugin):
         return ShapedArray(shape, np.dtype(dtype))
 
     def lower(self, ctx: LoweringContextProtocol, eqn: JaxprEqn) -> None:
-        announce_random_numbers()
         (out_var,) = eqn.outvars
         shape = normalized_shape(out_var.aval.shape)
         dtype = numpy_dtype_to_ir(np.dtype(out_var.aval.dtype))
