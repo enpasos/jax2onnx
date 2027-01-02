@@ -238,26 +238,26 @@ typing-extensions = {version = ">=4.2", markers = "python_version < \"3.13\""}
 
 [[package]]
 name = "annotated-types"
-version = "0.8.0"
+version = "0.9.0"
 description = "Reusable constraint types to use with typing.Annotated"
 optional = false
-python-versions = ">=3.10"
+python-versions = ">=3.11"
 groups = ["maxdiffusion", "maxtext"]
 files = [
-    {file = "annotated_types-0.8.0-py3-none-any.whl", hash = "sha256:f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0"},
-    {file = "annotated_types-0.8.0.tar.gz", hash = "sha256:13b2beaad985e05e2d6407ee4c4f35590b11f8d693a258a561055cac8f64cab7"},
+    {file = "annotated_types-0.9.0-py3-none-any.whl", hash = "sha256:aaec44242fa1ca64010f6ee8b9f5c19108ad9d0ffed1bdf51a6676c639261ed0"},
+    {file = "annotated_types-0.9.0.tar.gz", hash = "sha256:11f17b0eb9a5cfd57c449c85cc6e642cd0f741ed77b0f9edd66b90d1b693aeb4"},
 ]
 
 [[package]]
 name = "anyio"
-version = "4.16.0"
+version = "4.17.0"
 description = "High-level concurrency and networking framework on top of asyncio or Trio"
 optional = false
-python-versions = ">=3.10"
+python-versions = ">=3.11"
 groups = ["maxdiffusion"]
 files = [
-    {file = "anyio-4.16.0-py3-none-any.whl", hash = "sha256:c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026"},
-    {file = "anyio-4.16.0.tar.gz", hash = "sha256:59bb03251907983d1603d27c3087ddb1e93299ea2163adcdba37899a4fb12ffb"},
+    {file = "anyio-4.17.0-py3-none-any.whl", hash = "sha256:211f4001d0faeb9c51acbb0555f063aa074a1b19f93ae577af258c1a4b6db765"},
+    {file = "anyio-4.17.0.tar.gz", hash = "sha256:2515199c94f945303809de7ec0437b677bee5d6e3900542e3b2d3c437aa39a87"},
 ]
 
 [package.dependencies]
@@ -352,14 +352,14 @@ wheel = ">=0.23.0,<1.0"
 
 [[package]]
 name = "attrs"
-version = "26.1.0"
+version = "26.2.0"
 description = "Classes Without Boilerplate"
 optional = false
-python-versions = ">=3.9"
+python-versions = ">=3.10"
 groups = ["maxdiffusion"]
 files = [
-    {file = "attrs-26.1.0-py3-none-any.whl", hash = "sha256:c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309"},
-    {file = "attrs-26.1.0.tar.gz", hash = "sha256:d03ceb89cb322a8fd706d4fb91940737b6642aa36998fe130a9bc96c985eff32"},
+    {file = "attrs-26.2.0-py3-none-any.whl", hash = "sha256:8ce5fc34601b12750c76ec11f80e940ae90a292b2f881d7f20a2a5a7a6a5f410"},
+    {file = "attrs-26.2.0.tar.gz", hash = "sha256:6e19876ece1d8bd5020d0b66478b4142e1e24ba33a98e56124f3fec104b5fcb2"},
 ]
 
 [[package]]
@@ -705,131 +705,131 @@ markers = {maxdiffusion = "platform_system == \"Windows\"", maxtext = "platform_
 
 [[package]]
 name = "coverage"
-version = "7.18.0"
+version = "7.18.1"
 description = "Code coverage measurement for Python"
 optional = false
 python-versions = ">=3.11"
 groups = ["dev"]
 files = [
-    {file = "coverage-7.18.0-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:186da9badea00c533b5442eedd817f58dbd788ca1828209c8aece222f2184dc0"},
-    {file = "coverage-7.18.0-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:8369e55eaf84968595bf12257bfe577a10ddc52749d4ce885da14a0b0c70dfaa"},
-    {file = "coverage-7.18.0-cp311-cp311-manylinux1_i686.manylinux_2_28_i686.manylinux_2_5_i686.whl", hash = "sha256:7d25a73b2ae9f353f78dbb50295688a70c7c0b82b225d80210a99ea986c9d352"},
-    {file = "coverage-7.18.0-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:14574d625824113d0447912fe0b67ac98f89c2fbd53e4216d00f832b76b05bd6"},
-    {file = "coverage-7.18.0-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:5fe7960d3b39675efea1272b10cc3988a7b307c5bf75367bf5d9ff9637a5f28a"},
-    {file = "coverage-7.18.0-cp311-cp311-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:2da02772eae0d083f07d621e8206260138beefaddf3c85edf216abcd4342e455"},
-    {file = "coverage-7.18.0-cp311-cp311-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:80d6d63a0a8f0f19b6af7fcd6be4b086bb6fb945c35ecc8e89363f145cee01d2"},
-    {file = "coverage-7.18.0-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:53f00c1d9fee5218ae770fc003b8ae6233c2ca6962a4411312383cd6ccc01ea3"},
-    {file = "coverage-7.18.0-cp311-cp311-musllinux_1_2_i686.whl", hash = "sha256:5188bcd8c4bd257696d937f3b7926f644549fd49dba62bbf8c867b122162760a"},
-    {file = "coverage-7.18.0-cp311-cp311-musllinux_1_2_ppc64le.whl", hash = "sha256:e36cbf67badda80444ed4ebb37cc3408ed9ea2841afe7673abb39eb99ca5955a"},
-    {file = "coverage-7.18.0-cp311-cp311-musllinux_1_2_riscv64.whl", hash = "sha256:dc04ce588a8e277b5c10033ff870736424ae6ef84594efa6ee67116c1411e5a6"},
-    {file = "coverage-7.18.0-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:21df0391e721d8788466d83bf231850f4a4c49ddc9a6a77759667389937ffdf2"},
-    {file = "coverage-7.18.0-cp311-cp311-win32.whl", hash = "sha256:7d891f7e3b5f4f698cdcf9faba0c1a8aa546ab0c50cf0eecbe286cabe23e16f8"},
-    {file = "coverage-7.18.0-cp311-cp311-win_amd64.whl", hash = "sha256:7d07c2f9aa5dabe9220a78e50cfc6e38abc23c4273cfa5d0b40b9e3fc06f3451"},
-    {file = "coverage-7.18.0-cp311-cp311-win_arm64.whl", hash = "sha256:7577a67a99b049c75159de953661d939b94beb70eb4b2184523ce4919bb8a567"},
-    {file = "coverage-7.18.0-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:4552d064c6779d14705518193da97fc9b373d2ac1713ec463dfc38c95f4e81ad"},
-    {file = "coverage-7.18.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:511edacf9589f9df6dfe82bafa270bca89380da897bf4d431e27007b29b4c0dc"},
-    {file = "coverage-7.18.0-cp312-cp312-manylinux1_i686.manylinux_2_28_i686.manylinux_2_5_i686.whl", hash = "sha256:85930db02b6a00aaf15cb5ba2ac4b58beeeb78a1a639ca98d11ae1cff071078e"},
-    {file = "coverage-7.18.0-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:d1a1a25e4b1090df14e09d75f6d9d72540533861ddc1c42e496aa00a92a49155"},
-    {file = "coverage-7.18.0-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:9a63d93b51d8c9b39c202a6a6efe783cbc44264191471e02a50f1a978fbe9cc4"},
-    {file = "coverage-7.18.0-cp312-cp312-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:9df6c16283323cc1f141773bf89a3f2466156db1ccce19ff885a41b5a47037de"},
-    {file = "coverage-7.18.0-cp312-cp312-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:04551c389f9941280d58ca7b43fb81c9be68e50e91d6fe020ec0196a69b82b4e"},
-    {file = "coverage-7.18.0-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:1b7aee404e53abeab4dd6985556d5f87a229e8c372dd4fd52704e9f70898317c"},
-    {file = "coverage-7.18.0-cp312-cp312-musllinux_1_2_i686.whl", hash = "sha256:906976f9915913302d207d6788c83bffcb05307806fc910e6c7eb4f842a225b4"},
-    {file = "coverage-7.18.0-cp312-cp312-musllinux_1_2_ppc64le.whl", hash = "sha256:5731cd3bc436802fd8ebec2913eef852c90e2ed1556684cfbb3665ea932312b8"},
-    {file = "coverage-7.18.0-cp312-cp312-musllinux_1_2_riscv64.whl", hash = "sha256:901fe85f528b9054e6aa80e4d05662e9223a95f19406c4a53e56dd12849b57b2"},
-    {file = "coverage-7.18.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:290dd85ee7e43a99a110c8e7506eb8f6943b651fb56f02600ba67a4c2f96be53"},
-    {file = "coverage-7.18.0-cp312-cp312-win32.whl", hash = "sha256:7252429bd59b0da6e7f4bb0d0a407eea9e526d358b72feb5a39e0d79ae5f29b3"},
-    {file = "coverage-7.18.0-cp312-cp312-win_amd64.whl", hash = "sha256:87d3f47400b417932abc384b4f9bc3de6e3f2850676efad14d9b634f25d1c5d1"},
-    {file = "coverage-7.18.0-cp312-cp312-win_arm64.whl", hash = "sha256:78acddd1aed34874013c9071384616f890c73a2c586d5fca738e94c49e2afb14"},
-    {file = "coverage-7.18.0-cp313-cp313-android_24_arm64_v8a.whl", hash = "sha256:e138c8bad1cb41e473616af1aec9f0af2c577eb5545c61c5316c3a7f8c16f7cc"},
-    {file = "coverage-7.18.0-cp313-cp313-android_24_x86_64.whl", hash = "sha256:cfb497d3fa36b4e47a3a549d7e62caf617d7caded5c969058c6898c9e615c5f0"},
-    {file = "coverage-7.18.0-cp313-cp313-ios_13_0_arm64_iphoneos.whl", hash = "sha256:26af02eb583c0ad1156f9ae4165c83070ff6931530cec800a011be8270489c79"},
-    {file = "coverage-7.18.0-cp313-cp313-ios_13_0_arm64_iphonesimulator.whl", hash = "sha256:d17fd0c367201117165d1f8919b44be3830040da05f7b2ae8c8205514216a29e"},
-    {file = "coverage-7.18.0-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:fc467f7c53eff1963f8cc42141786a4bbabcbe9c0cd7ebd1437e6002f15e9cda"},
-    {file = "coverage-7.18.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:3b2ebbcaa57828ae51d08d3b07541a1eaee6b3538405dfd6e00566ba5fd305be"},
-    {file = "coverage-7.18.0-cp313-cp313-manylinux1_i686.manylinux_2_28_i686.manylinux_2_5_i686.whl", hash = "sha256:f6643a015a3a78c6a0f8f46e2e5bab123587fd0f46273a74864dcf4168f52e07"},
-    {file = "coverage-7.18.0-cp313-cp313-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:c81ae6c62807cca4aa5df15912f77c2c35584ed5f2b0273953f99789a98d6247"},
-    {file = "coverage-7.18.0-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:7a90f20668cc0a1aedef26d366a0116fed09cb60efcfd4c48effb0f80637cff6"},
-    {file = "coverage-7.18.0-cp313-cp313-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:2d8676820aeac97239e08227a284c6562dbd35db6dd7e982ef8bf9f4e32f9229"},
-    {file = "coverage-7.18.0-cp313-cp313-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:6b37f74ab85356ead041f036c1607f09cc00ef34ef3c21b0e4144476414a7c64"},
-    {file = "coverage-7.18.0-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:fef0517d326cc1010b5999af6d4940fc47b3d6e67fc8e4ff3b1430ba2f0cd312"},
-    {file = "coverage-7.18.0-cp313-cp313-musllinux_1_2_i686.whl", hash = "sha256:c5db509ec59c974654c7e1e6491094074b307ec348e5ebf0848265bcc864756b"},
-    {file = "coverage-7.18.0-cp313-cp313-musllinux_1_2_ppc64le.whl", hash = "sha256:a7b56b62e0dcb0932e1c8935dd8ab8ea608d9c3e341c79ca42338b423cf2ba3f"},
-    {file = "coverage-7.18.0-cp313-cp313-musllinux_1_2_riscv64.whl", hash = "sha256:a228e48ba4ae337846f321702939ea3e74025e3b3cbb20c8ef920f2f8a73cc71"},
-    {file = "coverage-7.18.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:8fff70fbec357e1d392568772b4a242cc7dc54d76d30915090ebf8919e73a5fc"},
-    {file = "coverage-7.18.0-cp313-cp313-win32.whl", hash = "sha256:410a5327098c8c6a96c7af17cdc703df019de5c56855b7a45829dbbdf4b8f582"},
-    {file = "coverage-7.18.0-cp313-cp313-win_amd64.whl", hash = "sha256:06a9051f33f4cf66f7ef1764ec080ab15b6ecbbfcaf02acadc92d92daac7d796"},
-    {file = "coverage-7.18.0-cp313-cp313-win_arm64.whl", hash = "sha256:df7e6a9aea715fe265c34a16215ca5687f4ea9be6f60ff0466e92dcba0b9d42b"},
-    {file = "coverage-7.18.0-cp314-cp314-android_24_arm64_v8a.whl", hash = "sha256:58ddff21a6a4e9aef487c5cc72124b1a2c75452df9b23075934a02580f28e06c"},
-    {file = "coverage-7.18.0-cp314-cp314-android_24_x86_64.whl", hash = "sha256:37bf304bd3ff00d6f28156152b35e7285e4de3b6f163ada9be7bdee9f496aec6"},
-    {file = "coverage-7.18.0-cp314-cp314-ios_13_0_arm64_iphoneos.whl", hash = "sha256:0b1a94f1d4015a3e566c815cb1bfd25be6a7a5a07ec7e3fc7dd97e1ab8bbac4a"},
-    {file = "coverage-7.18.0-cp314-cp314-ios_13_0_arm64_iphonesimulator.whl", hash = "sha256:950ecfce98dfece283e1477908911f10f91c8cfdb0e7d31d009d9f27ffe0f4ed"},
-    {file = "coverage-7.18.0-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:bbbce08e600454d5f53bb3698711d764ca699fb715be548dac9f40ff3b2420ab"},
-    {file = "coverage-7.18.0-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:7bb6963bdbe18d8d2786dac131c83a704b7c6a1768ff520d25b0bb5d3189918c"},
-    {file = "coverage-7.18.0-cp314-cp314-manylinux1_i686.manylinux_2_28_i686.manylinux_2_5_i686.whl", hash = "sha256:4fcc541be778613d134caf9fabb2f6c7b39204e880f7b3d6d8a17461cb5d3849"},
-    {file = "coverage-7.18.0-cp314-cp314-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:425f0b8fa746ecaf110ed3f831295feaf67d6ee539b9887d17c07504d0d464e8"},
-    {file = "coverage-7.18.0-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:57b9a3dbaf80c7d55ee42f56020bec896b2c7ce320bca5a27f339956bf2564a6"},
-    {file = "coverage-7.18.0-cp314-cp314-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:5106a4dd74d92f94a99c61c86ff3f13eed6cd2fab7e112e9b5f3d38e430e91f7"},
-    {file = "coverage-7.18.0-cp314-cp314-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:73c9b20f8e4df974260f150c5e4aefad62f1fac9d78bed38592ed2681b885910"},
-    {file = "coverage-7.18.0-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:041b7da73462294b32e63d85556a58f28465e3b5b368069553d3e4f5414852e6"},
-    {file = "coverage-7.18.0-cp314-cp314-musllinux_1_2_i686.whl", hash = "sha256:9d6bcde38a2748b492df0592e87a15fa5e649a2366218740a43ac42ba4c4ac00"},
-    {file = "coverage-7.18.0-cp314-cp314-musllinux_1_2_ppc64le.whl", hash = "sha256:2aee866f8a232d4378f533f5635251678b479b670994b48d61360842d9023cab"},
-    {file = "coverage-7.18.0-cp314-cp314-musllinux_1_2_riscv64.whl", hash = "sha256:43689bb7c4d8ab3a54ba1d923bd9282e50604e8691be9dc0484b47af16e58686"},
-    {file = "coverage-7.18.0-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:ee99c0421e1fd46082ea1331b0ac2953fc0503651b49f4c012623023ba046fe4"},
-    {file = "coverage-7.18.0-cp314-cp314-win32.whl", hash = "sha256:fad89bdc436ac0f9735d4c48e20955d66e24d1d5b059ef542d94ff639db657e3"},
-    {file = "coverage-7.18.0-cp314-cp314-win_amd64.whl", hash = "sha256:a989777145597f07f5db8c2e8768e3638f3a8049bcfeeb56f61fd70ccfdd8655"},
-    {file = "coverage-7.18.0-cp314-cp314-win_arm64.whl", hash = "sha256:a610b3c9680dd04afdcce900e76407c6ff876f3cdfb0e2fe20d946c28ff794dc"},
-    {file = "coverage-7.18.0-cp314-cp314t-macosx_10_15_x86_64.whl", hash = "sha256:971b8eea5046be5707d287977f3cff5c7d8143029a0e0e631af3075f0effa65f"},
-    {file = "coverage-7.18.0-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:e9cf9e831e7d7245a6788889baa36b3480fd254adb434bb7ce1c40a419237c58"},
-    {file = "coverage-7.18.0-cp314-cp314t-manylinux1_i686.manylinux_2_28_i686.manylinux_2_5_i686.whl", hash = "sha256:ed7bcaec8d49ac2a81fb38f007416a6eadb911b93132cd5bc3060c1aa4d6ee3b"},
-    {file = "coverage-7.18.0-cp314-cp314t-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:cb93ebd8505845ff3dccfc8f4224e92494bd66e4cb6630c49c29a0c4753d1a65"},
-    {file = "coverage-7.18.0-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:61a01578d43e3bc88b9686cf736ea9127430db5a6060b3b45858c1eef3455128"},
-    {file = "coverage-7.18.0-cp314-cp314t-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:738f79c92c5f49808d89983fd110c51d5ef14a0dee2530030550e073a41705c8"},
-    {file = "coverage-7.18.0-cp314-cp314t-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:978156935e95ad1bd421925a8cbf8dd2f7ca3f960e27bf79fdcff8f27d55c655"},
-    {file = "coverage-7.18.0-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:345b0afbeb6ae1925422592e420c7288584f1cdddefa602527f856c421ecde04"},
-    {file = "coverage-7.18.0-cp314-cp314t-musllinux_1_2_i686.whl", hash = "sha256:ae11683de228222196da81936450c109e9575fec48ed5658ff0fd6f47a7bc40a"},
-    {file = "coverage-7.18.0-cp314-cp314t-musllinux_1_2_ppc64le.whl", hash = "sha256:47d1d451e107f836bae9d39bcf8e45cb0bf576d9a5cec8064518e48c6aeb3391"},
-    {file = "coverage-7.18.0-cp314-cp314t-musllinux_1_2_riscv64.whl", hash = "sha256:a776021fbd363521ea5f74967e0f01f3af43b194d96f05eb1dd6c9b01eebf4dd"},
-    {file = "coverage-7.18.0-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:a28e71a2bc34bef6ae8e0bb03425cc8be334fc47ca564c1818947299f806f1c3"},
-    {file = "coverage-7.18.0-cp314-cp314t-win32.whl", hash = "sha256:941f02f81d96c5cc7bf501e682d1914b7d99edb07795534181dca89a6646d8c7"},
-    {file = "coverage-7.18.0-cp314-cp314t-win_amd64.whl", hash = "sha256:d302b62af4b90a0242b705c6c8cb3fa6d56c16917efc8931942cd80ab7af9f42"},
-    {file = "coverage-7.18.0-cp314-cp314t-win_arm64.whl", hash = "sha256:e8319b9c65a5a2b0f0f84c062d1181d9335d5cc62e7e3a0206c7540ec65dba8b"},
-    {file = "coverage-7.18.0-cp315-cp315-android_24_arm64_v8a.whl", hash = "sha256:798fe514dc1c7f5b4f1ae2de844fe9d67b302331ee32b47337de811a174715a3"},
-    {file = "coverage-7.18.0-cp315-cp315-android_24_x86_64.whl", hash = "sha256:019291ddc4e663c4e3c9ca2e93b4928333d117019c9760b827b287dd8f88e1c2"},
-    {file = "coverage-7.18.0-cp315-cp315-ios_13_0_arm64_iphoneos.whl", hash = "sha256:e7fc6ceb1d818c81246ef0885f5bf27b0eb9086a03ef1dfa709500a8311ebf2a"},
-    {file = "coverage-7.18.0-cp315-cp315-ios_13_0_arm64_iphonesimulator.whl", hash = "sha256:9d4881f069484ec0de1696ba4f1a66ea04faff948b8aa8a1172462a319111f37"},
-    {file = "coverage-7.18.0-cp315-cp315-macosx_10_15_x86_64.whl", hash = "sha256:5e859cd08cbbcfca8a94a471a7ee52c238e2c497923e98ad6da816a615bff904"},
-    {file = "coverage-7.18.0-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:acaba0e9d5dae44236ec929d295137036ec6caa43d4dc805928b8d7e0995c9b6"},
-    {file = "coverage-7.18.0-cp315-cp315-manylinux1_i686.manylinux_2_28_i686.manylinux_2_5_i686.whl", hash = "sha256:6f7cfb050bb23f64113178776918024c8d0a2f7f54cd9b700e9903bece84e898"},
-    {file = "coverage-7.18.0-cp315-cp315-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:5e1b10461c0e9029b3c4d53abfc0794deda32500607f2238d798a0255be14444"},
-    {file = "coverage-7.18.0-cp315-cp315-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:4c057e15c980989c8602aff25dbf02f632fa60fae28cef3564e689d135dd2ebd"},
-    {file = "coverage-7.18.0-cp315-cp315-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:304971d13d32d460eae3a48e66de8f6bd087a887e7e3772ebf892c661825be6b"},
-    {file = "coverage-7.18.0-cp315-cp315-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:cc7bbd5784fb9590958a51b0cd0a562209151514700d322294550a86753b6f68"},
-    {file = "coverage-7.18.0-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:bf7c3853c43eae22049fe5d5f49cc8613dfc763035afbf9aadcde7c32dc1c554"},
-    {file = "coverage-7.18.0-cp315-cp315-musllinux_1_2_i686.whl", hash = "sha256:5cdaf8f88abeeb4675055aa33eba6e982b9f5a803556deb198e8e22a3dfb8087"},
-    {file = "coverage-7.18.0-cp315-cp315-musllinux_1_2_ppc64le.whl", hash = "sha256:760fe2423a55d0307efbd990c978ea2e75a4777dca8217e9fa2f886265f29bdb"},
-    {file = "coverage-7.18.0-cp315-cp315-musllinux_1_2_riscv64.whl", hash = "sha256:23370fcef3c15189a7b5a972d7a6f71afd3395750ae19dd26ea4fe78ec53c61d"},
-    {file = "coverage-7.18.0-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:fd52df836d1e645e5ec32739c95daa4bfae697d2b3e84dea10918023c8891a40"},
-    {file = "coverage-7.18.0-cp315-cp315-win32.whl", hash = "sha256:e6437adddfdf5a9661b3f841fb37d548fa0a65c4d31c58b1f642d2b5d05bd62d"},
-    {file = "coverage-7.18.0-cp315-cp315-win_amd64.whl", hash = "sha256:487033703c29cdaa3618e1e8d2442317c0045b8c8d18be34acc6d60106ca9268"},
-    {file = "coverage-7.18.0-cp315-cp315-win_arm64.whl", hash = "sha256:38297b0de0c445856bfc11a704ff240198585aaa03d8c7bfa9f0a69433abbe88"},
-    {file = "coverage-7.18.0-cp315-cp315t-macosx_10_15_x86_64.whl", hash = "sha256:1db58dff2e82d1a9ad588570e7c57867d618a2ebb688241fea98d67fb59224f8"},
-    {file = "coverage-7.18.0-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:efeadfafa2b6387035dd3b7f091cc92eef42ad1be9e3736c3c50e2189ea3661d"},
-    {file = "coverage-7.18.0-cp315-cp315t-manylinux1_i686.manylinux_2_28_i686.manylinux_2_5_i686.whl", hash = "sha256:3346e60d6230829db2e6b2a8c199d6aa6efd864a095d3717a740dc0f6a6fd6b1"},
-    {file = "coverage-7.18.0-cp315-cp315t-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:2f35c2418de025bad5c2a1fdc9481198115bd10582e82f9ce2115e99291fb5a2"},
-    {file = "coverage-7.18.0-cp315-cp315t-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:2c584b32f9e7cffd87ce0939e1637f36a3bf0a30e3c8c52f665efdf1c0b34b1e"},
-    {file = "coverage-7.18.0-cp315-cp315t-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:19aa1b39a7d428bc8cab0e5bb5a92bd6c016b924b56c9a85b01c8c2f45324db3"},
-    {file = "coverage-7.18.0-cp315-cp315t-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:a29b2a1141aa6a6c6bb373014d93680776afa718bcfb60247e5b36b4d4e5fb2e"},
-    {file = "coverage-7.18.0-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:2bb2c054130632f2688f8543d1e5d441735e59503bfde2b4161b368583f7702a"},
-    {file = "coverage-7.18.0-cp315-cp315t-musllinux_1_2_i686.whl", hash = "sha256:26996b004aa04573ed8c2db6e440860de319a9f6253498fbc5cc960fb6153853"},
-    {file = "coverage-7.18.0-cp315-cp315t-musllinux_1_2_ppc64le.whl", hash = "sha256:2fbaabe5efa61a5d44145d7b37764e9f073723d0645a374826458d1f795b3661"},
-    {file = "coverage-7.18.0-cp315-cp315t-musllinux_1_2_riscv64.whl", hash = "sha256:f3ceab01a6d5626aa305eb0c8237b62d6a6e42913105eb11edb57523c1f032c6"},
-    {file = "coverage-7.18.0-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:65e88bd482732ae640b324898afb82a28432859d2d1548fa2ebd2a8e6c0a4a30"},
-    {file = "coverage-7.18.0-cp315-cp315t-win32.whl", hash = "sha256:97761b08a88c99365e7b8f4df487b1476c71c03f441a699009daeb42628ee5b2"},
-    {file = "coverage-7.18.0-cp315-cp315t-win_amd64.whl", hash = "sha256:b61fe81af35aad950288659937d23bcabe33800bb2a7da2b98d714bb24e244a9"},
-    {file = "coverage-7.18.0-cp315-cp315t-win_arm64.whl", hash = "sha256:18f9e6d346c55eaff13c1ba0c1d0326dfc9db68d3311e8e34ce93ebb57e48d7c"},
-    {file = "coverage-7.18.0-py3-none-any.whl", hash = "sha256:b4f867fe47373534b6caed43cbe3882a0f14766aa272e448a1cfc78595538185"},
-    {file = "coverage-7.18.0.tar.gz", hash = "sha256:dd7258fab7dbc3bedcc94d6e9d4431408e390f080687b3463dbee3147715867f"},
+    {file = "coverage-7.18.1-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:f23d3f4c03e5bce50276f9e7fca46208f49601dd49f746bdfc4ecc9adae1e133"},
+    {file = "coverage-7.18.1-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:be559ff16a2ae6481290650a66c14969585e0086f06f21b717f5e8c8818007b4"},
+    {file = "coverage-7.18.1-cp311-cp311-manylinux1_i686.manylinux_2_28_i686.manylinux_2_5_i686.whl", hash = "sha256:3a57926af76dc6caa30ca02083ab672d429745bdbce4b5e04879fbfb8e1e6798"},
+    {file = "coverage-7.18.1-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:10c60b92f842e30261052c2d44e33d36f894cd392cf36dfb25f6dbaf1ff26392"},
+    {file = "coverage-7.18.1-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:f6591d6f01b21f92365f6419b73a469eed3aa262883ba2dc503a392f4b890132"},
+    {file = "coverage-7.18.1-cp311-cp311-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:54ca579c74a4ad9befaeda54839566d5f6cf02e4a87c0537e097aa0ddcf2c7d8"},
+    {file = "coverage-7.18.1-cp311-cp311-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:29fed7b31da776bc72df387eedb96d4cb27473fec42f9a05034e41b77c2caedc"},
+    {file = "coverage-7.18.1-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:55137813875d531a178c5f98e6218edeee29d224f7361d1f76368e40a2c1559c"},
+    {file = "coverage-7.18.1-cp311-cp311-musllinux_1_2_i686.whl", hash = "sha256:57a21913b243dae9ea37269b7f93032a8060b600efc1ace226c5497801ca54a2"},
+    {file = "coverage-7.18.1-cp311-cp311-musllinux_1_2_ppc64le.whl", hash = "sha256:2eb7ce9ce7f6c727990e67b5d05848f5845b99f0012367366d04bf067ebf8e39"},
+    {file = "coverage-7.18.1-cp311-cp311-musllinux_1_2_riscv64.whl", hash = "sha256:ad056b67838f698d7f37aad3697f39a075f9e67a84c7d6b806433f3a5d3ea3c9"},
+    {file = "coverage-7.18.1-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:5f19beb74260330bf1dc33175c6dff5d216c20a42e8579858b19e6b50b6e309d"},
+    {file = "coverage-7.18.1-cp311-cp311-win32.whl", hash = "sha256:38b05a4b51c7d37662fdb19fb3aa599f82a7dae6b25e9e16288f6620a0b1af8b"},
+    {file = "coverage-7.18.1-cp311-cp311-win_amd64.whl", hash = "sha256:2b035378fffd2d17ccd1499f2d7fbf079dd8b5e49bc5250832fe8494c2f6bc1d"},
+    {file = "coverage-7.18.1-cp311-cp311-win_arm64.whl", hash = "sha256:694a64ddf1849425453d70f5fe6d7b6b709901c6a8a945fe0d503bb080a2a494"},
+    {file = "coverage-7.18.1-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:89eaed6c5d2a9ed52d4c93367e6b2c4aef9f238f47318f7baad584e568a3b0e8"},
+    {file = "coverage-7.18.1-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:a8cc52786337ed6765ab152cd8e957fb92912799bd49910c23ac1c5a0ff6a901"},
+    {file = "coverage-7.18.1-cp312-cp312-manylinux1_i686.manylinux_2_28_i686.manylinux_2_5_i686.whl", hash = "sha256:2ea4a3a2ed1cdd7e558c533156f0c06ee7bf697d923a51e4a73eec1fac87d3d9"},
+    {file = "coverage-7.18.1-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:a7932ac79214a137152d1512cf39c428d84be0c9310bbef7a1f9e52a4a05d049"},
+    {file = "coverage-7.18.1-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:2360cbb220e34c9fb07345e4b16c0dc56d154ae0948c90e2cbaf80ef8c58c093"},
+    {file = "coverage-7.18.1-cp312-cp312-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:44bd6af889f779d41125c75eaba3f7072ef98ce52f8aa5174a0e7d70cc910e87"},
+    {file = "coverage-7.18.1-cp312-cp312-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:68d5977c0a6945bc308c437eb5d1905405c6d9940dbc2c0170f0983112c23767"},
+    {file = "coverage-7.18.1-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:2bd646709b95565e99e3b0145a40a8484843e6a010cfc7f6a688126e197cfdad"},
+    {file = "coverage-7.18.1-cp312-cp312-musllinux_1_2_i686.whl", hash = "sha256:e5809727c207fa58b57f96d106fc352318a688386f11ef96c4ca5e122e12f32b"},
+    {file = "coverage-7.18.1-cp312-cp312-musllinux_1_2_ppc64le.whl", hash = "sha256:530dff2bb3ab4f2cf21f9b60e325e0c25a1002d8de52d1d5cf050b2dd8f8fc04"},
+    {file = "coverage-7.18.1-cp312-cp312-musllinux_1_2_riscv64.whl", hash = "sha256:07956626ef2458206242bd349aef46641929049bd3c7d28956c9df0a1f6a17cb"},
+    {file = "coverage-7.18.1-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:202e9f2be083bc29175bca5370d1fe128cd2afcab5d55c494ed373162fc5f65c"},
+    {file = "coverage-7.18.1-cp312-cp312-win32.whl", hash = "sha256:1db1314b0b2cb7fd7f60269cbc774dec8a3d438f22c1fe1d5027fe3cc72a6eeb"},
+    {file = "coverage-7.18.1-cp312-cp312-win_amd64.whl", hash = "sha256:b8771f91f2bac1c97673be7292a5375b74f27f6ea5a6b377f9aa83f4140d47c5"},
+    {file = "coverage-7.18.1-cp312-cp312-win_arm64.whl", hash = "sha256:0eba23622a8eb638cdb8b3b389af1606d4a147a09a662567070ac9f514ef8fb7"},
+    {file = "coverage-7.18.1-cp313-cp313-android_24_arm64_v8a.whl", hash = "sha256:a6b2784e80e879aabc1fe56e739fecfb19026d4268f77bda09a7ca6d3e297703"},
+    {file = "coverage-7.18.1-cp313-cp313-android_24_x86_64.whl", hash = "sha256:f4c4e4f0945a421e457955f4be951856d2e320decb64f5b45297baeda7d78c43"},
+    {file = "coverage-7.18.1-cp313-cp313-ios_13_0_arm64_iphoneos.whl", hash = "sha256:c51469ee7c6e0f2669507c6a9e81d8fd5fb7c3bd503d01bf8bf55df57167dcf1"},
+    {file = "coverage-7.18.1-cp313-cp313-ios_13_0_arm64_iphonesimulator.whl", hash = "sha256:18e0837fb192a4f44328217feda07e037aff7f2befcf399d7d57440bb5618d91"},
+    {file = "coverage-7.18.1-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:f35c1d276ea0eef32b00bd4852a339d34ad278638aa462082bf62dc16f14c077"},
+    {file = "coverage-7.18.1-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:2038fb278de50e50c8bd3521a93d8a58c5b5c49fec70df9ad676ff5bf6abd054"},
+    {file = "coverage-7.18.1-cp313-cp313-manylinux1_i686.manylinux_2_28_i686.manylinux_2_5_i686.whl", hash = "sha256:3babeeee7a54ea69198a464cac68e627dcae908ddd084d64491d7acb578d4e9d"},
+    {file = "coverage-7.18.1-cp313-cp313-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:bc797797d9b49b89fe0bfa9dc6bf4b4cfdcb4744c65745d8dfdd3a22c139c367"},
+    {file = "coverage-7.18.1-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:61ebcdbeebee9deabdab1e9ac42f53d2741ce6cbd69219d7c272d73c9622df46"},
+    {file = "coverage-7.18.1-cp313-cp313-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:c1a95215b1c3cba7f94e79a1f3594e70bc8a7ad7e1f4d60ee3d3d8770e39499a"},
+    {file = "coverage-7.18.1-cp313-cp313-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:029b52de8535158512edc9d7a3b2f866135f85ac6f07d5f242d75d31ddf1e43b"},
+    {file = "coverage-7.18.1-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:1ea744affd67df75ee6339fd5bcf0aa73b709a69a99127146ece75d8482667db"},
+    {file = "coverage-7.18.1-cp313-cp313-musllinux_1_2_i686.whl", hash = "sha256:beb346b7e369a949b459e760e6d98c0605f2b81029d1bbe413c457c42a27628a"},
+    {file = "coverage-7.18.1-cp313-cp313-musllinux_1_2_ppc64le.whl", hash = "sha256:80d6ff5549a6e8fd9103e7a06c46d3f8afa2dc0c30d256d25fd804b6cc606649"},
+    {file = "coverage-7.18.1-cp313-cp313-musllinux_1_2_riscv64.whl", hash = "sha256:90186f08acdf4871a4a4a05dd75a2c3028701581d6e99152115d084d2c86c541"},
+    {file = "coverage-7.18.1-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:98a9623c0ab2f1da2709c719a776b66d4ca95c736f2569fdfc653f1df80ab85d"},
+    {file = "coverage-7.18.1-cp313-cp313-win32.whl", hash = "sha256:a66e10ab2d1266a4605add4dcfd2a11af41485241b94a3653f2aeebc099056c7"},
+    {file = "coverage-7.18.1-cp313-cp313-win_amd64.whl", hash = "sha256:b88ffa985d90d00818293fe5cb71905dffc5b75c4ed3cfcaff66d0b7c534c5d4"},
+    {file = "coverage-7.18.1-cp313-cp313-win_arm64.whl", hash = "sha256:00abe4ac02b12a9abda2ebd1cbdf1d769ceabf1b5e5c8a8722d5deaf8d1ef28c"},
+    {file = "coverage-7.18.1-cp314-cp314-android_24_arm64_v8a.whl", hash = "sha256:2d082d9346ef3c218b64bc4b5a01bfaa529ada2b14c5a0384ec386913cac628b"},
+    {file = "coverage-7.18.1-cp314-cp314-android_24_x86_64.whl", hash = "sha256:1b59a99cdff92d207a9c4793f070c231e2ccc33a25ab949b03c117549bf1bade"},
+    {file = "coverage-7.18.1-cp314-cp314-ios_13_0_arm64_iphoneos.whl", hash = "sha256:9e453525df28448e46d89fc94ab8b8573b209758f60ecbe5611cf796f52d14e9"},
+    {file = "coverage-7.18.1-cp314-cp314-ios_13_0_arm64_iphonesimulator.whl", hash = "sha256:84d628568981189d9ed64b57e37f68b529a8aa271778d2340d0552be7b8b5ecc"},
+    {file = "coverage-7.18.1-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:3e62d251bc2e0059146a9ace0a05068347d9a58c4aacecc06da8a82c9d073aac"},
+    {file = "coverage-7.18.1-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:7a76ec6e3b8d414cd14d47a7d2e4fe016af556a5b0b16e6a21d8fb4d67626769"},
+    {file = "coverage-7.18.1-cp314-cp314-manylinux1_i686.manylinux_2_28_i686.manylinux_2_5_i686.whl", hash = "sha256:d0d47d1d7081f06d9dd7e6d55662ed633c9b7dbcb4391b942b6d07cf139fbdbb"},
+    {file = "coverage-7.18.1-cp314-cp314-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:163e0836e1f2539060f78aea4053597990cefb2a86ce98eb800704de3f7be80a"},
+    {file = "coverage-7.18.1-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:e787f8eb86121e3a24c46604d6c2a919ac2e522639678fa28b8a54059b8e2a8b"},
+    {file = "coverage-7.18.1-cp314-cp314-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:4b1332e095cf29e46a209e6f3152216ab8f2bfaa146f62d2a011bf874a2edfe6"},
+    {file = "coverage-7.18.1-cp314-cp314-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:7068b3f4f9ef6b9edf5a3f8911e7bc5ac6f747ac0ff39ed9d08a7b27d0ebaef8"},
+    {file = "coverage-7.18.1-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:d49f9bd09d350b959e1ce2e3d54f9fd8051701866cc1a93f02fc0fc55a46df4a"},
+    {file = "coverage-7.18.1-cp314-cp314-musllinux_1_2_i686.whl", hash = "sha256:fbda650f43fe6aea954db7d5310bd2d0cba437cdbc792f687a4a1e1b31234d61"},
+    {file = "coverage-7.18.1-cp314-cp314-musllinux_1_2_ppc64le.whl", hash = "sha256:5876bf3d12aeeba82b41e9c9918bc31b2f36a8c88377081f709a8dcdcc11a824"},
+    {file = "coverage-7.18.1-cp314-cp314-musllinux_1_2_riscv64.whl", hash = "sha256:6053f3280c30db9a29d63d1b476e803c44a9f7b2338e5ca64ef8363c167eaa7c"},
+    {file = "coverage-7.18.1-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:6fb90c2b4d686eb59967fea1bebc6506b46974f3dc74c0dd77742a6b07df021e"},
+    {file = "coverage-7.18.1-cp314-cp314-win32.whl", hash = "sha256:7a967be8061c6ba9e50d4bb90079f0e471080c3e8aeb3757ee1b54a6b16ac5ba"},
+    {file = "coverage-7.18.1-cp314-cp314-win_amd64.whl", hash = "sha256:6fc005853797585caf093b677a4ceed0faa332606da983fd58cbf2306a6e18b2"},
+    {file = "coverage-7.18.1-cp314-cp314-win_arm64.whl", hash = "sha256:f27b1384253ea7263caeec4dc1d9ffd1184334ebe6d6d3c4440cbeff8091d0b3"},
+    {file = "coverage-7.18.1-cp314-cp314t-macosx_10_15_x86_64.whl", hash = "sha256:f38733d5ad08257011b067f13ee7bdb8288e1feb45b63fbdc71d21f9c0a7f06c"},
+    {file = "coverage-7.18.1-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:282b65d983a05e403051120de4406e4a677cbdb1b26979cffe84e38d6d48b248"},
+    {file = "coverage-7.18.1-cp314-cp314t-manylinux1_i686.manylinux_2_28_i686.manylinux_2_5_i686.whl", hash = "sha256:dbda7b2ad61bf06fede039538c925aa1f0c66cfcc8f8e8681004e9cbb233f9aa"},
+    {file = "coverage-7.18.1-cp314-cp314t-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:9a02e792f88dfc5146f7ca7c11ef1176a9c1da3f44d2d9f98aa98ea07f4998ef"},
+    {file = "coverage-7.18.1-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:3a6704be464693a3f54350bab9b0c815e89f2a9ee5cb22f97035fbf03ad5da50"},
+    {file = "coverage-7.18.1-cp314-cp314t-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:066fc128f12991779edd732f109f0aa5b054d840f35737a6121c3fd8997999e5"},
+    {file = "coverage-7.18.1-cp314-cp314t-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:7ba48231612e6cbe6fa512e12ed1825078ae0703d4c78c5a605e2995097cbaed"},
+    {file = "coverage-7.18.1-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:f7f8464c55fc58ad9bd210c7ebf21b2c34822c1f1e54afc51ddea1a10236f536"},
+    {file = "coverage-7.18.1-cp314-cp314t-musllinux_1_2_i686.whl", hash = "sha256:4f619ec59e58f62f16e0772b9eb264f014c8e672a05829775ed74ad9f130a86f"},
+    {file = "coverage-7.18.1-cp314-cp314t-musllinux_1_2_ppc64le.whl", hash = "sha256:81cfdbba7bd0e90d405383be7215374d369ca185ed02d9f3625d5bb0496fa832"},
+    {file = "coverage-7.18.1-cp314-cp314t-musllinux_1_2_riscv64.whl", hash = "sha256:4afbebee4c2b49d03893bf2db2c00a0e4bb56e3a7629d2409a59556011c216f9"},
+    {file = "coverage-7.18.1-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:0d4c5f01c1c55c8039b2ed4292fd97d3552c530ee69caa46d3f5cd30e52ad197"},
+    {file = "coverage-7.18.1-cp314-cp314t-win32.whl", hash = "sha256:423c3a840e8f1a0426635c7a22db8577439bfdaaebf1402d35053574df9b5608"},
+    {file = "coverage-7.18.1-cp314-cp314t-win_amd64.whl", hash = "sha256:e70fe58714277febcfb1c50e705eca62aaa858e32e8113320fc74bf3474f498d"},
+    {file = "coverage-7.18.1-cp314-cp314t-win_arm64.whl", hash = "sha256:bc9a4ffe595a44651fc1b194b98edf5b041ce5ffa4e43a5e830d1cea0117a1c4"},
+    {file = "coverage-7.18.1-cp315-cp315-android_24_arm64_v8a.whl", hash = "sha256:5832e4542bf0db100c2d5d9a9544b074424cd4706e83788355fd0bcbb3b143b9"},
+    {file = "coverage-7.18.1-cp315-cp315-android_24_x86_64.whl", hash = "sha256:40a26c2b03a44b969340b5904e35e9d5347384850abad31b7b75f68907c9d0b4"},
+    {file = "coverage-7.18.1-cp315-cp315-ios_13_0_arm64_iphoneos.whl", hash = "sha256:62980fa97fafd596332490e496fec2d0a450a778c3424a117154ae5b29092dbc"},
+    {file = "coverage-7.18.1-cp315-cp315-ios_13_0_arm64_iphonesimulator.whl", hash = "sha256:fd51656d224e9bb0ce0c86b173d13698b8d9dae492a4885fe9196b795a2c67c3"},
+    {file = "coverage-7.18.1-cp315-cp315-macosx_10_15_x86_64.whl", hash = "sha256:036e7b252d83b259281daf397a052ad63888510f0edc3f67c582cd5c5836bb2a"},
+    {file = "coverage-7.18.1-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:4196a80e61dde6d7a7f355adacbb9be1ab20621d915db1b6135c34865d9fa194"},
+    {file = "coverage-7.18.1-cp315-cp315-manylinux1_i686.manylinux_2_28_i686.manylinux_2_5_i686.whl", hash = "sha256:bdd88528efc1a9a5f695fdab4e04762eaf351bbecbbb7c9b9959d5cf46e6d0f7"},
+    {file = "coverage-7.18.1-cp315-cp315-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:d2d431b12fbada4033ab3140c420a9716299a0efab05d640bdbef02a3a06c366"},
+    {file = "coverage-7.18.1-cp315-cp315-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:5ead99f31ba5851112057f007cd85ec5e621f1621f74fd2ea74cbe63b710d72d"},
+    {file = "coverage-7.18.1-cp315-cp315-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:c575e4e9dfceb42850d8dec569036c14cf54855d363dca4bbe3ada6aa49aa851"},
+    {file = "coverage-7.18.1-cp315-cp315-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:826fcd607b4ca5d894a24111ba7f6425bcdfa90ab2c94ab00354fbb1ddca4f05"},
+    {file = "coverage-7.18.1-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:b90d233b4d4f24293a6d7e85577d18031cac358225160d8faac00faea3b2d417"},
+    {file = "coverage-7.18.1-cp315-cp315-musllinux_1_2_i686.whl", hash = "sha256:400ec4032052e6e05c15adac790de4b869bba0360fcffe0ece82b22b0a233fae"},
+    {file = "coverage-7.18.1-cp315-cp315-musllinux_1_2_ppc64le.whl", hash = "sha256:803042ee09f2e4f35f4fee353fd0388f24dcf25c32ce80770799fb8b9cb09af0"},
+    {file = "coverage-7.18.1-cp315-cp315-musllinux_1_2_riscv64.whl", hash = "sha256:c0a50b60d864e433699462d998019c11e66ee443dffe9aea6d36b3b409fbfd8e"},
+    {file = "coverage-7.18.1-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:f1e9ae1568959333041642917bc35f9549672b358e6dba838433eb3a4643e435"},
+    {file = "coverage-7.18.1-cp315-cp315-win32.whl", hash = "sha256:149dae215d45222bb2f9a802e5d383c4d476c65a049d81dba5eedb5ac7b71e79"},
+    {file = "coverage-7.18.1-cp315-cp315-win_amd64.whl", hash = "sha256:acc2837cd6037b0b47d66090a8800ebd91be92ca3c1a86b131fe9b094a6b64bf"},
+    {file = "coverage-7.18.1-cp315-cp315-win_arm64.whl", hash = "sha256:246aee397ee9fb7dcff8318c9b13eaa3d886efa87d081400540ed51c4a8748f4"},
+    {file = "coverage-7.18.1-cp315-cp315t-macosx_10_15_x86_64.whl", hash = "sha256:9a6a2d15f496239c1d5d989745f5d236354dcdc2f6d8620915205f591e23f5a9"},
+    {file = "coverage-7.18.1-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:70a4a98658e15097983100d4796924f52cdb64d6275611bb4f16bd453c0b0a06"},
+    {file = "coverage-7.18.1-cp315-cp315t-manylinux1_i686.manylinux_2_28_i686.manylinux_2_5_i686.whl", hash = "sha256:3cade7c904470aa2338cef9eadcc00036dc44e73f599b005ca9d8ea44b2f8972"},
+    {file = "coverage-7.18.1-cp315-cp315t-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:9b620b66051db6eb6a7e54259280102b192ab638445372f1e00c9e090ce2c0cc"},
+    {file = "coverage-7.18.1-cp315-cp315t-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:5d016c64ff05cfbe255ca33086ccfccfcfed42a8e82747ac28d3d5ba086ce608"},
+    {file = "coverage-7.18.1-cp315-cp315t-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:d5fe95b5b15bb3cf5371655027b0ba5262743696e08a70e51693820340eca86b"},
+    {file = "coverage-7.18.1-cp315-cp315t-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:aac3e5cdb14d7678dc9080bcdbd30a5430d8472402cb1fd42059432998651a17"},
+    {file = "coverage-7.18.1-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:04dd24a3805cab2ee7cab9dc103ebc603888c225848379a5cda2f11f632d6fdb"},
+    {file = "coverage-7.18.1-cp315-cp315t-musllinux_1_2_i686.whl", hash = "sha256:04d9f1d8b14b8c7627d9882571c0a7e1d06f222325ff7cba1e81b4f05d361be7"},
+    {file = "coverage-7.18.1-cp315-cp315t-musllinux_1_2_ppc64le.whl", hash = "sha256:3f05ba9d39732febf0d06c9f9bc5e8ae2625ee78798cef44a943c3a4572c55b3"},
+    {file = "coverage-7.18.1-cp315-cp315t-musllinux_1_2_riscv64.whl", hash = "sha256:39c6359765d137b2baa01c71d80b6b774e10007db9363c5b50d8591e1fec603c"},
+    {file = "coverage-7.18.1-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:63325dcb35857e8242d28ea3a73d8680ae154fc3e2974deaa3a226d7ee01c74e"},
+    {file = "coverage-7.18.1-cp315-cp315t-win32.whl", hash = "sha256:4864ad76e539c6e62a3dce5fd98fa69d73bda4cc42155cbef452af816edad675"},
+    {file = "coverage-7.18.1-cp315-cp315t-win_amd64.whl", hash = "sha256:fc848d9bd3885a767a2d58deba75b33cc3aea4eb9dc4fa037b438a4187c49164"},
+    {file = "coverage-7.18.1-cp315-cp315t-win_arm64.whl", hash = "sha256:e71cb1d1555593d6a30bf259e28ac314332ba2aeed3d7d5d8abe4f96d351d916"},
+    {file = "coverage-7.18.1-py3-none-any.whl", hash = "sha256:486a562b751ef2c6126841d18bfdea0b74ad499ddebf2ed9b0ed229102f85610"},
+    {file = "coverage-7.18.1.tar.gz", hash = "sha256:27d352937b4b1de611490c8f40576798ca006c8838a7e322d6dd3c03519f6139"},
 ]
 
 [[package]]
@@ -879,14 +879,14 @@ all = ["cuda-toolkit (==13.*)", "cuda-toolkit[cufile] (==13.*) ; sys_platform ==
 
 [[package]]
 name = "cuda-pathfinder"
-version = "1.10.1"
+version = "1.10.2"
 description = "Pathfinder for CUDA components"
 optional = false
 python-versions = ">=3.11"
 groups = ["test"]
 markers = "python_version < \"3.15\" and platform_system == \"Linux\""
 files = [
-    {file = "cuda_pathfinder-1.10.1-py3-none-any.whl", hash = "sha256:54c5ae13b720864004609693c8db3f239e64ff16639a47a183ca85796e94605e"},
+    {file = "cuda_pathfinder-1.10.2-py3-none-any.whl", hash = "sha256:8852df4715c81592b3eda8aa51dc5c1303116507eda5f4e0250305628ae8c8af"},
 ]
 
 [[package]]
@@ -2219,14 +2219,14 @@ mypy_extensions = ">=1.2.0"
 
 [[package]]
 name = "markdown"
-version = "3.11.4"
+version = "3.11.5"
 description = "Python implementation of John Gruber's Markdown."
 optional = false
 python-versions = ">=3.11"
 groups = ["dev"]
 files = [
-    {file = "markdown-3.11.4-py3-none-any.whl", hash = "sha256:2e30b19cead1968f391206e184ca67dfe6805c2eb8f383fb07b4dc90f8288075"},
-    {file = "markdown-3.11.4.tar.gz", hash = "sha256:c911a757f33d64a2578bed2d20c57e007b2aedd8a67bceabd593b31143d54ead"},
+    {file = "markdown-3.11.5-py3-none-any.whl", hash = "sha256:4bf779938bcae68e41a4dafe94d1162e15ceb29ef2812d2507642c82bc608151"},
+    {file = "markdown-3.11.5.tar.gz", hash = "sha256:83f67474e06186dd2e60ff10c324dcdb90342479a83d9d16413b39ab3e4899d8"},
 ]
 
 [package.extras]
@@ -3208,7 +3208,7 @@ version = "2.4.6"
 description = "Fundamental package for array computing in Python"
 optional = false
 python-versions = ">=3.11"
-groups = ["main", "gpu", "maxdiffusion", "maxtext", "test"]
+groups = ["main", "dev", "gpu", "maxdiffusion", "maxtext", "test"]
 markers = "python_version < \"3.13\""
 files = [
     {file = "numpy-2.4.6-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:0280e0356c0829a18d9de1cb7eee50ec22ca639878d7240307ca0943d73cd2c4"},
@@ -3291,7 +3291,7 @@ version = "2.5.5"
 description = "Fundamental package for array computing in Python"
 optional = false
 python-versions = ">=3.12"
-groups = ["main", "gpu", "maxdiffusion", "maxtext", "test"]
+groups = ["main", "dev", "gpu", "maxdiffusion", "maxtext", "test"]
 markers = "python_version >= \"3.13\""
 files = [
     {file = "numpy-2.5.5-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:7da9a248f149cfbb220c6da964a59c8d051d516704f7758acfb81eb382a05d97"},
@@ -4719,14 +4719,14 @@ typing-extensions = ">=4.16.0"
 
 [[package]]
 name = "pygments"
-version = "2.21.0"
+version = "2.21.1"
 description = "Pygments is a syntax highlighting package written in Python."
 optional = false
 python-versions = ">=3.9"
 groups = ["main", "dev", "maxdiffusion", "maxtext"]
 files = [
-    {file = "pygments-2.21.0-py3-none-any.whl", hash = "sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9"},
-    {file = "pygments-2.21.0.tar.gz", hash = "sha256:610ca751c9bc2492b38eb9a38a7fbc93edbbb2d7182edaf34e66ae493dee5c8c"},
+    {file = "pygments-2.21.1-py3-none-any.whl", hash = "sha256:25abec17e464ad42ce80606a0f2f9d9097c59868e168ec41f28620c1d74f15e6"},
+    {file = "pygments-2.21.1.tar.gz", hash = "sha256:53c6f74de0141a082ac434e208b3f467b4698804b75b40e5e1570f331b04243d"},
 ]
 
 [package.extras]
@@ -4754,15 +4754,15 @@ extra = ["pygments (>=2.19.1)"]
 
 [[package]]
 name = "pymdown-extensions"
-version = "14.0.1"
+version = "14.1"
 description = "Extension pack for Python Markdown."
 optional = false
 python-versions = ">=3.11.5"
 groups = ["dev"]
 markers = "python_version >= \"3.13\""
 files = [
-    {file = "pymdown_extensions-14.0.1-py3-none-any.whl", hash = "sha256:1b55d280bae14180ff4f1322202419b21c9d3e3884a61685cbba3ccb16983c83"},
-    {file = "pymdown_extensions-14.0.1.tar.gz", hash = "sha256:5fd246a805a10c0e79f3ef3b9348c06d6554800d02e782b3434c28b7df892331"},
+    {file = "pymdown_extensions-14.1-py3-none-any.whl", hash = "sha256:b2807d66b11fe7d0f870c0e1a599146c7aeec48799506b871968fcba508ce665"},
+    {file = "pymdown_extensions-14.1.tar.gz", hash = "sha256:631014f666999ef18724be596a808ed0e88a3b3d44c7fb160048ba031ce8dcbe"},
 ]
 
 [package.dependencies]
@@ -4908,14 +4908,14 @@ tzdata = "*"
 
 [[package]]
 name = "python-discovery"
-version = "1.9.15"
+version = "1.9.16"
 description = "Python interpreter discovery"
 optional = false
 python-versions = ">=3.9"
 groups = ["dev"]
 files = [
-    {file = "python_discovery-1.9.15-py3-none-any.whl", hash = "sha256:00d778df9a6305af0e7dbbe86a5c383f9e6e7480e847b4d7fa0b7675f4c4a63f"},
-    {file = "python_discovery-1.9.15.tar.gz", hash = "sha256:8d15f34d9132be6d6c9aa3293f46a793341172c5f12aeefd591daa3adcc61d12"},
+    {file = "python_discovery-1.9.16-py3-none-any.whl", hash = "sha256:9223903b3c5170eeeef83a545acdcb3ded286c1e6907a114b1d6d7d60b48156a"},
+    {file = "python_discovery-1.9.16.tar.gz", hash = "sha256:e47994a5ee081f7e59bd697f239a786720db74728989c6c5c42ffa17d145712f"},
 ]
 
 [package.dependencies]
@@ -5078,126 +5078,126 @@ pyyaml = "*"
 
 [[package]]
 name = "regex"
-version = "2026.12.19"
+version = "2027.1.1"
 description = "Alternative regular expression module, to replace re."
 optional = false
 python-versions = ">=3.11"
 groups = ["maxdiffusion", "maxtext"]
 files = [
-    {file = "regex-2026.12.19-cp311-cp311-macosx_10_9_universal2.whl", hash = "sha256:9c40ca28ae358b042377e19fcf95c745c38a93314c93d8bedce7cbd9b852ee93"},
-    {file = "regex-2026.12.19-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:85de43366116e14b185e6ca26652b218d30bac65d14584b71d3613c640f7f846"},
-    {file = "regex-2026.12.19-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:b5be4399ee22b417e982765aec2d102d3370c9c54a31d96c61ab08f5f3474838"},
-    {file = "regex-2026.12.19-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:0d86b7ba11cfd4bde9ce57e785c023416bee27d569c2480f952f2a9f56731164"},
-    {file = "regex-2026.12.19-cp311-cp311-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:e1086bc27d9c15df789798642b81bd2295b6a19dabf88aa33df371f27e77d7df"},
-    {file = "regex-2026.12.19-cp311-cp311-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:ad6840095ab772affa886b884a822e76cc14563fac69def0a54ed407b4622d66"},
-    {file = "regex-2026.12.19-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:0a1e11c5934adc7b08bc5c7f7fe18066e9d8a18df1a233ac8b2a1a327556d7f7"},
-    {file = "regex-2026.12.19-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:11842a5182d48cf763a57ec9f0a2197576c23ca461405f06581142f1869e6c9a"},
-    {file = "regex-2026.12.19-cp311-cp311-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:19b3b2e54d5ab9797c770098f67ad1cc2e272f1cb70cc9778047c565ac75a1c4"},
-    {file = "regex-2026.12.19-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:465fbec55c7d10e474b8a191e90dc2662c0f3728e7931e746c1fe21a82020765"},
-    {file = "regex-2026.12.19-cp311-cp311-musllinux_1_2_ppc64le.whl", hash = "sha256:61d9f48e6be78cc4d1bf1eb89aecb8241b469cb4422902555e4b1e1247562018"},
-    {file = "regex-2026.12.19-cp311-cp311-musllinux_1_2_riscv64.whl", hash = "sha256:8d41cf950fa4635d6173f725631625514d04ff394be4cd73673775bbc17953db"},
-    {file = "regex-2026.12.19-cp311-cp311-musllinux_1_2_s390x.whl", hash = "sha256:92848ed143f1d75ff2f87fdac821f4d4827c75ad78f9ed78c8e4267d335c9e74"},
-    {file = "regex-2026.12.19-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:856357dec167c38d7f3a2842ef5f3f2dc89234ed08da54e39257978701c5a502"},
-    {file = "regex-2026.12.19-cp311-cp311-win32.whl", hash = "sha256:4c0d5dd9395874f1161415ba1d893042c2cf8b966b1b60910cda4c70aa8a2d1d"},
-    {file = "regex-2026.12.19-cp311-cp311-win_amd64.whl", hash = "sha256:553993c2af12348ad5f6e860f7d796162001ac76f842b1bcb5d21b4ec68c03cf"},
-    {file = "regex-2026.12.19-cp311-cp311-win_arm64.whl", hash = "sha256:c84600269c9f86a472083ef68da5b6d6897ff17bc4163cc8ec86bbfc2668c6ef"},
-    {file = "regex-2026.12.19-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:41373e7c1eb89d2a3e1447cd6e0825231892f1b93e45c0e8147a3ba85a24a671"},
-    {file = "regex-2026.12.19-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:fcf58c8eaaa38451e9152c1d1a5a627393b58ac863bffcda207fb07474af4dea"},
-    {file = "regex-2026.12.19-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:8720ddeef8f3565e3d65b56f02c4d880d561160c3af0e33ca4d0243cf4170365"},
-    {file = "regex-2026.12.19-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:de0634dd758ebf554ba93c73c9e1a2759987be0ef59fb7822a04636ac33100d2"},
-    {file = "regex-2026.12.19-cp312-cp312-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:5cd5652720d6d0abc10a4a1bcca067ada272610ac83d185968970b3be4bc30f6"},
-    {file = "regex-2026.12.19-cp312-cp312-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:9df4d216eebaf886ff5fc39a50705ac8620cb4fdbd6c27a5f7ce6df302a40472"},
-    {file = "regex-2026.12.19-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:9b2c14356473e044153e9ace989b9c10f64e0dce26bd6b919f2e799727e51ba7"},
-    {file = "regex-2026.12.19-cp312-cp312-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:8d926806a90af93cf8cad56ded60457fde91ceae9a69195959f1d4971aa1d48d"},
-    {file = "regex-2026.12.19-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:4ad61fecdb7556182dfb05fb435e405e8a8b37a934a33f5f6d7b8e035619c9b6"},
-    {file = "regex-2026.12.19-cp312-cp312-musllinux_1_2_ppc64le.whl", hash = "sha256:e6f632f7083905a1a2d6b8269501f02f450fb538f14635f9c0012058ff3936c3"},
-    {file = "regex-2026.12.19-cp312-cp312-musllinux_1_2_riscv64.whl", hash = "sha256:4cd893c5e4c58030d30004d3dc0af78a36432b03009f7802f6528271e29bb29d"},
-    {file = "regex-2026.12.19-cp312-cp312-musllinux_1_2_s390x.whl", hash = "sha256:3d1e1f8e67a124be01b84dbef991dacca82629798021fd317d31fb2987cd42eb"},
-    {file = "regex-2026.12.19-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:4feb9412f089c94c32e21a6ef9bd3a058e38e1d835b8aa1dbe18db1ab19e7157"},
-    {file = "regex-2026.12.19-cp312-cp312-win32.whl", hash = "sha256:1ccd9d437c13dab91f3b05e297e366d42f65e367fd101f9e66092e058247da2b"},
-    {file = "regex-2026.12.19-cp312-cp312-win_amd64.whl", hash = "sha256:8c4933dc5f379102be00782062219e1a4529577facc34b232f621d7a1536813f"},
-    {file = "regex-2026.12.19-cp312-cp312-win_arm64.whl", hash = "sha256:203d5ad40c841824cde849edd7568463bade57703af7511f44cef9ad1a4f8cce"},
-    {file = "regex-2026.12.19-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:eddb0b1429774926c6d5a4610dd81501f94e56d6fbbb0495230c7bfcaeb1e935"},
-    {file = "regex-2026.12.19-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:2e5b082b90473474f964515a392fadfe6da06b129ef24f3dbe6a5bcb57481c65"},
-    {file = "regex-2026.12.19-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:46967511ce88502a10748162b8802afe8a2910ebf0b013079a173e71c3c5c4f8"},
-    {file = "regex-2026.12.19-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:4eac4ec2a8a65951056ba87a3520c7ce384cb2bab0706c8467a2c2cb4a0609b2"},
-    {file = "regex-2026.12.19-cp313-cp313-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:048aa9c53870b45743d180a3f58f0ac4734c5ab82e878de3930fc462b72956cc"},
-    {file = "regex-2026.12.19-cp313-cp313-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:5b3c2cd0588def5f7558a9275cffcae1b11262dad0ed0237fdf9287986900b03"},
-    {file = "regex-2026.12.19-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:a3d9ec5df552d452adc9a1357e0c6f622b9089a4eb5ae6ed1bad3053c985e6fd"},
-    {file = "regex-2026.12.19-cp313-cp313-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:addac6c83c032d536707d8787710665041aa80deac3a6d48ddf402bdf056f7d6"},
-    {file = "regex-2026.12.19-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:34c15bdad75b13f8909f2c248e4fe8e4532dcf5020d6952efacae43a89a2810f"},
-    {file = "regex-2026.12.19-cp313-cp313-musllinux_1_2_ppc64le.whl", hash = "sha256:289d7bcbbd7fb2375069ca3259c699ece02a25f7c13003be528cc0c539f31c3b"},
-    {file = "regex-2026.12.19-cp313-cp313-musllinux_1_2_riscv64.whl", hash = "sha256:6de9f68076d4d2650b3e387248d6808a7db62f92324917d4a50975a5a2cc64f8"},
-    {file = "regex-2026.12.19-cp313-cp313-musllinux_1_2_s390x.whl", hash = "sha256:be97145f37a0fe208abce18afe523af26a9663c787e197aaa7b087022444e7c0"},
-    {file = "regex-2026.12.19-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:bbcb1ec7c88dbc738922c20d3f278b7ab92a7dce5c1ff6c4563004231d16c76a"},
-    {file = "regex-2026.12.19-cp313-cp313-win32.whl", hash = "sha256:4748b8e5c41d04f07aec561aaad150155b30d2a312773d672b12d9a4eebf90a4"},
-    {file = "regex-2026.12.19-cp313-cp313-win_amd64.whl", hash = "sha256:a095104e378b81f57765b4400b08c5e8ffcba2399079789b3e0288d8d9b7c226"},
-    {file = "regex-2026.12.19-cp313-cp313-win_arm64.whl", hash = "sha256:3edb49c7fa9c6de7da904e47d32ebf0d0707f5aa31b2549f23e4331e040765a5"},
-    {file = "regex-2026.12.19-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:6aca2c2667d81597d7dfdc63409e63f5306a6e2c7b38ab1f26e1cf262056c672"},
-    {file = "regex-2026.12.19-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:0e94820a7e00740c84860599078bd2a21b4a9c754a4815ebfd57bbf5c70c5027"},
-    {file = "regex-2026.12.19-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:d9de0fec045509fa251d1bc718e299490635f5f96322411730390f7d25ca622c"},
-    {file = "regex-2026.12.19-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:defa624bf04d7689c895219aeffdec829df3ce24185fe6f0b17590c0774d7787"},
-    {file = "regex-2026.12.19-cp314-cp314-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:b6886cd0153a2710b7488e6de5efb076c6fc88e5849dd070698457ffd8eab250"},
-    {file = "regex-2026.12.19-cp314-cp314-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:eba25127d8c37de5becc306f86508c331977cb26e32a48b017aeaaa2954a1c9a"},
-    {file = "regex-2026.12.19-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:a7a0ece8d79beeadf571e1e00c8582517a0c2f32dc54af62d07376c440976945"},
-    {file = "regex-2026.12.19-cp314-cp314-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:4121a2c7e98dd7da442ac394915d61847c89e88a4eb9902c338718ac4cea41ec"},
-    {file = "regex-2026.12.19-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:3f1d2386472cffd10e142040d39f67d5fa2eabd835f1d9cb9f38b189ef4d6ea9"},
-    {file = "regex-2026.12.19-cp314-cp314-musllinux_1_2_ppc64le.whl", hash = "sha256:319b1544f686e420dec064fa847befa7595c88495b63d110cb310ef8554d5254"},
-    {file = "regex-2026.12.19-cp314-cp314-musllinux_1_2_riscv64.whl", hash = "sha256:ae844ec5ec2cd1e32f878c3acc67df8411cc1f3ea99f44a6f3d780584a875e32"},
-    {file = "regex-2026.12.19-cp314-cp314-musllinux_1_2_s390x.whl", hash = "sha256:e888488f12400b3bd7a5cab64535982bd2cf0c8743fa518ac996a876edca7173"},
-    {file = "regex-2026.12.19-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:7484bdda17a6f787de9e9cd27f5173e84b3930cf37d23f84ad16f5b9ef59cc39"},
-    {file = "regex-2026.12.19-cp314-cp314-win32.whl", hash = "sha256:a696498b7c7dd5f4bcf02f04abd0d28cbcce36d7da6305786b54f9d6cb3af60c"},
-    {file = "regex-2026.12.19-cp314-cp314-win_amd64.whl", hash = "sha256:9d4c2a92b1b6bf9ddab2c332b296e1b653a5c7e082dcedc80a18be9521e5a82a"},
-    {file = "regex-2026.12.19-cp314-cp314-win_arm64.whl", hash = "sha256:f690af8ccdd011e57974b229ca61ca55fc9014d0b9f028f9d3184f00122c16d5"},
-    {file = "regex-2026.12.19-cp314-cp314t-macosx_10_15_universal2.whl", hash = "sha256:0f4d201b04291933bcd1bf43d62fcb4fab2bdbcb6240ee7febbfeb33bf3b4eae"},
-    {file = "regex-2026.12.19-cp314-cp314t-macosx_10_15_x86_64.whl", hash = "sha256:8c51e8a73a3f7fd1b05416004c6435c7b8eac138e5e9bd7ed348d83c86811f32"},
-    {file = "regex-2026.12.19-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:140679b04114ec7a5dc3f927d35b5434168dc1242d9ca74d1dec8a0d6208fbf6"},
-    {file = "regex-2026.12.19-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:63f6c01a57cde6d165ab310356c7b84944633d68eb458490360afc5c06ab2025"},
-    {file = "regex-2026.12.19-cp314-cp314t-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:e1b4d12b446a78fbc6ce96679433033fcc562c6daaf27dd487ab372a0e5f861c"},
-    {file = "regex-2026.12.19-cp314-cp314t-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:c5292ff2e4ffe9354f7c8a556cb769aa243d10946383a993e41884ee5f32fbf9"},
-    {file = "regex-2026.12.19-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:dc2e8e5f8c6c34b75173cf4cfca2838307f266214238b6671d0d4ca010c7f826"},
-    {file = "regex-2026.12.19-cp314-cp314t-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:8ac30c4abdc7181e5538c224a690c2d477b834253ecc35fdf2d36df327dda8e6"},
-    {file = "regex-2026.12.19-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:b6044ba701318b4cf59ba3d22a2d860dc49e437b1c15c88d69bb182c147f58a4"},
-    {file = "regex-2026.12.19-cp314-cp314t-musllinux_1_2_ppc64le.whl", hash = "sha256:00bd66c95f97ad8c153a4eff20345e8c954b40ce8c299df3738f808fe1c82bd4"},
-    {file = "regex-2026.12.19-cp314-cp314t-musllinux_1_2_riscv64.whl", hash = "sha256:36ab310b55ccde3096c33157a8cda3262fd0f53fb3ad15de78929318383a9e90"},
-    {file = "regex-2026.12.19-cp314-cp314t-musllinux_1_2_s390x.whl", hash = "sha256:df904a6a9a998e4c1bdd4785d94011bc6431e7aa2c367c265191a8592a67ae26"},
-    {file = "regex-2026.12.19-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:e4b0f41b56c6dc038beb0f2e9cc686b1ecd1331de7f02a71b74927f57e7887c3"},
-    {file = "regex-2026.12.19-cp314-cp314t-win32.whl", hash = "sha256:1d984622f187729ef622b01d61bb64ebd0869601b43a8b06155c4e684cb5615d"},
-    {file = "regex-2026.12.19-cp314-cp314t-win_amd64.whl", hash = "sha256:611952bb802b4c2ea17a5d2cd3e5856694e106b2d0b3792ac6996b94d6863b7d"},
-    {file = "regex-2026.12.19-cp314-cp314t-win_arm64.whl", hash = "sha256:0190ba68c97a6db7dd69622069a7fc719ffc1297c8ebcc8fd38cb1f6fda49842"},
-    {file = "regex-2026.12.19-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:77045164551e490e6933aee93bc1616478cd41c4cf21bcd5e6d2084881bd7de7"},
-    {file = "regex-2026.12.19-cp315-cp315-macosx_10_15_x86_64.whl", hash = "sha256:be168946e5ff14bea5df823eb8081934620afea3d3122365162d467cba470298"},
-    {file = "regex-2026.12.19-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:a48f4eac044cd96f9d7f7035d5f340993571325d76a5096dc3a1e7f88d7da41e"},
-    {file = "regex-2026.12.19-cp315-cp315-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:36f579bf5c396f541f9c3ef5277792a97038c7a71e2852f0ab3507d0d15057c1"},
-    {file = "regex-2026.12.19-cp315-cp315-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:2b0679a77eb0c55d274ff3593734a1fcb90f4c4dcc104f8d25fe9551c8d362b5"},
-    {file = "regex-2026.12.19-cp315-cp315-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:d4fafb19a480b69cf3ae6cbd337f3bd9d1cab9045beff8a8a80bb3ce21fa6be6"},
-    {file = "regex-2026.12.19-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:4ba1cded996d0cce1871d173f6a8a64f12cd10acaf56d31470a1ad006b507bd6"},
-    {file = "regex-2026.12.19-cp315-cp315-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:f4a9a7115ea80e09c74da1ad9c6eca4abbb5c8ad72d0333fa26d87625b009980"},
-    {file = "regex-2026.12.19-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:31b1e3d8588e28de847970f8217dfb50abb81f6bd2e1ecb3bcfbacf024c12628"},
-    {file = "regex-2026.12.19-cp315-cp315-musllinux_1_2_ppc64le.whl", hash = "sha256:6a3e342c0d62435137f9eecfe7fd098dbad59a61bd6ac44bf4d0ece533300994"},
-    {file = "regex-2026.12.19-cp315-cp315-musllinux_1_2_riscv64.whl", hash = "sha256:87275e7de117776c778fb7cdf7c2541afdd10940b5edadf18d523e363b7dec89"},
-    {file = "regex-2026.12.19-cp315-cp315-musllinux_1_2_s390x.whl", hash = "sha256:4a55f1206591d4f48f2ceebb114cb759d6a4e553db72f46b9824020ab1b8f0ed"},
-    {file = "regex-2026.12.19-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:05e4286864599d1ee9eb30b57f0c7e6b12548c9ac2460c80bd25191c39ef815e"},
-    {file = "regex-2026.12.19-cp315-cp315-win32.whl", hash = "sha256:cea1613b76f7898f510f69c12233b688805360638fcea76d07fca98dac6328bc"},
-    {file = "regex-2026.12.19-cp315-cp315-win_amd64.whl", hash = "sha256:65c542d44f4739a33fdf2e4f2444210c47eb925485ceae3a7adcdc122d3488ff"},
-    {file = "regex-2026.12.19-cp315-cp315-win_arm64.whl", hash = "sha256:11bfbea1cbf08e99f98c476e1f01a42e0589fa3f69df3cb31932baf92384ac73"},
-    {file = "regex-2026.12.19-cp315-cp315t-macosx_10_15_universal2.whl", hash = "sha256:864c8fe02a37a00a26d7a4024588d6132a503f446cccdda583ddce50c4321e2d"},
-    {file = "regex-2026.12.19-cp315-cp315t-macosx_10_15_x86_64.whl", hash = "sha256:84f21574e59fa227eca8e5af221ef41719f0c07e839e2b5976fafd831d016a12"},
-    {file = "regex-2026.12.19-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:c2e22d17bcac8327920c1c3baaab60555280de0a2fee80118964d2b29ad6925a"},
-    {file = "regex-2026.12.19-cp315-cp315t-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:78094bf5a93574495a678180c9f0adf039a387f8782aeab36b10342de74288b9"},
-    {file = "regex-2026.12.19-cp315-cp315t-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:384acb95004a9ecb176f1c581cdecae6ce0986749f239af90697ed16381bbac9"},
-    {file = "regex-2026.12.19-cp315-cp315t-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:26103b13a54de628be3b29acb7f29dc1fde6d684fce6b17246bf010d8ef49d77"},
-    {file = "regex-2026.12.19-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:d43c2cef73d5e1e0a2cc6c57dc9987b09101a30d69d7633b5ff5fdf4973ef711"},
-    {file = "regex-2026.12.19-cp315-cp315t-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:6e2f8428e25de46302435274dcbb364610e5c49baeca31104662861ea2be21d1"},
-    {file = "regex-2026.12.19-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:72b01834ff662bd4b95dd3432c9a54e7ceda07c85d2ef159e204fc67df374eac"},
-    {file = "regex-2026.12.19-cp315-cp315t-musllinux_1_2_ppc64le.whl", hash = "sha256:3c711540d97904bd316a2eed81ab3ecbd4f2b71363a53a976e47fcc4781144c2"},
-    {file = "regex-2026.12.19-cp315-cp315t-musllinux_1_2_riscv64.whl", hash = "sha256:434fc3898da12458dc895bb25bd9ae049d1d55967ae283f70d8bb61ac1038868"},
-    {file = "regex-2026.12.19-cp315-cp315t-musllinux_1_2_s390x.whl", hash = "sha256:3cb4d185f9c901d3ae1a69dd714ea5374177e9f68a57f6b410ef884cbecbd5d4"},
-    {file = "regex-2026.12.19-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:ff24f62a45bc1b52954efed970ec59547e1d9aff3ec563f333d941e479d51776"},
-    {file = "regex-2026.12.19-cp315-cp315t-win32.whl", hash = "sha256:35022e4ba9d69a6e3fbf0b71e96aaf1324e8c1652a649ae6ac60801ecd99aab6"},
-    {file = "regex-2026.12.19-cp315-cp315t-win_amd64.whl", hash = "sha256:5043b72bcf51a641a27110ab01dc55654a64eb04f0a9891d5baf32490145e933"},
-    {file = "regex-2026.12.19-cp315-cp315t-win_arm64.whl", hash = "sha256:521917667f6becfb1fb141ea72ebf11568190bfad37b1bf6d2c0f1a054f0ae9f"},
-    {file = "regex-2026.12.19.tar.gz", hash = "sha256:a37cc60c211acc3964e62acea22188636f90c6d4a017e0b1adf171219f7ae724"},
+    {file = "regex-2027.1.1-cp311-cp311-macosx_10_9_universal2.whl", hash = "sha256:d6c060dd7080600ba62c410c485d5205fc670c9fa6a307d88665a33309a9d6e3"},
+    {file = "regex-2027.1.1-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:a34d1532f7ff9e30e8da39096b163903104a9f578cebe17249fc11692d0067a9"},
+    {file = "regex-2027.1.1-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:a1bce23e4af9534671b919e1a4b02aec5a25e00b12f7d48edd885f2da8040ad0"},
+    {file = "regex-2027.1.1-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:d148cccdc8eb87fb7992be5567cf5ed133ac3dc452d57e782b90152f0835b9a5"},
+    {file = "regex-2027.1.1-cp311-cp311-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:7a104c5298491420722a63c24ce5e2316507a5a04948b33c823bc4eecd67ce8a"},
+    {file = "regex-2027.1.1-cp311-cp311-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:cd11892d495ea95734329db0cf583f02e154ebc1284db097556dd1e675a8a7a6"},
+    {file = "regex-2027.1.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:5a2f64ae84fafa097b4eb0c39b69f4496d9dc04c959769a43b027c87861e93af"},
+    {file = "regex-2027.1.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:9d7e16de1c938f61ce2294a419dc37201f05e43df45a09641c1ab13e72533f3b"},
+    {file = "regex-2027.1.1-cp311-cp311-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:d27f1659cba11453608847d0230fbe46d2dc8e1b906f49ae34a4f4fe562af9a0"},
+    {file = "regex-2027.1.1-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:44dc590b5e45dd7e38833841e92792afbc0ab038e6cabd922c75a34a48bfd711"},
+    {file = "regex-2027.1.1-cp311-cp311-musllinux_1_2_ppc64le.whl", hash = "sha256:275cfb92acc610abd3485b8ab64a0e0f7d14dde240602068badb5535b3f8c0f2"},
+    {file = "regex-2027.1.1-cp311-cp311-musllinux_1_2_riscv64.whl", hash = "sha256:170de1189bb143b266babb21301e78f52535fd2371bdbfb6464c89da81e67b4a"},
+    {file = "regex-2027.1.1-cp311-cp311-musllinux_1_2_s390x.whl", hash = "sha256:3a8e525e536cd4835dc872b526f7f8dd940a099f2c635c33952741cc8e527d87"},
+    {file = "regex-2027.1.1-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:e22d7851dc804824c196fcba8c13f11dbeb1367e16a447ee56c6dc996e440741"},
+    {file = "regex-2027.1.1-cp311-cp311-win32.whl", hash = "sha256:ff8a35619e92b3d8e346c470a4fce356fe4436b667c2f6f5973ac83a4d1931ec"},
+    {file = "regex-2027.1.1-cp311-cp311-win_amd64.whl", hash = "sha256:815e218f1d185a8799ca27263e7f9d6059b5124a0454ff6d51b27b9c553a8e5f"},
+    {file = "regex-2027.1.1-cp311-cp311-win_arm64.whl", hash = "sha256:80d3e5338182bfca5333c5d31f053641981ff4418d0ebb8b8166ed25f60f0cb5"},
+    {file = "regex-2027.1.1-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:561f5b3c9446798f552f85311fd72028c78040ea9a3005276f6da36aae4e8990"},
+    {file = "regex-2027.1.1-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:dfc7e53635f89ce1ab590b96cbff3dc8469247fdbcaed1e23eedc2988585d5dd"},
+    {file = "regex-2027.1.1-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:49c56c7271d987e243b16188bb67d7d8e9a8eb117fbff8b832cefad1928a24b6"},
+    {file = "regex-2027.1.1-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:6efc9ffd4c9705ead297b93b270cd5492ba85a8eb3c1c5b7f952e3fc983b4a4a"},
+    {file = "regex-2027.1.1-cp312-cp312-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:31606620f0b374d41e95e6e69239ad5f2e58cf48cca6374044e1e1aa09ec1860"},
+    {file = "regex-2027.1.1-cp312-cp312-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:13f1713be16d0294ff4a4b94e75603fefade5305df66b438aae03ede0d237eca"},
+    {file = "regex-2027.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:b96fc3ff931804d171fdb720911d1e59d3d42e47ebaf272d2b160c0dc5ffff65"},
+    {file = "regex-2027.1.1-cp312-cp312-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:da0b2a9f033f062179339e6c0c270c61787b3fadb75a9013e6cc201d6c138361"},
+    {file = "regex-2027.1.1-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:8a83032bc524dcc59fd8eec602a97017c3b49521a1b87da046eed866355c63f2"},
+    {file = "regex-2027.1.1-cp312-cp312-musllinux_1_2_ppc64le.whl", hash = "sha256:b3fc37929856e0ccc388cf8186cda9d90966ad3c8826d2a01badac6739eeae8b"},
+    {file = "regex-2027.1.1-cp312-cp312-musllinux_1_2_riscv64.whl", hash = "sha256:0d4075d4d6be558685546607144cc1b006f3a71e5b8b930083e61c1afbf3ca53"},
+    {file = "regex-2027.1.1-cp312-cp312-musllinux_1_2_s390x.whl", hash = "sha256:a3e8faa6e19537d116642b057ecffe34bbf2a62e57a186fac744cf1d51a7ce98"},
+    {file = "regex-2027.1.1-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:185403803a7df6049d453907fb6dde528d7bb80dd19ba06ff3c1fc8d347929c8"},
+    {file = "regex-2027.1.1-cp312-cp312-win32.whl", hash = "sha256:45dda0a030420f78a207b0251a38c647f343924f8efd6c16e5627fd9c375ecd5"},
+    {file = "regex-2027.1.1-cp312-cp312-win_amd64.whl", hash = "sha256:96f16a9c4eb605614a364b5cc718d577f700aac4df584428d17b889b4bc0fdb2"},
+    {file = "regex-2027.1.1-cp312-cp312-win_arm64.whl", hash = "sha256:d487d6bd52d6f3ee36bc8fd84786c93d89d37c7dd092f02a6cd17526a34a53b1"},
+    {file = "regex-2027.1.1-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:923b04fd7c2bbf99b2f5537404eab0b06f568913f7c23a5b3f52bbcabb5a881f"},
+    {file = "regex-2027.1.1-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:c7459bd4ab50951882dc4ddf913412a95dc770a5863a4bb9ad2d56f17f6192fa"},
+    {file = "regex-2027.1.1-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:ff20a8075c583c595622d66b3d7ae9d5c62b41127d767870c5415d742c682b40"},
+    {file = "regex-2027.1.1-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:f21aadcdd83e612b36bece22f9084e05b66706bf651f95095f5ec4efaab23a8b"},
+    {file = "regex-2027.1.1-cp313-cp313-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:3816a84dd0afdb6ac9513272910d822e5d1cd4ee1593186fa772f33481ea3cbe"},
+    {file = "regex-2027.1.1-cp313-cp313-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:a3e17b5a3141655490185f55ae1f31687a5032a4366d98274d4456fbbc94d17b"},
+    {file = "regex-2027.1.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:4b0b7b0f073ec0b36f5619d9ecfb9552a5ba9d77d5108a126e787cc1b7957463"},
+    {file = "regex-2027.1.1-cp313-cp313-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:51e4a98b6ff53e92bd5d2b666e2d93fba2d85f1bf812d514c9851e3c6be4dd3d"},
+    {file = "regex-2027.1.1-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:69c4b155d50763cdd99d27a55976697114ac0d95041f561baf356ac7310875a0"},
+    {file = "regex-2027.1.1-cp313-cp313-musllinux_1_2_ppc64le.whl", hash = "sha256:d9bd8304cb670860866853070b5726343057c04457b8e431ccfb010c53d5ef1c"},
+    {file = "regex-2027.1.1-cp313-cp313-musllinux_1_2_riscv64.whl", hash = "sha256:416ae0dfd44bf57fe91151dcbe9b16888284b96ef8cc20cdd54f434389ed3818"},
+    {file = "regex-2027.1.1-cp313-cp313-musllinux_1_2_s390x.whl", hash = "sha256:5b920e3086c28d49a3e0be71fe654cab0697a4a745778d4afbc6e0db9fe14b51"},
+    {file = "regex-2027.1.1-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:29d2567dd22830991ec1f5d924750e78c28275e85d6b8da6774659073e0ce26a"},
+    {file = "regex-2027.1.1-cp313-cp313-win32.whl", hash = "sha256:22c38603ef2d41d01ad123350550cf97294cf89a6811679ad7da0e43c275a97a"},
+    {file = "regex-2027.1.1-cp313-cp313-win_amd64.whl", hash = "sha256:7c0d18395409a772a060953c920eed19123e4ff3bf9fd977904d72d0a49a1737"},
+    {file = "regex-2027.1.1-cp313-cp313-win_arm64.whl", hash = "sha256:f0c11c23b0dd49646d0f3459faac38c03423b05d12ab5a5d7e0a63a59f8f79e5"},
+    {file = "regex-2027.1.1-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:2a6b1eca35b348952d21cab8838a93105e2c013e57c39d3927f3422f2e59a42a"},
+    {file = "regex-2027.1.1-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:87c0a2c9cb99e58bbd75814a8ab9daa24578a2a6c6411597f8258f2b6ba21e96"},
+    {file = "regex-2027.1.1-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:cb42b999066b65527c9791a239a6e8c7347fc0aa10e8c4ea99dc517e0a8a0d27"},
+    {file = "regex-2027.1.1-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:f2d1d816b05c3fa41528389ba0019930a16893e319b7d9ae2bb98d5391a810db"},
+    {file = "regex-2027.1.1-cp314-cp314-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:205a86318355b577226f7eae3878d9e9da5760925c829ed75364b62de5e98439"},
+    {file = "regex-2027.1.1-cp314-cp314-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:665f081b990080fdea007ddee5015ad73f43f74c5f1d38e7b0cda391b989cb67"},
+    {file = "regex-2027.1.1-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:7ff8cfabdb9a72a54324f0ea4b5900fe7951b5407861488b56617f2c429d5810"},
+    {file = "regex-2027.1.1-cp314-cp314-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:aa251aa92c7d684e8a7ed3d3537ce73454e7f399e67ee58b7e0df6da5ab29f4b"},
+    {file = "regex-2027.1.1-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:03a701aad52ca3f608942e26294feeafbb61fb319cf5b93ccd1c85dd71fb3a20"},
+    {file = "regex-2027.1.1-cp314-cp314-musllinux_1_2_ppc64le.whl", hash = "sha256:838fb4f72faaa19ed54173898343b49c044e09150cac90659a1c3de8bbee5910"},
+    {file = "regex-2027.1.1-cp314-cp314-musllinux_1_2_riscv64.whl", hash = "sha256:4217d82669408761ed32d12067873bf64cd6da50020f6d99c8b5c591e6a99aba"},
+    {file = "regex-2027.1.1-cp314-cp314-musllinux_1_2_s390x.whl", hash = "sha256:6511de3f98f7178e29e743818ec492b55b361e7b1e0fc73994257863ce1e4723"},
+    {file = "regex-2027.1.1-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:a8d1fb66cca874995e05d0ae2f900db218fbbaf87e0b190b5a7d356b21c5bd48"},
+    {file = "regex-2027.1.1-cp314-cp314-win32.whl", hash = "sha256:c61bd3a8a1c8fa91d0a995af5541cf65ad366fa5b406f4386ef4fe2606b293a6"},
+    {file = "regex-2027.1.1-cp314-cp314-win_amd64.whl", hash = "sha256:7b19ed8fdc510b2539b30e7a7baf99ff4025f602bcd511e86aaad9fcc8a3a27c"},
+    {file = "regex-2027.1.1-cp314-cp314-win_arm64.whl", hash = "sha256:8d4e5d13e7b8113173ff3b0dda171e703202a9fa35d4099340d41eab2817e70a"},
+    {file = "regex-2027.1.1-cp314-cp314t-macosx_10_15_universal2.whl", hash = "sha256:f4ef19eb4f806545323c07aebeaaabba786631b679fb21af47ccc0a16d24f493"},
+    {file = "regex-2027.1.1-cp314-cp314t-macosx_10_15_x86_64.whl", hash = "sha256:b57982114de16f30d6386f6b61b20ce579c9f68b01802f81a0d52e37913fed7f"},
+    {file = "regex-2027.1.1-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:bfdf6d69afde259a31a3719b37260f4718adc92d3332f0f3848341ebb17318cc"},
+    {file = "regex-2027.1.1-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:79bf11a8c764d5a11d0552c277ccd79ba61ab6e8268d9a6266e8e16ff4b1c581"},
+    {file = "regex-2027.1.1-cp314-cp314t-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:65d109e1316ada61ce2f6e7b6b2894e7756e521a9d008dc81ff0f546e92774e4"},
+    {file = "regex-2027.1.1-cp314-cp314t-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:c3cc7ed692311ddb9da765b0def492dcba55a0328d65435eb6fa1e2e2263e098"},
+    {file = "regex-2027.1.1-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:ec4d51f9b6ea8929cbf1f200377b371fd7f2f4502ddb53efb0f2bf7ed1c35a61"},
+    {file = "regex-2027.1.1-cp314-cp314t-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:fcb0103798efe7ee7406788d321c6d985b1e755ed6a27ba9216ec1ab7b63213e"},
+    {file = "regex-2027.1.1-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:757e203c72daa36a2194f1ac7a8d0a963345a3877e79d1f3c27c84bce54f78db"},
+    {file = "regex-2027.1.1-cp314-cp314t-musllinux_1_2_ppc64le.whl", hash = "sha256:f28bf86e9329464758df8a3a0c8f0929f48a809b17bf25e50dee62992119ec62"},
+    {file = "regex-2027.1.1-cp314-cp314t-musllinux_1_2_riscv64.whl", hash = "sha256:3ed52b43004656b230943ec351d5a3e9b26d678eb37e8a87a12ce1ffee0ba5ee"},
+    {file = "regex-2027.1.1-cp314-cp314t-musllinux_1_2_s390x.whl", hash = "sha256:5eac0e63bd32695b0e0c658af828cd4b1cff1ea28a57df9a2e345ebb1bc8dfd0"},
+    {file = "regex-2027.1.1-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:d947182b223b032e569d7f5ba05d90ca2a2d948c1a943546124ab7f7f1ce4931"},
+    {file = "regex-2027.1.1-cp314-cp314t-win32.whl", hash = "sha256:1731655b1eb07a97426854923668578d50ee7ae4f1b8da04366f2755f9cb7575"},
+    {file = "regex-2027.1.1-cp314-cp314t-win_amd64.whl", hash = "sha256:0a109b8ce2aece48f9c2baaef6055d3842ce3a989547b2dcc00fd69b18f0ab05"},
+    {file = "regex-2027.1.1-cp314-cp314t-win_arm64.whl", hash = "sha256:4a863e8973337cecea3c6510c9c0f71697c0bc9611a1bc12245a243761331612"},
+    {file = "regex-2027.1.1-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:a02f03513c35698638d7c2c23a9d9ef83e9ec94d6119106fb913ae56afbec049"},
+    {file = "regex-2027.1.1-cp315-cp315-macosx_10_15_x86_64.whl", hash = "sha256:97957d3e78437c82a3717db9049615099ad56aeb7048fb4b7bd1f43e8aba2c60"},
+    {file = "regex-2027.1.1-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:df7529b4e7fdc262f870fc856514d483f7b3ed51779b9247bd68950fd2e86a99"},
+    {file = "regex-2027.1.1-cp315-cp315-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:4eece0192fcdc116b1a181b7cfea3bf178a68d12c6bd6aca456fd52317131cd0"},
+    {file = "regex-2027.1.1-cp315-cp315-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:952d2a5d0cb45b1fe6e8cc48a6a6f59d3cd3fa9379a900954d3322c01a88c2e2"},
+    {file = "regex-2027.1.1-cp315-cp315-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:6b3cf53fea1aaeaa6b4d2ff0eef5048edc011564c21580b87b4f2c7c93c50b47"},
+    {file = "regex-2027.1.1-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:5d65b9c5eb5d85f1836c363781aad417654e0393ca77d90332891cd5768232bd"},
+    {file = "regex-2027.1.1-cp315-cp315-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:b72b6e6986fadaf8186ab687e4096142f672dcd91a80016869d0f95a541be312"},
+    {file = "regex-2027.1.1-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:037bd82927d2f03f0fe26f381e4d1f3da5c195ef18b4fb24039b5e556c33441f"},
+    {file = "regex-2027.1.1-cp315-cp315-musllinux_1_2_ppc64le.whl", hash = "sha256:313cf494366f6c8ac4c6a7d9a479f4ec3ec473397c80b25494c788120b9248ca"},
+    {file = "regex-2027.1.1-cp315-cp315-musllinux_1_2_riscv64.whl", hash = "sha256:a7859688bf2f7d875477ca514367a9e95a62486640c3f25f21da31d18e86589d"},
+    {file = "regex-2027.1.1-cp315-cp315-musllinux_1_2_s390x.whl", hash = "sha256:cbeb1de979ded3ff06c11f310aad8cdd7032bd6788d80ee8f8cdeb8f2f955805"},
+    {file = "regex-2027.1.1-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:d17fe92c24512a0198603859ae86a9d1df6457d51a2f8d955374936b70f61292"},
+    {file = "regex-2027.1.1-cp315-cp315-win32.whl", hash = "sha256:11fae172a01f29ecd7ec51b2d7593ca8c2e068b5fcadea9c58bad35f11b1a545"},
+    {file = "regex-2027.1.1-cp315-cp315-win_amd64.whl", hash = "sha256:d3c5939b58457f6f002e1100d90acdcfdaa5a569cb2ba2f39e940cfed627ab63"},
+    {file = "regex-2027.1.1-cp315-cp315-win_arm64.whl", hash = "sha256:8448573fe0a23c9600e9d58bd4ec9441acc8ef509065bbfd87b3995387f34020"},
+    {file = "regex-2027.1.1-cp315-cp315t-macosx_10_15_universal2.whl", hash = "sha256:832429f425e8787f1255c5eed75ca9fe5fd7ff2750f911b2ddeea7879f225a11"},
+    {file = "regex-2027.1.1-cp315-cp315t-macosx_10_15_x86_64.whl", hash = "sha256:f216ef999af4f52df9ed18242a015f0fa7c90a676c43d45a997efde744f0a43f"},
+    {file = "regex-2027.1.1-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:fce19a41e9276a3dbbfa62c80e9b3a8367d2eab2261a4bbe75eae93b1d38bc63"},
+    {file = "regex-2027.1.1-cp315-cp315t-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:7d0a2648212d0349d65424d643ab6440e9eb9ce1b65eed6b5631f1bf15c6b285"},
+    {file = "regex-2027.1.1-cp315-cp315t-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:adc741b6e0e6834765cd569cd350a7f8d0979f34327280badfdf4eec3cccf668"},
+    {file = "regex-2027.1.1-cp315-cp315t-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:9a2bd01693e6d7f4c1324d8bceda2b2b292454f859892720eddf3ad0081aafc9"},
+    {file = "regex-2027.1.1-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:21d2af8fb1bf31e214694cfabbc6743d995643654586d359f4aa3994db9f8a71"},
+    {file = "regex-2027.1.1-cp315-cp315t-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:88c23881fae56b3d49ebba9b0ccad81fd333a08992efa4edb3368e92331f9508"},
+    {file = "regex-2027.1.1-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:b454851e5f2838b828ee85d77af5b9985b939496f33f844004fed0961225bc87"},
+    {file = "regex-2027.1.1-cp315-cp315t-musllinux_1_2_ppc64le.whl", hash = "sha256:2d2e1a488c2d3e56b8711b32b6f108cb71462fb831eddd394f964748e51bd1a4"},
+    {file = "regex-2027.1.1-cp315-cp315t-musllinux_1_2_riscv64.whl", hash = "sha256:8d13cf078c4d1f36b528cee7adc15169305ee7f7facd5c055fe05a69440594ea"},
+    {file = "regex-2027.1.1-cp315-cp315t-musllinux_1_2_s390x.whl", hash = "sha256:102df664728a896d0388cc4317f1810233c073ada7e149969eab35fbbf24b95c"},
+    {file = "regex-2027.1.1-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:f95a5545039f6161992c7ac37198f116069252729206222f765b692233478fd5"},
+    {file = "regex-2027.1.1-cp315-cp315t-win32.whl", hash = "sha256:47d3634dfd668cb18f996bf5b0a87090e8b1450f14f0fc78bfba05e14f2d5262"},
+    {file = "regex-2027.1.1-cp315-cp315t-win_amd64.whl", hash = "sha256:6c5f7eb151c4c8136322604457dc566a610c666b7bd3d7ffcb8b20f6228306fb"},
+    {file = "regex-2027.1.1-cp315-cp315t-win_arm64.whl", hash = "sha256:14fe437b83298a0b87bea0eceef0b6dd50df5024f0bf4385d35e9f037578a691"},
+    {file = "regex-2027.1.1.tar.gz", hash = "sha256:fc52c2e59c571e48a02dea02f6e9f28cc4e0a07eac92d007789a02da817e0772"},
 ]
 
 [[package]]
@@ -5744,22 +5744,22 @@ protobuf = ">=3.20"
 
 [[package]]
 name = "tensorflow-cpu"
-version = "2.22.0"
+version = "2.22.1"
 description = "TensorFlow is an open source machine learning framework for everyone."
 optional = false
 python-versions = ">=3.10"
 groups = ["maxdiffusion", "maxtext"]
 files = [
-    {file = "tensorflow_cpu-2.22.0-cp310-cp310-manylinux_2_27_x86_64.whl", hash = "sha256:31f21140a293c9425b624ed59b472741e61d8db4bccd6b824bea0ada219c0ff8"},
-    {file = "tensorflow_cpu-2.22.0-cp310-cp310-win_amd64.whl", hash = "sha256:659aa989fd86c90ce295dcfea3900dd1387f869eaa0f455ba8d228c46257f7c4"},
-    {file = "tensorflow_cpu-2.22.0-cp311-cp311-manylinux_2_27_x86_64.whl", hash = "sha256:8650f30f7d78344c8d0169dd3f3e27dc918970c27f74fe6b73c71dd54fe3d73e"},
-    {file = "tensorflow_cpu-2.22.0-cp311-cp311-win_amd64.whl", hash = "sha256:b67a2bbb5ec94b86bbcef00ceffee0bf591423351748a925980a8b519cd0b4f8"},
-    {file = "tensorflow_cpu-2.22.0-cp312-cp312-manylinux_2_27_x86_64.whl", hash = "sha256:364fb2fb3b2273f9489685ecc43372068f388339fbbe15a6637f78e60b253334"},
-    {file = "tensorflow_cpu-2.22.0-cp312-cp312-win_amd64.whl", hash = "sha256:399a5ba627d92e91a1e7b096e49a81e74e3e361fddaec57c7dd0babd892ae646"},
-    {file = "tensorflow_cpu-2.22.0-cp313-cp313-manylinux_2_27_x86_64.whl", hash = "sha256:654dc27809ec0c2e40c3e932919b273ca81e4f764e298e75ccdf7d391df2b67b"},
-    {file = "tensorflow_cpu-2.22.0-cp313-cp313-win_amd64.whl", hash = "sha256:80b00e70a05bb9f587fbaa7d874686e139f30f02373ed49e9de603e5c9ea894b"},
-    {file = "tensorflow_cpu-2.22.0-cp314-cp314-manylinux_2_27_x86_64.whl", hash = "sha256:a6c7998715fb2a6d8f08a5636f929610a62d48a192428605736a2638d06d228d"},
-    {file = "tensorflow_cpu-2.22.0-cp314-cp314-win_amd64.whl", hash = "sha256:1fa3eda1e8c89f3518d34149ebd49d9df19b753de8a57f7e2e51050d4477cb34"},
+    {file = "tensorflow_cpu-2.22.1-cp310-cp310-manylinux_2_27_x86_64.whl", hash = "sha256:6674fa5ff9a6c9b1d5f171b0bb3ffcca0c87cff42cc9096581b08649645e5a88"},
+    {file = "tensorflow_cpu-2.22.1-cp310-cp310-win_amd64.whl", hash = "sha256:111e71cbccccda44b5ed2620dd6dece3df553fe53355221a2d14276a0b8a8fb0"},
+    {file = "tensorflow_cpu-2.22.1-cp311-cp311-manylinux_2_27_x86_64.whl", hash = "sha256:4fa674e99660b3e0d875560f340700d984a2310bedfd6c7c1f025e958669588c"},
+    {file = "tensorflow_cpu-2.22.1-cp311-cp311-win_amd64.whl", hash = "sha256:7efbd108ee7bc950aafddaba5e26f12c428a1fc6e5a5ede386bd8606578e7b7c"},
+    {file = "tensorflow_cpu-2.22.1-cp312-cp312-manylinux_2_27_x86_64.whl", hash = "sha256:fb8d8933e904476a96d3b9c0e9fd74d74a1e141d85315625d49e1e0cd945d03e"},
+    {file = "tensorflow_cpu-2.22.1-cp312-cp312-win_amd64.whl", hash = "sha256:745130e442d13b9173bdf4444adc9453d99a0bfaaa819d848fbf36543d146304"},
+    {file = "tensorflow_cpu-2.22.1-cp313-cp313-manylinux_2_27_x86_64.whl", hash = "sha256:35fe8293600854d747af3e7a9458d44b3aedf7d4783d040636061ba93b86e0aa"},
+    {file = "tensorflow_cpu-2.22.1-cp313-cp313-win_amd64.whl", hash = "sha256:09408bc13ff0751d94f3a8e38240bf1c92d2b076f5a8df8b54f2231f31770973"},
+    {file = "tensorflow_cpu-2.22.1-cp314-cp314-manylinux_2_27_x86_64.whl", hash = "sha256:e9658aea42fcbb31f9dc419f27ce347bee9261104f834dd26b28b64fd7951e25"},
+    {file = "tensorflow_cpu-2.22.1-cp314-cp314-win_amd64.whl", hash = "sha256:5202d11d2a2403c5c70caefefbe632435eeba171e507b00f7bd50b67dff46e87"},
 ]
 
 [package.dependencies]
@@ -6105,14 +6105,14 @@ files = [
 
 [[package]]
 name = "types-pyyaml"
-version = "6.0.12.20261220"
+version = "6.0.12.20261230"
 description = "Typing stubs for PyYAML"
 optional = false
 python-versions = ">=3.10"
 groups = ["dev"]
 files = [
-    {file = "types_pyyaml-6.0.12.20261220-py3-none-any.whl", hash = "sha256:d64bf06d1c034cfbf3c9abebefdb3df3432511e21703a2225322b1d7f973feee"},
-    {file = "types_pyyaml-6.0.12.20261220.tar.gz", hash = "sha256:3b04312cb013424b07765f8ab386cd26b5e2b7f22026afe2ea74e3992726067e"},
+    {file = "types_pyyaml-6.0.12.20261230-py3-none-any.whl", hash = "sha256:a9947e0a80fdae5b4baa06f742d9d1d3d5642f8a731a5c70906e093fa5351206"},
+    {file = "types_pyyaml-6.0.12.20261230.tar.gz", hash = "sha256:690937b910b5bf94abf430304c6143fd45d1e8e0a0464b9a3c83f51c8a502dae"},
 ]
 
 [[package]]
@@ -6349,41 +6349,41 @@ watchmedo = ["PyYAML (>=3.10)"]
 
 [[package]]
 name = "wcwidth"
-version = "0.9.6"
+version = "0.9.7"
 description = "Measures the displayed width of unicode strings in a terminal"
 optional = false
 python-versions = ">=3.9"
 groups = ["maxdiffusion"]
 files = [
-    {file = "wcwidth-0.9.6-cp310-abi3-macosx_10_9_x86_64.whl", hash = "sha256:282021de86c9a0df4e256368e23fb3051e125a796e3e1c23a127a0f7facfe08c"},
-    {file = "wcwidth-0.9.6-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:588d1eca0332b5032ac36d659a429f6a0ed37e30a9160101d08352568d9f7349"},
-    {file = "wcwidth-0.9.6-cp310-abi3-manylinux1_i686.manylinux2014_i686.manylinux_2_17_i686.manylinux_2_5_i686.whl", hash = "sha256:8851572a108e44d248e2b5c20d071c450056e66170398fac7b129284b30cb13a"},
-    {file = "wcwidth-0.9.6-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:8250f11f3f4bf48fe4bacb076ebea90ccf68bd01e95fc93bf2899e28536f9d56"},
-    {file = "wcwidth-0.9.6-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:d71521ccee1bf117a6cc7d1fed8c8d926e908e5b8cda9bc6f84fef386be7233b"},
-    {file = "wcwidth-0.9.6-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:e9dd836195f96d88671ca00e6ae1df2023c86017210bf6357daebd3ce7f2ebdc"},
-    {file = "wcwidth-0.9.6-cp310-abi3-musllinux_1_2_i686.whl", hash = "sha256:31c16847c5eac31d5d3a50236b01a34a4844173cc32d135733306ec8c832c431"},
-    {file = "wcwidth-0.9.6-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:eab8b5b9a702918a4ecfc9461005020a6fc358df583c4be25fb198455624bd65"},
-    {file = "wcwidth-0.9.6-cp310-abi3-win32.whl", hash = "sha256:184a2d155a4d4a3a751a4313f238fbcade384f8dac318ed3a10ddd8cef65e1de"},
-    {file = "wcwidth-0.9.6-cp310-abi3-win_amd64.whl", hash = "sha256:b5ed974aa361ba250d70d00aa03d6d5ba3badfb3c966c9243cc10c3ef7e0621d"},
-    {file = "wcwidth-0.9.6-cp310-abi3-win_arm64.whl", hash = "sha256:651cfec43b0d5ac47a27df78223a669769339e50c2c65611c0372ead38d683d7"},
-    {file = "wcwidth-0.9.6-cp314-cp314t-macosx_10_15_x86_64.whl", hash = "sha256:ecc548b03f4746bc1d9a58e2f2905a8a2f466a1de3750dac49038edf8a5387cd"},
-    {file = "wcwidth-0.9.6-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:953708dc8962586891e3215843b153d2dd48d7ff661a6c87c3d0a937a9d4793e"},
-    {file = "wcwidth-0.9.6-cp314-cp314t-manylinux1_i686.manylinux2014_i686.manylinux_2_17_i686.manylinux_2_5_i686.whl", hash = "sha256:a848982eaa43024f13ca2a44f63cf9d56df272ebdebd4b70ac1214a7bcd47434"},
-    {file = "wcwidth-0.9.6-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:f5abf60c3663c16585af59769d54413db6325e74e5bce43708c99cf61e4c85fc"},
-    {file = "wcwidth-0.9.6-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:6f7d5697e8bf788c3f1a319ba702d2ed4d954c8c070a5249086e7d54399b4a21"},
-    {file = "wcwidth-0.9.6-cp314-cp314t-win32.whl", hash = "sha256:75c7699f57541e954bf497fbaa81207c733e0c765f5b66c98b304b11ecc5bcd0"},
-    {file = "wcwidth-0.9.6-cp314-cp314t-win_amd64.whl", hash = "sha256:eb5cc04dfb8aaa825148fbad9c1641bc0ab839a9bd451c7c7c4c680a58f68915"},
-    {file = "wcwidth-0.9.6-cp314-cp314t-win_arm64.whl", hash = "sha256:12b8f1ff92432e94c5089c3a612eaaa1d1637be20409935b1ca19903cccab998"},
-    {file = "wcwidth-0.9.6-cp315-cp315t-macosx_10_15_x86_64.whl", hash = "sha256:e673703e345d569ba3eca824db26387ce8d5ffeabc86fb702cbf1f508cb79242"},
-    {file = "wcwidth-0.9.6-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:fa1f2b5e307ddaa6ca2aa2d8ecc035a1770cc7ce50589a27f7eba007748498e2"},
-    {file = "wcwidth-0.9.6-cp315-cp315t-manylinux1_i686.manylinux2014_i686.manylinux_2_17_i686.manylinux_2_5_i686.whl", hash = "sha256:170328b904118978fcd41503e8d6336db448b23af31805a5d4e9d4c34cb91951"},
-    {file = "wcwidth-0.9.6-cp315-cp315t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:d4493dd567eb04b8475cd61c8ec0bbc1594de859250d5f1a5aae5bb4f19d0d89"},
-    {file = "wcwidth-0.9.6-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:989db87979f31b8939a22e7cc97a2a6c022e1fd337edaf434503e0418459e37f"},
-    {file = "wcwidth-0.9.6-cp315-cp315t-win32.whl", hash = "sha256:c5e4449bd63103afe44692665091b286ad9527a49d29d0cf83804c44135de22f"},
-    {file = "wcwidth-0.9.6-cp315-cp315t-win_amd64.whl", hash = "sha256:ace2d1ec80464ae5bd0e4413da13e2abc8ed170dbc0fc1c08455bfc6be12d6e4"},
-    {file = "wcwidth-0.9.6-cp315-cp315t-win_arm64.whl", hash = "sha256:0b5a38cef327b072e608a27f2bbe6a5110c3ebe5e9afc353122dc8129d788b93"},
-    {file = "wcwidth-0.9.6-py3-none-any.whl", hash = "sha256:a1e564ff7fc57c735e8d798048c2be7ccad6f6e8caa5e2e44979ec56b98aa85c"},
-    {file = "wcwidth-0.9.6.tar.gz", hash = "sha256:17ed780897b9dcc95eb71324425b2bc0500a6f4d4f2461db6ac4fd212daa3f3c"},
+    {file = "wcwidth-0.9.7-cp310-abi3-macosx_10_9_x86_64.whl", hash = "sha256:f707889fc092936b053628867f2a9196beecc9afcb6c628c81728dad8cd46c3d"},
+    {file = "wcwidth-0.9.7-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:52d62cae9e39a2fb6106cfaa091c909abdcb1ef775e65589d4ef06bae283cb9d"},
+    {file = "wcwidth-0.9.7-cp310-abi3-manylinux1_i686.manylinux2014_i686.manylinux_2_17_i686.manylinux_2_5_i686.whl", hash = "sha256:8acab7e002a49c49aaf5b0677689ce84140516d3a61f000b30c8cc364b6f618c"},
+    {file = "wcwidth-0.9.7-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:70ccebb2db658dc34368fa9207040a90d95ed2e1344bb7b1c24123b1d59059a6"},
+    {file = "wcwidth-0.9.7-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:5a048794839999285ea9e132aa6e4158ff05cac547a66d46d23dd551e7a46f4f"},
+    {file = "wcwidth-0.9.7-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:0dce73515789fed7d7afb5dad267aa87fa289ac4f4818d1bf2fe3b6ad0d223e7"},
+    {file = "wcwidth-0.9.7-cp310-abi3-musllinux_1_2_i686.whl", hash = "sha256:6c788badde1b6c063cfb82d3b3dd3d3c6773b02f42589bf19f441d208d0d7817"},
+    {file = "wcwidth-0.9.7-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:871343479698a6483f8ab7e35496587370483ebeea21aa00dcaeaa2c64216860"},
+    {file = "wcwidth-0.9.7-cp310-abi3-win32.whl", hash = "sha256:dcc53f795760987020e10d4221716caebc5787cdec8b4ffd7b6068568ee2f4dd"},
+    {file = "wcwidth-0.9.7-cp310-abi3-win_amd64.whl", hash = "sha256:e0d324a5fd743080c5c4e6790949573f40062641c51b59373b247000d1907555"},
+    {file = "wcwidth-0.9.7-cp310-abi3-win_arm64.whl", hash = "sha256:35a780c91032804a31d6cb85c8d05ebeaea48c8ade547cbf182100ef4ba9c031"},
+    {file = "wcwidth-0.9.7-cp314-cp314t-macosx_10_15_x86_64.whl", hash = "sha256:d5ede472359d622463296d14d9bd53fe9940d918060486b11a8ec6dfd5131525"},
+    {file = "wcwidth-0.9.7-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:c04f8b9e17de812a2d4c5eceb34babcfef42ad034d6eb73f8c3f66aa8005c113"},
+    {file = "wcwidth-0.9.7-cp314-cp314t-manylinux1_i686.manylinux2014_i686.manylinux_2_17_i686.manylinux_2_5_i686.whl", hash = "sha256:4aa25658465d42136294a2decd50e65802eac1bca8bbb84ca8ff32ae042609a5"},
+    {file = "wcwidth-0.9.7-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:09f11ec454a353c2d7b59fdf5724b74c687f8a284a5b040ea98de62da46cf64e"},
+    {file = "wcwidth-0.9.7-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:d31ad6d69df9857f87c9c7ffcafd85e05cd11e9438256c870febe14b64479222"},
+    {file = "wcwidth-0.9.7-cp314-cp314t-win32.whl", hash = "sha256:edbf685409b190792980f53cfeaa76a63e3c1142e59a771a733fc2e017177782"},
+    {file = "wcwidth-0.9.7-cp314-cp314t-win_amd64.whl", hash = "sha256:236ab37bbb7946062fa7ef4872ce504abbb178e98ccebe6dba80c774adfc5867"},
+    {file = "wcwidth-0.9.7-cp314-cp314t-win_arm64.whl", hash = "sha256:50bd5d88f533b5c38a7a2b5f4b6e8420e130aa7f249c9e4072d4eb5fbceb3c85"},
+    {file = "wcwidth-0.9.7-cp315-cp315t-macosx_10_15_x86_64.whl", hash = "sha256:4979e6bfddb9d96ab13d323c4e3d40e1b12523794082edf38f33641064390048"},
+    {file = "wcwidth-0.9.7-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:519018769da1e72b091f659d4d60e0c903a71e013e023bc8d1a06d99317d2a9c"},
+    {file = "wcwidth-0.9.7-cp315-cp315t-manylinux1_i686.manylinux2014_i686.manylinux_2_17_i686.manylinux_2_5_i686.whl", hash = "sha256:bf9a9ffffd937b4e4bed5991f8d4c7f007628bfcad64b6d2ad24de52b87a353f"},
+    {file = "wcwidth-0.9.7-cp315-cp315t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:5b0e09bedad4d3e94c959460638cc02c6af747089cbcafa5a81c2546123cecb7"},
+    {file = "wcwidth-0.9.7-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:fc2c293fec9761b1cf48d21fd78ec3374f41daee01516a1476fd0416826ec871"},
+    {file = "wcwidth-0.9.7-cp315-cp315t-win32.whl", hash = "sha256:20721afafffb4ed5eb16dc3b12e3fa1ab0616ac40522604b22c33f7b26f424a2"},
+    {file = "wcwidth-0.9.7-cp315-cp315t-win_amd64.whl", hash = "sha256:29767ca60ca0639b9410854fcb640954c86bc1e2df7b74d5010a23f4c85a7b72"},
+    {file = "wcwidth-0.9.7-cp315-cp315t-win_arm64.whl", hash = "sha256:9016ddf273b7e7a32619e5872ba7472b72077b95ad5c01eeff49e4e9b87696b9"},
+    {file = "wcwidth-0.9.7-py3-none-any.whl", hash = "sha256:356889beb7130574ee3c3aa84a863cd9b2de1a7d166c40a9c106165ff9b661b4"},
+    {file = "wcwidth-0.9.7.tar.gz", hash = "sha256:162be8bf3bde0e5400e0bac6de3ae27a2b817d9fe6c64f31586b1c6a3cf7d17a"},
 ]
 
 [[package]]
@@ -6925,4 +6925,4 @@ type = ["pytest-mypy (>=1.0.1) ; platform_python_implementation != \"PyPy\""]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11"
-content-hash = "c3f810cff65a0dd6d8e713530c740dfbeeff0d7e302b2e8ac7501779e2693c37"
+content-hash = "f5706dc61b5a19183da4adc122ee1c938a5adb3c02e5171d01214febe0d8f345"

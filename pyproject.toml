@@ -94,6 +94,9 @@ black = ">=25.1,<27.0"
 types-pyyaml = "^6.0.12.20250822"
 pytest-cov = "^7.0.0"
 mypy = "==2.3.1"
+# mypy 2.3.1 does not finish on jax2onnx with the type stubs of NumPy 2.6.0. This
+# limit applies to development only; remove it once the type check completes.
+numpy = "<2.6"
 mkdocs-material = "^9.5.0"
 mkdocstrings = {extras = ["python"], version = "1.0.7"}
 mkdocs = "^1.6.0"
