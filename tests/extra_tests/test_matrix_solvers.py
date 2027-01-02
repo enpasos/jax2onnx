@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 from jax2onnx import to_onnx
+from jax2onnx.plugins.jax.lax import _matrix_formulas
 from tests.extra_tests.helpers.runtime import assert_matches_jax, model_nodes, run_onnx
 
 _RNG: np.random.Generator = np.random.default_rng(0)
@@ -102,6 +103,14 @@ def test_lu_factors(shape: tuple[int, ...]) -> None:
 def test_lu_of_special_matrices(matrix: Any) -> None:
     array = np.asarray(matrix, np.float32)
     assert_matches_jax(lambda a: jax.lax.linalg.lu(a), array)
+
+
+def test_row_and_column_numbers_keep_32_bits() -> None:
+    """With 64 bits, the model would convert numbers in every step of x64 mode."""
+    with jax.enable_x64(True):
+        program = str(jax.make_jaxpr(_matrix_formulas.lu)(_matrix(3)))
+    assert "new_dtype=int32" in program
+    assert "new_dtype=int64" not in program
 
 
 @pytest.mark.parametrize("batch", [(), (3,)])

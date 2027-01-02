@@ -1,7 +1,7 @@
 # Roadmap
 
 This page describes the goals for version 1.0.0, what is already done for it, and the
-changes in the current version.
+changes in the upcoming and the current version.
 
 <a id="towards-jax2onnx-100"></a>
 
@@ -48,7 +48,7 @@ without surprises.
 
 ## Version 1.0.0 (in development)
 
-Version 1.0.0 contains all changes of [version 0.24.0](#current-version-0240). This
+Version 1.0.0 contains all changes of [version 0.24.1](#upcoming-version-0241). This
 section lists what else changes. [Migrating to 1.0](migration.md) shows what to change in
 your code.
 
@@ -83,6 +83,12 @@ your code.
 
 - **[Compatibility](compatibility.md)** states what stays the same in all 1.x releases:
   the Python interface, and the inputs and outputs of an exported model.
+
+## Upcoming version: 0.24.1
+
+- **No warning about `np.append` with NumPy 2.6.** It appeared during the export of
+  `jnp.linalg.inv`, `solve`, `det` and other functions that use an LU decomposition. The
+  exported models were correct.
 
 <a id="upcoming-version-0240"></a>
 

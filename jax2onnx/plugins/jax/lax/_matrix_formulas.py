@@ -85,7 +85,7 @@ def lu(x: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
         order = jnp.broadcast_to(rows, (*batch, m))
         return x, jnp.zeros((*batch, 0), jnp.int32), order.astype(jnp.int32)
     # The row numbers travel along as a last column that no step eliminates.
-    columns: np.ndarray = np.append(np.arange(n, dtype=np.int32), -1)
+    columns: np.ndarray = np.append(np.arange(n, dtype=np.int32), np.int32(-1))
     numbers = jnp.broadcast_to(rows[:, None], (*batch, m, 1))
 
     def eliminate(a: jax.Array, k: jax.Array) -> tuple[jax.Array, jax.Array]:
