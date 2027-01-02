@@ -70,7 +70,11 @@ for token in tokens:
 ```
 
 `session.get_inputs()` lists only `token`. The state is listed by
-`session.get_overridable_initializers()`. For ONNX Runtime Web,
+`session.get_overridable_initializers()`. ONNX Runtime warns that the state "will not be
+treated as constant value/weight". This is expected, because the state changes. Ignore the
+advice to move it out of the graph inputs: `session.run` would then reject the new state.
+
+For ONNX Runtime Web,
 [remove the default values](browser_wasm.md#models-that-change-their-state).
 
 If every run may start with the same state, use a copy of the module in the exported
